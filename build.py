@@ -299,8 +299,6 @@ python_test = command(
     inputs=[
         "$(S)/acceptance",
         "$(S)/dev/config.json",
-        "$(S)/dev/HISTORY.md",
-        "$(S)/dev/TEXT.md",
         *build.glob("$(S)/dev/*.py"),
     ],
     outputs=[python_test_stamp],
