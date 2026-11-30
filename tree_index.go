@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/binary"
+	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -18,14 +19,13 @@ import (
 )
 
 const (
-	treeIndexMagic  = "AYTREE\x00\x01"
+	treeIndexMagic  = "AYTREE\x00\x03"
 	treeIndexSuffix = ".ayt"
 	treeHeaderSize  = 128
 	treeFanoutLoad  = 3
 	treeFanoutMax   = 28
 	treeMergeFiles  = 8
 	treeMergeRatio  = 4
-	treeStrLenBits  = 24
 )
 
 const (
@@ -59,7 +59,6 @@ type FactKey struct {
 
 type TreeStrRec struct {
 	hi, lo uint64
-	pos    uint64
 }
 
 type TreeKeyRec struct {
@@ -71,6 +70,7 @@ type TreeIndexFile struct {
 	path   string
 	raw    []byte
 	strs   []TreeStrRec
+	offs   []uint32
 	text   []byte
 	keys   []TreeKeyRec
 	fanout []uint32
@@ -110,12 +110,13 @@ func parseTreeIndex(raw []byte) *TreeIndexFile {
 	ok := [5]bool{}
 
 	t.strs, ok[0] = treeSection[TreeStrRec](raw, slot(treeSlotStrOff), slot(treeSlotStrings))
+	t.offs, _ = treeSection[uint32](raw, slot(treeSlotStrOff)+uint64(len(t.strs))*uint64(unsafe.Sizeof(TreeStrRec{})), slot(treeSlotStrings))
 	t.text, ok[1] = treeSection[byte](raw, slot(treeSlotTextOff), slot(treeSlotTextSize))
 	t.keys, ok[2] = treeSection[TreeKeyRec](raw, slot(treeSlotKeysOff), slot(treeSlotKeys))
 	t.fanout, ok[3] = treeSection[uint32](raw, slot(treeSlotFanoutOff), uint64(1)<<slot(treeSlotFanoutBits)+1)
 	t.words, ok[4] = treeSection[uint32](raw, slot(treeSlotWordsOff), slot(treeSlotWords))
 
-	if ok != [5]bool{true, true, true, true, true} || len(t.strs) == 0 || uint64(t.fanout[len(t.fanout)-1]) != uint64(len(t.keys)) {
+	if ok != [5]bool{true, true, true, true, true} || len(t.strs) == 0 || len(t.offs) != len(t.strs) || uint64(t.fanout[len(t.fanout)-1]) != uint64(len(t.keys)) {
 		return nil
 	}
 
@@ -189,18 +190,21 @@ func (t *TreeIndexFile) rec(k FactKey) *TreeKeyRec {
 }
 
 func (t *TreeIndexFile) text0(n uint32) string {
-	pos := t.strs[n].pos
-	off, size := pos>>treeStrLenBits, pos&(1<<treeStrLenBits-1)
+	start, end := t.offs[n], uint32(len(t.text))
 
-	if size == 0 {
-		return ""
+	if int(n)+1 < len(t.offs) {
+		end = t.offs[n+1]
 	}
 
-	if off+size > uint64(len(t.text)) {
+	if start > end || uint64(end) > uint64(len(t.text)) {
 		t.corrupt()
 	}
 
-	return unsafe.String(&t.text[off], size)
+	if start == end {
+		return ""
+	}
+
+	return unsafe.String(&t.text[start], end-start)
 }
 
 func (t *TreeIndexFile) str(n uint32) STR {
@@ -225,6 +229,7 @@ func (t *TreeIndexFile) str(n uint32) STR {
 
 type TreeIndexBuilder struct {
 	strs   []TreeStrRec
+	offs   []uint32
 	text   []byte
 	keys   []TreeKeyRec
 	words  []uint32
@@ -232,7 +237,7 @@ type TreeIndexBuilder struct {
 }
 
 func newTreeIndexBuilder() *TreeIndexBuilder {
-	return &TreeIndexBuilder{strs: []TreeStrRec{{}}, byHash: map[FactKey]uint32{}}
+	return &TreeIndexBuilder{strs: []TreeStrRec{{}}, offs: []uint32{0}, byHash: map[FactKey]uint32{}}
 }
 
 func (b *TreeIndexBuilder) addString(s string, hi, lo uint64) uint32 {
@@ -240,9 +245,14 @@ func (b *TreeIndexBuilder) addString(s string, hi, lo uint64) uint32 {
 		return n
 	}
 
+	if uint64(len(b.text))+uint64(len(s)) > math.MaxUint32 {
+		throwFmt("tree index: more than 4 GiB of strings in one file")
+	}
+
 	n := uint32(len(b.strs))
 
-	b.strs = append(b.strs, TreeStrRec{hi: hi, lo: lo, pos: uint64(len(b.text))<<treeStrLenBits | uint64(len(s))})
+	b.strs = append(b.strs, TreeStrRec{hi: hi, lo: lo})
+	b.offs = append(b.offs, uint32(len(b.text)))
 	b.text = append(b.text, s...)
 	b.byHash[FactKey{hi, lo}] = n
 
@@ -293,7 +303,8 @@ func (b *TreeIndexBuilder) write(path string) {
 	}
 
 	strOff := treeHeaderSize
-	textOff := strOff + len(b.strs)*int(unsafe.Sizeof(TreeStrRec{}))
+	offsOff := strOff + len(b.strs)*int(unsafe.Sizeof(TreeStrRec{}))
+	textOff := pad(offsOff + len(b.offs)*4)
 	keysOff := pad(textOff + len(b.text))
 	fanoutOff := keysOff + len(b.keys)*int(unsafe.Sizeof(TreeKeyRec{}))
 	wordsOff := pad(fanoutOff + len(fanout)*4)
@@ -327,6 +338,7 @@ func (b *TreeIndexBuilder) write(path string) {
 
 	section(0, header)
 	section(strOff, treeBytes(b.strs))
+	section(offsOff, treeBytes(b.offs))
 	section(textOff, b.text)
 	section(keysOff, treeBytes(b.keys))
 	section(fanoutOff, treeBytes(fanout))
@@ -494,10 +506,6 @@ func (s *TreeStore) fill(b *TreeIndexBuilder) {
 	numbers := newSparseMap[STR, uint32](1 << 10)
 
 	for _, p := range s.puts {
-		if !treeStringsFit(s.words[p.off : p.off+p.n]) {
-			continue
-		}
-
 		out := b.addValue(p.key, s.words[p.off:p.off+p.n])
 
 		for i := uint32(1); i <= out[0]; i++ {
@@ -520,16 +528,6 @@ func (s *TreeStore) fill(b *TreeIndexBuilder) {
 			out[i] = n
 		}
 	}
-}
-
-func treeStringsFit(words []uint32) bool {
-	for i := uint32(1); i <= words[0]; i++ {
-		if len(STR(words[i]).string()) >= 1<<treeStrLenBits {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (s *TreeStore) lock() *os.File {

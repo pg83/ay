@@ -351,8 +351,8 @@ class TreeIndexTest(MakeTest):
 
         def text(data, layout):
             offset, count = layout["strings"]
-            for record in range(count):
-                data[offset + 24 * record + 16:offset + 24 * record + 24] = (1 << 60 | 5).to_bytes(8, "little")
+            offsets = offset + 16 * count
+            data[offsets:offsets + 4 * count] = (0xFFFFFFF0).to_bytes(4, "little") * count
 
         def length(data, layout):
             keys, count = layout["keys"]
@@ -444,14 +444,14 @@ class TreeIndexTest(MakeTest):
             self.assert_same_graph(plain, result)
             self.assertIn("noid.h", result.reads)
 
-    def test_oversized_string_is_not_recorded(self):
+    def test_very_long_string_is_stored_like_any_other(self):
         self.write("ya.make", "LIBRARY()\nNO_PLATFORM()\nSET(BIG \"" + "x" * (1 << 24) + "\")\nSRCS(main.cpp)\nEND()\n")
         self.commit()
         plain = self.plain()
         self.assert_same_graph(plain, self.indexed())
-        again = self.indexed()
+        again = self.indexed(AY_TREE_STRICT="1")
         self.assert_same_graph(plain, again)
-        self.assertEqual(again.reads, ["ya.make"])
+        self.assertEqual(again.reads, [])
 
     def test_import_skips_what_it_cannot_describe(self):
         self.commit()
