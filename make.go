@@ -190,7 +190,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	if mf.noTreeIndex {
 		mf.treeIndex = ""
-	} else if mf.treeIndex == "" && fs.arcCheckout() {
+	} else if mf.treeIndex == "" && fs.vcsCheckout() {
 		mf.treeIndex = filepath.Join(mf.bldRoot, treeIndexDefault)
 	}
 
@@ -687,8 +687,8 @@ execution flags:
                                 source/build sandbox; with -G, keep $(S) inputs in the dump.
   --tree-index <dir>            Keep facts about source files in <dir>, keyed by VCS object
                                 ids, and take them from there instead of reading the files.
-                                On an arc checkout (.arc in the source root) this is on by
-                                default, in <build dir>/tree.
+                                In an arc or git checkout (.arc or .git in the source root)
+                                this is on by default, in <build dir>/tree.
   --no-tree-index               Read the source files; do not use or fill the index.
   --tree-shared <path>          Also look facts up in <path>: one index file or a directory
                                 of them. It is only read, never changed.

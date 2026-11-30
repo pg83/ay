@@ -44,7 +44,7 @@ class TreeIndexTest(MakeTest):
         self.mount.edit(self.project, directory)
 
     def plain(self, *flags):
-        result = self.make(*flags)
+        result = self.make("--no-tree-index", *flags)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 

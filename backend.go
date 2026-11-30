@@ -9,6 +9,8 @@ type Backend interface {
 	hasIDs() bool
 	objectID(buf *[]byte, rel string, slow bool) ObjectID
 	dirNode(rel string) int32
+	treeIDs() bool
+	subtreeID(rel string) ObjectID
 }
 
 func openBackend(fs *Tree) Backend {

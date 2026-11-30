@@ -19,10 +19,11 @@ const (
 	treeIndexDefault = "tree"
 )
 
-func (fs *Tree) arcCheckout() bool {
-	present, _ := fs.existsRel(arcStoreName)
+func (fs *Tree) vcsCheckout() bool {
+	arc, _ := fs.existsRel(arcStoreName)
+	git, _ := fs.existsRel(gitDirName)
 
-	return present
+	return arc || git
 }
 
 func (fs *Tree) objectID(rel string, slow bool) ObjectID {
@@ -176,7 +177,7 @@ func (fs *Tree) decodeListing(dir STR, rel string, row uint32, r FactReader) Dir
 
 	rest := r.rest()
 
-	if len(rest) != 6*n {
+	if len(rest) != 6*n && len(rest) != n {
 		r.file.corrupt()
 	}
 
@@ -190,21 +191,29 @@ func (fs *Tree) decodeListing(dir STR, rel string, row uint32, r FactReader) Dir
 	}
 
 	fs.dirNames.commit(n)
-	fs.dirIDs.ensureLen(int(row) + 1)
-	fs.dirIDs.s[row] = unsafe.Slice((*ObjectID)(unsafe.Pointer(&rest[n])), n)
+
+	if len(rest) != n {
+		fs.dirIDs.ensureLen(int(row) + 1)
+		fs.dirIDs.s[row] = unsafe.Slice((*ObjectID)(unsafe.Pointer(&rest[n])), n)
+	}
+
 	v.names = block[:n]
 
 	return v
 }
 
 func (fs *Tree) recordListing(rel string, row uint32, v DirView, id *ObjectID, key FactKey) {
-	ids := make([]ObjectID, len(v.names))
+	var ids []ObjectID
 
-	for i, packed := range v.names {
-		ids[i] = fs.objectID(joinRel(rel, STR(packed>>1).string()), false)
+	if fs.backend.treeIDs() {
+		ids = make([]ObjectID, len(v.names))
 
-		if !ids[i].known() {
-			return
+		for i, packed := range v.names {
+			ids[i] = fs.objectID(joinRel(rel, STR(packed>>1).string()), false)
+
+			if !ids[i].known() {
+				return
+			}
 		}
 	}
 
@@ -230,8 +239,11 @@ func (fs *Tree) recordListing(rel string, row uint32, v DirView, id *ObjectID, k
 
 	fs.store.put(key, w.finish())
 	factWriters.put(w)
-	fs.dirIDs.ensureLen(int(row) + 1)
-	fs.dirIDs.s[row] = ids
+
+	if ids != nil {
+		fs.dirIDs.ensureLen(int(row) + 1)
+		fs.dirIDs.s[row] = ids
+	}
 }
 
 type FactSlot struct {
@@ -307,13 +319,19 @@ func (fs *Tree) confSlot(input string) FactSlot {
 		return slot
 	}
 
-	slot.id = fs.dirObjectID(slot.rel)
+	slot.id = fs.backend.subtreeID(slot.rel)
 
 	if slot.id.known() {
 		slot.key, slot.keyed = kindYmakeConf.key(input, &slot.id), true
 	}
 
 	return slot
+}
+
+func (fs *Tree) confPut(slot *FactSlot, words []uint32) {
+	if slot.keyed && fs.backend.subtreeID(slot.rel) == slot.id {
+		fs.store.put(slot.key, words)
+	}
 }
 
 func (fs *Tree) loadFact(kind *FactKind, file STR, w *FactWriter, extract func(rel string, data [][]byte, w *FactWriter)) FactReader {

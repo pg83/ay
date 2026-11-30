@@ -343,6 +343,14 @@ func (b *ArchiveBackend) objectID(_ *[]byte, rel string, _ bool) ObjectID {
 	return id
 }
 
+func (b *ArchiveBackend) treeIDs() bool {
+	return true
+}
+
+func (b *ArchiveBackend) subtreeID(rel string) ObjectID {
+	return b.objectID(nil, rel, false)
+}
+
 func (b *ArchiveBackend) dirNode(rel string) int32 {
 	return int32(b.lookupRel(rel) + 1)
 }

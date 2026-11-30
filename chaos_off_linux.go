@@ -28,6 +28,10 @@ func chaosDirentType(typ byte) byte {
 	return typ
 }
 
+func chaosLstatat(dirFD int, path *byte, st *syscall.Stat_t) syscall.Errno {
+	return lstatatRaw(dirFD, path, st)
+}
+
 func chaosGetxattr(path, attr *byte, dst []byte) (int, syscall.Errno) {
 	return getxattrRaw(path, attr, dst)
 }

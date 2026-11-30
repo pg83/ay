@@ -20,6 +20,7 @@ type dirFDCacheEntry struct {
 
 type DirBackend struct {
 	fs             *Tree
+	links          int
 	testReadErrors map[string]error
 	readBuf        []byte
 	fileCloseQueue chan fdCloseBatch
@@ -100,4 +101,12 @@ func (b *DirBackend) objectID(*[]byte, string, bool) ObjectID {
 
 func (b *DirBackend) dirNode(string) int32 {
 	return 0
+}
+
+func (b *DirBackend) treeIDs() bool {
+	return false
+}
+
+func (b *DirBackend) subtreeID(string) ObjectID {
+	return ObjectID{}
 }

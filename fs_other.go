@@ -12,7 +12,13 @@ func openDirBackend(fs *Tree) Backend {
 		return nil
 	}
 
-	return newDirBackend(fs)
+	b := newDirBackend(fs)
+
+	if git := gitBackendFor(b); git != nil {
+		return git
+	}
+
+	return b
 }
 
 func (b *DirBackend) readFile(rel string) [][]byte {
@@ -72,6 +78,8 @@ func (b *DirBackend) readDir(dir STR, rel string) DirView {
 		isDir := e.IsDir()
 
 		if e.Type()&os.ModeSymlink != 0 {
+			b.links++
+
 			info, err := os.Stat(full + "/" + e.Name())
 
 			if err != nil {

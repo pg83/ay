@@ -64,6 +64,14 @@ func (b *ArcBackend) objectID(buf *[]byte, rel string, slow bool) ObjectID {
 	return arcObjectID(buf, b.fs.rootSlash, rel, slow)
 }
 
+func (b *ArcBackend) treeIDs() bool {
+	return true
+}
+
+func (b *ArcBackend) subtreeID(rel string) ObjectID {
+	return arcObjectID(&b.fs.idPath, b.fs.rootSlash, rel, false)
+}
+
 func openDirBackend(fs *Tree) Backend {
 	for {
 		fd, err := chaosOpen(fs.srcRoot, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY, 0)
@@ -88,6 +96,10 @@ func openDirBackend(fs *Tree) Backend {
 
 		if arcGetxattr(&fs.idPath, fs.srcRoot, "", &arcAttrFuse[0], flag[:]) > 0 && flag[0] == 'y' {
 			return &ArcBackend{b}
+		}
+
+		if git := gitBackendFor(b); git != nil {
+			return git
 		}
 
 		return b
@@ -181,6 +193,22 @@ func readEINTR(fd int, p []byte) int {
 		throw(err)
 
 		return n
+	}
+}
+
+func (b *DirBackend) lstat(buf *[]byte, rel string, st *syscall.Stat_t) bool {
+	p := append(append((*buf)[:0], rel...), 0)
+
+	*buf = p
+
+	for {
+		errno := chaosLstatat(b.rootFD, &p[0], st)
+
+		if errno == syscall.EINTR {
+			continue
+		}
+
+		return errno == 0
 	}
 }
 
@@ -300,6 +328,8 @@ func (b *DirBackend) readDir(dir STR, rel string) DirView {
 
 		if typ == syscall.DT_UNKNOWN || typ == syscall.DT_LNK {
 			var st syscall.Stat_t
+
+			b.links++
 
 			if !b.fstatatRel(joinRel(rel, string(name)), &st) {
 				continue

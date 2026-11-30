@@ -93,7 +93,7 @@ func (t *IndexedTree) release() {
 	hi := min(len(t.raw), (t.touchedHi+os.Getpagesize()-1)&^(os.Getpagesize()-1))
 
 	if hi > lo && t.releasable {
-		if err := syscall.Madvise(t.raw[lo:hi], syscall.MADV_DONTNEED); err != nil {
+		if err := releasePages(t.raw[lo:hi]); err != nil {
 			t.releasable = false
 		}
 	}

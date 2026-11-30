@@ -695,7 +695,7 @@ func (r *YmakeConfRun) record() {
 
 		w.text(r.stdout.String())
 		w.text(r.stderr.String())
-		r.fs.factPut(&r.slot, w.finish())
+		r.fs.confPut(&r.slot, w.finish())
 		factWriters.put(w)
 	}
 

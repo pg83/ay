@@ -101,9 +101,9 @@ See [dev/BUILD.md](dev/BUILD.md) for the validation cases and the gate.
 
 `ay make --tree-index <dir>` (or `AY_TREE_INDEX=<dir>`) keeps what ay extracts
 from source files in `<dir>` and takes it from there on later runs instead of
-reading the files. On an arc checkout, recognised by `.arc` in the source
-root, the index is on by default and lives in `<build dir>/tree`
-(`~/.ya/ay/tree`); `--no-tree-index` turns it off. Content hashes then come
+reading the files. In an arc or git checkout, recognised by `.arc` or `.git`
+in the source root, the index is on by default and lives in
+`<build dir>/tree` (`~/.ya/ay/tree`); `--no-tree-index` turns it off. Content hashes then come
 from VCS object ids, so node UIDs differ from a run without the index.
 
 What is stored is a fact about one file or directory: the listing of a
@@ -119,6 +119,12 @@ Object ids come from the source tree itself:
 
 - on an arc mount, from the extended attributes `user.arc.get.hash.fast` and
   `user.arc.get.hash.slow`;
+- in a git checkout (Linux and macOS), the id of a tracked file is its blob id
+  from `.git/index`, trusted when `lstat` matches what git recorded there; a
+  changed or untracked file is hashed the way git hashes a blob. A directory
+  listing is stored under the directory's own `stat`, without the ids of its
+  entries, so such listings are not portable between machines. Index versions
+  2 to 4, split indexes and SHA-256 repositories are read; ay never runs git;
 - in an `.indexed` archive (the gate's source slices), ids are synthetic and
   change with the archive;
 - an ordinary directory has no ids, and `--tree-index` does nothing there.
@@ -138,7 +144,7 @@ use.
 | `--tree-shared <path>` | Also look facts up in `<path>`, one `.ayt` file or a directory of them; it is never written. |
 | `--tree-compact` | After the run leave in `<dir>` only the facts this run used. |
 | `AY_TREE_STATS=1` | Print `tree: hits=… misses=… recorded=… reads=… listings=… files=…` to stderr at exit. |
-| `AY_TREE_READS=1` | Print `tree: read <path>` and `tree: list <path>` for every file read and directory listed from disk. |
+| `AY_TREE_READS=1` | Print `tree: read <path>` and `tree: list <path>` for every file read and directory listed from disk, and `tree: hash <path>` for every file hashed to get its id. |
 | `AY_TREE_STRICT=1` | Fail on any read of a file outside the always-read locations. |
 
 `ay dev tree stat <dir>` shows the files of an index, `ay dev tree merge <dir>`
