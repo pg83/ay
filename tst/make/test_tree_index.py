@@ -49,7 +49,9 @@ class TreeIndexTest(MakeTest):
         return result
 
     def indexed(self, *flags, **env):
-        result = self.make("--tree-index", str(self.index), *flags, env={**self.environment, **env})
+        return self.observed(self.make("--tree-index", str(self.index), *flags, env={**self.environment, **env}))
+
+    def observed(self, result):
         result.diagnostics = "\n".join(line for line in result.stderr.splitlines() if not line.startswith("tree:"))
         result.reads = sorted(
             line.removeprefix(f"tree: read {self.project_name}/") for line in result.stderr.splitlines()
@@ -257,6 +259,31 @@ class TreeIndexTest(MakeTest):
                 failed = self.tool(*args)
                 self.assertNotEqual(failed.returncode, 0)
                 self.assertIn(message, failed.stderr)
+
+    def test_index_is_on_by_default_in_an_arc_checkout(self):
+        self.commit()
+        plain = self.plain()
+        build = self.work / "bld"
+        default = self.observed(self.make("--build-dir", str(build), env=self.environment))
+        self.assertEqual(default.stats, {})
+        self.assertFalse((build / "tree").exists())
+        (self.root / ".arc").mkdir()
+        first = self.observed(self.make("--build-dir", str(build), env=self.environment))
+        self.assert_same_graph(plain, first)
+        self.assertEqual(first.reads, ["deep/second.h", "first.h", "main.cpp", "ya.make"])
+        self.assertEqual(len(self.index_files(build / "tree")), 1)
+        second = self.observed(self.make("--build-dir", str(build), env=self.environment))
+        self.assert_same_graph(plain, second)
+        self.assertEqual(second.reads, [])
+        for flags, env in ((["--no-tree-index"], {}), (["--no-tree-index"], {"AY_TREE_INDEX": str(self.index)})):
+            off = self.observed(self.make("--build-dir", str(build), *flags, env={**self.environment, **env}))
+            self.assert_same_graph(plain, off)
+            self.assertEqual(off.stats, {})
+            self.assertFalse(self.index.exists())
+        self.assertEqual(len(self.index_files(build / "tree")), 1)
+        explicit = self.indexed("--build-dir", str(build))
+        self.assertEqual(len(self.index_files()), 1)
+        self.assertEqual(explicit.reads, ["deep/second.h", "first.h", "main.cpp", "ya.make"])
 
     def test_directory_that_is_not_an_arc_mount_gets_no_index(self):
         os.removexattr(self.root, FUSE)

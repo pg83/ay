@@ -101,7 +101,10 @@ See [dev/BUILD.md](dev/BUILD.md) for the validation cases and the gate.
 
 `ay make --tree-index <dir>` (or `AY_TREE_INDEX=<dir>`) keeps what ay extracts
 from source files in `<dir>` and takes it from there on later runs instead of
-reading the files. Without the flag nothing changes.
+reading the files. On an arc checkout, recognised by `.arc` in the source
+root, the index is on by default and lives in `<build dir>/tree`
+(`~/.ya/ay/tree`); `--no-tree-index` turns it off. Content hashes then come
+from VCS object ids, so node UIDs differ from a run without the index.
 
 What is stored is a fact about one file or directory: the listing of a
 directory, the include directives of a source file, the token stream of a
@@ -131,6 +134,7 @@ use.
 
 | Switch | Effect |
 |---|---|
+| `--no-tree-index` | Read the source files; neither use nor fill an index. |
 | `--tree-shared <path>` | Also look facts up in `<path>`, one `.ayt` file or a directory of them; it is never written. |
 | `--tree-compact` | After the run leave in `<dir>` only the facts this run used. |
 | `AY_TREE_STATS=1` | Print `tree: hits=… misses=… recorded=… reads=… listings=… files=…` to stderr at exit. |

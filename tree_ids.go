@@ -13,7 +13,17 @@ var (
 	kindYmakeConf = newFactKind("ymake-conf", 1)
 )
 
-const confRootDir = "build"
+const (
+	confRootDir      = "build"
+	arcStoreName     = ".arc"
+	treeIndexDefault = "tree"
+)
+
+func (fs *Tree) arcCheckout() bool {
+	present, _ := fs.existsRel(arcStoreName)
+
+	return present
+}
 
 func (fs *Tree) objectID(rel string, slow bool) ObjectID {
 	return fs.backend.objectID(&fs.idPath, rel, slow)
