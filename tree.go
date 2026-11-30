@@ -66,7 +66,7 @@ func (h *ContentHashes) load(rel STR) uint64 {
 	return atomic.LoadUint64(unsafeAt(*page, uint64(off)))
 }
 
-type OsFS struct {
+type Tree struct {
 	srcRoot        string
 	rootSlash      string
 	dirs           Vec[DirView]
@@ -77,8 +77,6 @@ type OsFS struct {
 	sourceUnder    *IntMap[STR]
 	sourceUnderHot [sourceUnderHotMask + 1]sourceUnderHotEntry
 	readResult     [2][]byte
-	bundleKeys     []STR
-	bundleVals     []map[string]ResourceBundleEntry
 	walkQueue      []STR
 	walkBuf        []byte
 
@@ -87,10 +85,17 @@ type OsFS struct {
 	onReadError func(rel string, err syscall.Errno)
 
 	unreadableDirs map[string]syscall.Errno
+
+	store       *TreeStore
+	dirIDs      Vec[[]ObjectID]
+	idPath      []byte
+	traceReads  bool
+	strictReads bool
+	stmtEnds    SparseMap[STR, []StmtEnd]
 }
 
-func newFS(srcRoot string) FS {
-	fs := &OsFS{
+func newFS(srcRoot string) *Tree {
+	fs := &Tree{
 		srcRoot:     srcRoot,
 		rootSlash:   srcRoot + "/",
 		dirNames:    newBumpAllocator[uint32](),
@@ -103,7 +108,7 @@ func newFS(srcRoot string) FS {
 	return fs
 }
 
-func (fs *OsFS) listdir(dir STR) DirView {
+func (fs *Tree) listdir(dir STR) DirView {
 	if row := dirRows.rowOf(dir); int(row) < len(fs.dirs.s) {
 		if cached := fs.dirs.s[row]; cached.dir != 0 {
 			return cached
@@ -113,9 +118,18 @@ func (fs *OsFS) listdir(dir STR) DirView {
 	return fs.listdirSlow(dir)
 }
 
-func (fs *OsFS) listdirSlow(dir STR) DirView {
+func (fs *Tree) listdirSlow(dir STR) DirView {
 	row := dirRows.rowFor(dir)
-	v := fs.readDirViewRel(dir, dir.string())
+	rel := dir.string()
+	v, stored := DirView{}, false
+
+	if fs.store != nil {
+		v, stored = fs.listdirStored(dir, rel, row)
+	}
+
+	if !stored {
+		v = fs.readDirViewRel(dir, rel)
+	}
 
 	v.dir = dir
 
@@ -159,7 +173,7 @@ func (c *recentSTRs) interned(name string) STR {
 	return id
 }
 
-func (fs *OsFS) dirHasInterned(v DirView, name string) (present bool, isDir bool) {
+func (fs *Tree) dirHasInterned(v DirView, name string) (present bool, isDir bool) {
 	id := internedRecent(name)
 
 	if id == 0 {
@@ -169,7 +183,7 @@ func (fs *OsFS) dirHasInterned(v DirView, name string) (present bool, isDir bool
 	return fs.dirHasID(v, id)
 }
 
-func (fs *OsFS) dirHasID(v DirView, id STR) (present bool, isDir bool) {
+func (fs *Tree) dirHasID(v DirView, id STR) (present bool, isDir bool) {
 	isDir, ok := fs.dirEntries.get(splitMix64(uint32(v.dir), uint32(id)))
 
 	if !ok {
@@ -179,7 +193,7 @@ func (fs *OsFS) dirHasID(v DirView, id STR) (present bool, isDir bool) {
 	return true, isDir
 }
 
-func (fs *OsFS) existsID(prefix, rel STR) (present bool, isDir bool) {
+func (fs *Tree) existsID(prefix, rel STR) (present bool, isDir bool) {
 	if rel.isEmpty() {
 		return fs.listdir(prefix).listable(), true
 	}
@@ -201,11 +215,11 @@ func (fs *OsFS) existsID(prefix, rel STR) (present bool, isDir bool) {
 	return fs.dirHasID(view, rel)
 }
 
-func (fs *OsFS) exists(prefix STR, suffix string) (present bool, isDir bool) {
+func (fs *Tree) exists(prefix STR, suffix string) (present bool, isDir bool) {
 	return fs.existsClean(prefix, suffix, suffix != "" && pathIsClean(suffix))
 }
 
-func (fs *OsFS) existsClean(prefix STR, suffix string, clean bool) (present bool, isDir bool) {
+func (fs *Tree) existsClean(prefix STR, suffix string, clean bool) (present bool, isDir bool) {
 	if suffix == "" {
 		return fs.listdir(prefix).listable(), true
 	}
@@ -273,19 +287,19 @@ func (fs *OsFS) existsClean(prefix STR, suffix string, clean bool) (present bool
 	return ok, d
 }
 
-func (fs *OsFS) isFile(prefix STR, suffix string) bool {
+func (fs *Tree) isFile(prefix STR, suffix string) bool {
 	p, d := fs.exists(prefix, suffix)
 
 	return p && !d
 }
 
-func (fs *OsFS) isFileClean(prefix STR, suffix string) bool {
+func (fs *Tree) isFileClean(prefix STR, suffix string) bool {
 	p, d := fs.existsClean(prefix, suffix, true)
 
 	return p && !d
 }
 
-func (fs *OsFS) isFileID(dir, name STR) bool {
+func (fs *Tree) isFileID(dir, name STR) bool {
 	v := fs.listdir(dir)
 
 	if !v.listable() {
@@ -297,7 +311,7 @@ func (fs *OsFS) isFileID(dir, name STR) bool {
 	return present && !isDir
 }
 
-func (fs *OsFS) isFilePathClean(rel string) bool {
+func (fs *Tree) isFilePathClean(rel string) bool {
 	dir, name := splitDirName(rel)
 	v := fs.listdir(internDirText(dir))
 
@@ -310,7 +324,7 @@ func (fs *OsFS) isFilePathClean(rel string) bool {
 	return present && !isDir
 }
 
-func (fs *OsFS) isFileVFS(v VFS) bool {
+func (fs *Tree) isFileVFS(v VFS) bool {
 	id := v.rel()
 
 	if fs.knownFiles.has(uint32(id)) {
@@ -326,7 +340,7 @@ func (fs *OsFS) isFileVFS(v VFS) bool {
 	return true
 }
 
-func (fs *OsFS) isFileVFSAny(v VFS) bool {
+func (fs *Tree) isFileVFSAny(v VFS) bool {
 	if v.rel().cleanPath() {
 		return fs.isFileVFS(v)
 	}
@@ -334,38 +348,23 @@ func (fs *OsFS) isFileVFSAny(v VFS) bool {
 	return fs.isFile(srcRootRel, v.relString())
 }
 
-func (fs *OsFS) noteFile(v VFS) {
+func (fs *Tree) noteFile(v VFS) {
 	fs.knownFiles.add(uint32(v.rel()))
 }
 
-func (fs *OsFS) isReadFile(rel STR) bool {
+func (fs *Tree) isReadFile(rel STR) bool {
 	return fs.contentHashes.load(rel) != 0
 }
 
-func (fs *OsFS) resourceBundle(rel STR) (map[string]ResourceBundleEntry, bool) {
-	for i, key := range fs.bundleKeys {
-		if key == rel {
-			return fs.bundleVals[i], true
-		}
-	}
-
-	return nil, false
-}
-
-func (fs *OsFS) storeResourceBundle(rel STR, bundle map[string]ResourceBundleEntry) {
-	fs.bundleKeys = append(fs.bundleKeys, rel)
-	fs.bundleVals = append(fs.bundleVals, bundle)
-}
-
-func (fs *OsFS) resolveSourceUnder(prefix, target STR) STR {
+func (fs *Tree) resolveSourceUnder(prefix, target STR) STR {
 	return fs.resolveSourceUnder0(prefix, target, false, false)
 }
 
-func (fs *OsFS) resolveSourceUnderClean(prefix, target STR, targetClean bool) STR {
+func (fs *Tree) resolveSourceUnderClean(prefix, target STR, targetClean bool) STR {
 	return fs.resolveSourceUnder0(prefix, target, targetClean, true)
 }
 
-func (fs *OsFS) resolveSourceUnder0(prefix, target STR, targetClean, cleanKnown bool) STR {
+func (fs *Tree) resolveSourceUnder0(prefix, target STR, targetClean, cleanKnown bool) STR {
 	p, t := uint32(prefix), uint32(target)
 	pair := uint64(p)<<32 | uint64(t)
 	hot := &fs.sourceUnderHot[chaosSourceUnderSlot((p*0x9e3779b1^t)&sourceUnderHotMask)]
@@ -436,13 +435,13 @@ func (fs *OsFS) resolveSourceUnder0(prefix, target STR, targetClean, cleanKnown 
 	return v
 }
 
-func (fs *OsFS) isDir(prefix STR, suffix string) bool {
+func (fs *Tree) isDir(prefix STR, suffix string) bool {
 	p, d := fs.exists(prefix, suffix)
 
 	return p && d
 }
 
-func (fs *OsFS) existsRel(rel string) (present bool, isDir bool) {
+func (fs *Tree) existsRel(rel string) (present bool, isDir bool) {
 	rel = cleanRel(rel)
 
 	if rel == "" {
@@ -461,23 +460,34 @@ func (fs *OsFS) existsRel(rel string) (present bool, isDir bool) {
 	return ok, d
 }
 
-func (fs *OsFS) listdirRel(rel string) DirView {
+func (fs *Tree) listdirRel(rel string) DirView {
 	return fs.listdir(dirKey(rel))
 }
 
-func (fs *OsFS) read(rel string) [][]byte {
+func (fs *Tree) read(rel string) [][]byte {
 	return fs.readPath(internStr(rel))
 }
 
-func (fs *OsFS) readPath(rel STR) [][]byte {
+func (fs *Tree) readPath(rel STR) [][]byte {
 	chunks := fs.readFileRel(rel.string())
+
+	if fs.store != nil {
+		fs.store.stats.reads++
+		fs.traceRead(rel.string())
+
+		if id := fs.fileObjectID(rel); id.known() {
+			fs.contentHashes.store(rel, id.hash64())
+
+			return chunks
+		}
+	}
 
 	fs.contentHashes.store(rel, contentHashChunks(chunks))
 
 	return chunks
 }
 
-func (fs *OsFS) walkDirID(root STR, visit func(rel string, dir STR, isDir bool) bool) {
+func (fs *Tree) walkDirID(root STR, visit func(rel string, dir STR, isDir bool) bool) {
 	if !fs.listdir(root).listable() || !visit(root.string(), root, true) {
 		return
 	}
@@ -515,7 +525,7 @@ func (fs *OsFS) walkDirID(root STR, visit func(rel string, dir STR, isDir bool) 
 	fs.walkQueue, fs.walkBuf = queue[:0], buf[:0]
 }
 
-func (fs *OsFS) walk(rel string, visit func(rel string, isDir bool) bool) {
+func (fs *Tree) walk(rel string, visit func(rel string, isDir bool) bool) {
 	rel = cleanRel(rel)
 
 	present, isDir := fs.existsRel(rel)
@@ -561,6 +571,6 @@ func (fs *OsFS) walk(rel string, visit func(rel string, isDir bool) bool) {
 	fs.walkQueue, fs.walkBuf = queue[:0], buf[:0]
 }
 
-func (fs *OsFS) root() string {
+func (fs *Tree) root() string {
 	return fs.srcRoot
 }

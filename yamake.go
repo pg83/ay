@@ -614,13 +614,17 @@ func (e *ParseError) Error() string {
 	return e.error()
 }
 
-func parseFileClean(fs FS, key STR, memos *IncludeMemos) (mf *MakeFile, err error) {
+func parseFileClean(fs *Tree, key STR, memos *IncludeMemos) (mf *MakeFile, err error) {
 	exc := try(func() {
-		bp := readChunksForParse(fs.readPath(key))
+		src := fs.openMakefile(key)
 
-		defer releaseParseBuf(bp)
+		defer fs.closeMakefile(&src)
 
-		mf = throw2(parse(fs, key, *bp, memos))
+		st := acquireIncludeState(memos)
+
+		defer releaseIncludeState(st)
+
+		mf = parseInternalWithState(fs, key, &src, nil, st)
 	})
 
 	if exc != nil {
@@ -629,10 +633,6 @@ func parseFileClean(fs FS, key STR, memos *IncludeMemos) (mf *MakeFile, err erro
 	}
 
 	return mf, err
-}
-
-func readForParse(fs FS, rel string) *[]byte {
-	return readChunksForParse(fs.read(rel))
 }
 
 func readChunksForParse(chunks [][]byte) *[]byte {
@@ -656,9 +656,13 @@ type TokKind int
 type Token struct {
 	kind      TokKind
 	id        STR
+	raw       STR
 	line      int
 	col       int
 	n         int
+	lineOff   int
+	endRow    int32
+	endCol    int32
 	lead      byte
 	backslash bool
 }
@@ -690,6 +694,9 @@ type Lexer struct {
 	prevByte byte
 	tokBuf   []byte
 	inArgs   bool
+	tape     *MakeTape
+	orig     []byte
+	lineOff  int
 }
 
 func (l *Lexer) throwParse(line, col int, format string, args ...any) {
@@ -707,6 +714,16 @@ func (l *Lexer) throwLexer(line, col int, format string, args ...any) {
 	newException(&ParseError{File: l.name, Line: line, Col: col, Message: fmt.Sprintf(format, args...), Lexer: true}).throw()
 }
 
+func (l *Lexer) lexError(line, col int, format string, args ...any) {
+	pe := &ParseError{File: l.name, Line: line, Col: col, Message: fmt.Sprintf(format, args...), Lexer: true}
+
+	if l.tape != nil {
+		l.tape.fail(pe)
+	}
+
+	newException(pe).throw()
+}
+
 func (l *Lexer) advance() byte {
 	b := l.src[l.pos]
 
@@ -717,6 +734,7 @@ func (l *Lexer) advance() byte {
 		l.line++
 		l.col = 1
 		l.prevByte = b
+		l.lineOff = l.pos
 	default:
 		l.col++
 		l.prevByte = b
@@ -756,7 +774,7 @@ func (l *Lexer) skipTrivia() {
 			}
 
 			if l.pos == len(l.src) {
-				l.throwLexer(l.line, l.col, "comment without a line end")
+				l.lexError(l.line, l.col, "comment without a line end")
 			}
 		default:
 			return
@@ -777,7 +795,26 @@ func commentBoundary(prev byte) bool {
 }
 
 func (l *Lexer) next() Token {
-	return l.readToken()
+	if l.tape != nil && l.tape.replaying {
+		return l.tape.next(l.name)
+	}
+
+	l.skipTrivia()
+
+	start, lineOff := l.pos, l.lineOff
+	tok := l.readToken()
+
+	tok.lineOff = lineOff
+
+	if (tok.kind == tokIdent || tok.kind == tokWord || tok.kind == tokInt) && l.pos-start != tok.n {
+		tok.raw = internBytes(l.src[start:l.pos])
+	}
+
+	if l.tape != nil {
+		l.tape.record(tok)
+	}
+
+	return tok
 }
 
 func (l *Lexer) readToken() Token {
@@ -843,7 +880,7 @@ func (l *Lexer) readToken() Token {
 	default:
 
 		l.advance()
-		l.throwLexer(startLine, startCol, "unexpected character %q", b)
+		l.lexError(startLine, startCol, "unexpected character %q", b)
 
 		return Token{}
 	}
@@ -873,7 +910,7 @@ slow:
 
 	for {
 		if l.pos >= len(l.src) {
-			l.throwLexer(startLine, startCol, "unterminated string")
+			l.lexError(startLine, startCol, "unterminated string")
 		}
 
 		b := l.src[l.pos]
@@ -902,7 +939,7 @@ func (l *Lexer) appendQuotedSegment(buf []byte, quote byte, startLine, startCol 
 
 	for {
 		if l.pos >= len(l.src) {
-			l.throwLexer(startLine, startCol, "unterminated string")
+			l.lexError(startLine, startCol, "unterminated string")
 		}
 
 		b := l.src[l.pos]
@@ -1133,36 +1170,9 @@ func (l *Lexer) readNumberOrWord(startLine, startCol int) Token {
 	return newToken(kind, l.src[start:pos], startLine, startCol)
 }
 
-func parse(fs FS, nameID STR, src []byte, memos *IncludeMemos) (mf *MakeFile, err error) {
-	exc := try(func() {
-		mf = parseInternal(fs, nameID, src, memos)
-	})
-
-	if exc != nil {
-		err = exc.asError()
-		mf = nil
-	}
-
-	return mf, err
-}
-
-func parseInternal(fs FS, nameID STR, src []byte, memos *IncludeMemos) *MakeFile {
-	return parseInternalWithStack(fs, nameID, src, nil, memos)
-}
-
-func parseInternalWithStack(fs FS, nameID STR, src []byte, stack []string, memos *IncludeMemos) *MakeFile {
-	st := acquireIncludeState(memos)
-
-	defer releaseIncludeState(st)
-
-	return parseInternalWithState(fs, nameID, src, stack, st)
-}
-
-func parseInternalWithState(fs FS, nameID STR, src []byte, stack []string, includes *IncludeState) *MakeFile {
+func parseInternalWithState(fs *Tree, nameID STR, source *MakeSource, stack []string, includes *IncludeState) *MakeFile {
 	name := nameID.string()
-
-	src = bytes.TrimPrefix(src, []byte{0xEF, 0xBB, 0xBF})
-
+	src := bytes.TrimPrefix(source.text(), []byte{0xEF, 0xBB, 0xBF})
 	p := parserPool.Get().(*Parser)
 	lex := p.lex
 	tokBuf := lex.tokBuf
@@ -1171,7 +1181,7 @@ func parseInternalWithState(fs FS, nameID STR, src []byte, stack []string, inclu
 
 	defer parserPool.Put(p)
 
-	*lex = Lexer{name: name, src: src, line: 1, col: 1, tokBuf: tokBuf[:0]}
+	*lex = Lexer{name: name, src: src, line: 1, col: 1, tokBuf: tokBuf[:0], tape: source.tape, orig: source.text()}
 
 	argScratch := p.argScratch
 	stmtScratch := scrubCap(p.stmtScratch)
@@ -1185,6 +1195,8 @@ func parseInternalWithState(fs FS, nameID STR, src []byte, stack []string, inclu
 
 	mf.Stmts, _ = p.parseStmts(termTopLevel)
 	mf.IncludeOnce, _ = includes.once.get(uint64(nameID.strID()))
+
+	source.done, source.ends = true, p.ends
 
 	return mf
 }
@@ -1287,6 +1299,11 @@ func (p *Parser) parseStmts(term StmtTerminator) (stmts []Stmt, endTok Token) {
 
 		if tok.kind != tokIdent && !(tok.kind == tokWord && isIdentShapedName(tok.string())) {
 			p.lex.throwLexer(tok.line, tok.col, "expected macro name, got %s", describeToken(tok))
+		}
+
+		if p.lex.tape != nil {
+			p.lex.statementEnd(&tok)
+			p.ends = append(p.ends, StmtEnd{line: int32(tok.line), name: tok.id, row: tok.endRow, col: tok.endCol})
 		}
 
 		if term == termIfBody && (tok.id == kwELSE || tok.id == kwELSEIF || tok.id == kwENDIF) {
@@ -1431,13 +1448,6 @@ func (p *Parser) parseMacroArgsLexical(nameTok Token, lexical *[]ANY) []ANY {
 	lexicalArgs := nameTok.id == kwIF || nameTok.id == kwELSEIF || nameTok.id == kwCFLAGS || nameTok.id == tokGlobalCflags.str() || nameTok.id == kwCXXFLAGS || nameTok.id == kwCONLYFLAGS || nameTok.id == kwLDFLAGS || nameTok.id == kwRESOURCE || nameTok.id == tokUseRecipe.str() || nameTok.id == tokEnv.str() || nameTok.id == kwRUN_PROGRAM || nameTok.id == kwRUN_PY3_PROGRAM || nameTok.id == tokRun.str() || nameTok.id == tokDeclareInDirs.str()
 
 	for {
-		start := 0
-
-		if lexical != nil || lexicalArgs {
-			p.lex.skipTrivia()
-			start = p.lex.pos
-		}
-
 		tok := p.lex.next()
 
 		switch tok.kind {
@@ -1457,8 +1467,8 @@ func (p *Parser) parseMacroArgsLexical(nameTok Token, lexical *[]ANY) []ANY {
 					if tok.backslash {
 						value = internStr(strings.ReplaceAll(tok.string(), "\\", ""))
 					}
-				} else if p.lex.pos-start != tok.n {
-					value = internBytes(p.lex.src[start:p.lex.pos])
+				} else if tok.raw != 0 {
+					value = tok.raw
 				}
 			}
 
@@ -1505,12 +1515,13 @@ type Parser struct {
 	nameID       STR
 	includeStack []string
 	includes     *IncludeState
-	fs           FS
+	fs           *Tree
 	condScratch  []CondNode
 	condTokBuf   []Token
 	argScratch   []ANY
 	stmtScratch  []Stmt
 	includeOnce  int8
+	ends         []StmtEnd
 }
 
 func stmtKindOf(name STR) uint8 {
@@ -2822,12 +2833,12 @@ func (p *Parser) expandOneInclude(nameTok Token, rel string) {
 		return
 	}
 
-	bp := readForParse(p.fs, target)
+	src := p.fs.openMakefile(targetID)
 
-	defer releaseParseBuf(bp)
+	defer p.fs.closeMakefile(&src)
 
 	start := len(p.includes.events)
-	included := parseInternalWithState(p.fs, internStr(target), *bp, chain, p.includes)
+	included := parseInternalWithState(p.fs, targetID, &src, chain, p.includes)
 
 	p.includes.memos.byTarget[targetID] = append(p.includes.memos.byTarget[targetID], &includeMemo{stmts: included.Stmts, events: slices.Clone(p.includes.events[start:])})
 	p.stmtScratch = append(p.stmtScratch, included.Stmts...)

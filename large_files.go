@@ -19,13 +19,23 @@ except Exception as e:
 print(json.dumps([storage.lower(), '{}'.format(res_id)]))
 `
 
-func readLargeFileDescriptor(fs FS, placeholder VFS) (string, string, string) {
+func readLargeFileDescriptor(fs *Tree, placeholder VFS) (string, string, string) {
+	var values []string
+
+	if err := try(func() { values = fact(fs, largeFileFact, placeholder.rel()) }); err != nil {
+		return "", "", err.Error()
+	}
+
+	return values[0], values[1], values[2]
+}
+
+func parseLargeFileDescriptor(text []byte) (string, string, string) {
 	var values [2]string
 
 	if err := try(func() {
 		cmd := exec.Command("python3", "-c", largeFileDescriptor)
 
-		cmd.Stdin = bytes.NewReader(concatChunks(fs.read(placeholder.relString())))
+		cmd.Stdin = bytes.NewReader(text)
 
 		data, err := cmd.CombinedOutput()
 
@@ -41,7 +51,7 @@ func readLargeFileDescriptor(fs FS, placeholder VFS) (string, string, string) {
 	return values[0], values[1], ""
 }
 
-func resolveLargeFileSource(fs FS, codegen *CodegenRegistry, modulePath, name string, srcDirs []VFS) VFS {
+func resolveLargeFileSource(fs *Tree, codegen *CodegenRegistry, modulePath, name string, srcDirs []VFS) VFS {
 	if rooted, ok := moduleRootedVFS(modulePath, name); ok {
 		return rooted
 	}
@@ -71,7 +81,7 @@ func resolveLargeFileSource(fs FS, codegen *CodegenRegistry, modulePath, name st
 	return 0
 }
 
-func applyLargeFiles(fs FS, codegen *CodegenRegistry, modulePath string, stmt UnknownStmt, d *ModuleData, onWarn func(Warn)) {
+func applyLargeFiles(fs *Tree, codegen *CodegenRegistry, modulePath string, stmt UnknownStmt, d *ModuleData, onWarn func(Warn)) {
 	args := stmt.Args
 
 	if len(args) > 0 && args[0] == kwAUTOUPDATED.any() {

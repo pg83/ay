@@ -88,9 +88,6 @@ func (p ParsedSource) walkable(cache *SharedParseCache) []IncludeDirective {
 }
 
 type SharedParseCache struct {
-	notsJSON     SparseMap[STR, ParsedJSON]
-	usrvDeps     SparseMap[STR, *usrvDepsIndex]
-	notsYAML     SparseMap[STR, map[string]any]
 	notsLocks    SparseMap[STR, *NotsLockfile]
 	directives   *BumpAllocator[IncludeDirective]
 	parsed       DenseMap[STR, ParsedSource]
@@ -103,9 +100,6 @@ type SharedParseCache struct {
 
 func newSharedParseCache() *SharedParseCache {
 	return &SharedParseCache{
-		notsJSON:     newSparseMap[STR, ParsedJSON](64),
-		usrvDeps:     newSparseMap[STR, *usrvDepsIndex](64),
-		notsYAML:     newSparseMap[STR, map[string]any](16),
 		notsLocks:    newSparseMap[STR, *NotsLockfile](64),
 		confFiles:    newSparseMap[STR, *ConfFile](64),
 		sysinclYAMLs: newSparseMap[STR, []SysIncl](64),
@@ -116,7 +110,7 @@ func newSharedParseCache() *SharedParseCache {
 }
 
 type IncludeParserManager struct {
-	fs              FS
+	fs              *Tree
 	cache           *SharedParseCache
 	scanConfigs     map[uint64]*ScanConfig
 	scanConfigCount uint32
@@ -126,7 +120,7 @@ type IncludeParserManager struct {
 	registry        IncludeDirectiveParserRegistry
 }
 
-func newIncludeParserManagerFS(fs FS, cache *SharedParseCache) *IncludeParserManager {
+func newIncludeParserManagerFS(fs *Tree, cache *SharedParseCache) *IncludeParserManager {
 	return &IncludeParserManager{
 		fs:           fs,
 		cache:        cache,
@@ -202,13 +196,7 @@ func (pm *IncludeParserManager) sourceParsed(vfsPath VFS, ctxParser IncludeDirec
 		return empty
 	}
 
-	data := pm.fs.readPath(key)
-
-	if first := data[0]; len(first) >= 3 && first[0] == 0xEF && first[1] == 0xBB && first[2] == 0xBF {
-		data[0] = first[3:]
-	}
-
-	out := parser.parse(rel, data, pm.cache.directives)
+	out := pm.fs.includes(key, parser, pm.cache.directives)
 	parsed := ParsedSource{local: out[parsedIncludesLocal], parser: includeParserKind(parser), bucket: bucket}
 
 	if len(parsed.local) > 0 {

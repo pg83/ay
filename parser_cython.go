@@ -460,7 +460,7 @@ func pyxSourceRel(modulePath, src string) (string, bool) {
 	return path.Join(modulePath, src), true
 }
 
-func reportPyxMissingIncludes(fs FS, rel string, py3 bool, seen map[string]bool, report func(string)) {
+func reportPyxMissingIncludes(fs *Tree, rel string, py3 bool, seen map[string]bool, report func(string)) {
 	if seen[rel] {
 		return
 	}
@@ -477,31 +477,7 @@ func reportPyxMissingIncludes(fs FS, rel string, py3 bool, seen map[string]bool,
 		cythonIncludes = "contrib/tools/cython/Cython/Includes"
 	}
 
-	raw := concatChunks(fs.read(rel))
-
-	for len(raw) > 0 {
-		line, rest, newline := bytes.Cut(raw, []byte{'\n'})
-
-		raw = rest
-
-		if !newline {
-			break
-		}
-
-		t := trimParserSpace(line)
-		target, ok := cutParserKeyword(t, "include")
-
-		if !ok || target[0] != '"' && target[0] != '\'' {
-			continue
-		}
-
-		include, ok := parseCythonIncludeTarget(target)
-
-		if !ok {
-			continue
-		}
-
-		inc := string(include)
+	for _, inc := range fact(fs, pyxIncludesFact, internStr(rel)) {
 		local := path.Join(path.Dir(rel), inc)
 
 		if present, _ := fs.exists(srcRootRel, local); present {

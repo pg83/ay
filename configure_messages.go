@@ -199,7 +199,7 @@ func validateTest(meta TestMeta) []string {
 	return errs
 }
 
-func treePluginMacro(fs FS, name STR) bool {
+func treePluginMacro(fs *Tree, name STR) bool {
 	if pluginMacroNames[name] {
 		return true
 	}
@@ -261,7 +261,7 @@ func missingIncludeError(v *MissingIncludeStmt) string {
 	return "file [[alt1]]$S/" + v.Path + "[[rst]] specified in INCLUDE command (in $S/" + v.File + ") doesn't exist."
 }
 
-func makefileParseError(fs FS, pe *ParseError) string {
+func makefileParseError(fs *Tree, pe *ParseError) string {
 	if pe.IncludeLoop != nil {
 		var b strings.Builder
 
@@ -304,7 +304,11 @@ func lexerContext(src []byte, pos, context int) string {
 }
 
 func statementEnd(src []byte, line int, name string) (int, int) {
-	pos, row, col := sourceOffset(src, line, 1), line, 1
+	return statementEndFrom(src, sourceOffset(src, line, 1), line, name)
+}
+
+func statementEndFrom(src []byte, pos, row int, name string) (int, int) {
+	col := 1
 
 	if i := bytes.Index(src[pos:], []byte(name)); i >= 0 {
 		for _, b := range src[pos : pos+i+len(name)] {
@@ -337,7 +341,7 @@ func statementEnd(src []byte, line int, name string) (int, int) {
 }
 
 func (ctx *GenCtx) statementEnd(dir string, line int, name string) (int, int) {
-	return statementEnd(concatChunks(ctx.fs.read(joinRel(dir, "ya.make"))), line, name)
+	return ctx.fs.statementEnd(joinRel(dir, "ya.make"), line, name)
 }
 
 func (ctx *GenCtx) recurseError(parent, dir VFS) Warn {
@@ -1272,7 +1276,7 @@ func grpcLinterDataError(args []string) string {
 	return ""
 }
 
-func sandboxImportExists(fs FS, modulePath string, arg ANY) bool {
+func sandboxImportExists(fs *Tree, modulePath string, arg ANY) bool {
 	if strings.HasPrefix(arg.string(), "/") {
 		return false
 	}
@@ -1359,7 +1363,7 @@ func contribCreditsMissing(modulePath string, args []string, env Environment) bo
 	return false
 }
 
-func aiReferenceMissing(fs FS, args []string) []string {
+func aiReferenceMissing(fs *Tree, args []string) []string {
 	var missing []string
 
 	for _, arg := range args {
@@ -1383,11 +1387,11 @@ func clangWarningsErrors(args []ANY) []string {
 	return errs
 }
 
-func fsStatementEnd(fs FS, dir string, line int, name string) (int, int) {
-	return statementEnd(concatChunks(fs.read(joinRel(dir, "ya.make"))), line, name)
+func fsStatementEnd(fs *Tree, dir string, line int, name string) (int, int) {
+	return fs.statementEnd(joinRel(dir, "ya.make"), line, name)
 }
 
-func dataStatementErrors(fs FS, modulePath string, v UnknownStmt, onWarn func(Warn)) {
+func dataStatementErrors(fs *Tree, modulePath string, v UnknownStmt, onWarn func(Warn)) {
 	report := func(msg string) {
 		row, col := fsStatementEnd(fs, modulePath, v.Line, "DATA")
 

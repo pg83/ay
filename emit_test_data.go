@@ -79,20 +79,30 @@ func (ctx *GenCtx) resourceValidationSuite(project STR, name string, ids []STR, 
 }
 
 func (ctx *GenCtx) fuzzCorpusResources(corpus string) ([]string, int, bool) {
-	var data []byte
-
 	if path.IsAbs(corpus) {
-		var err error
+		data, err := os.ReadFile(corpus)
 
-		if data, err = os.ReadFile(corpus); err != nil {
+		if err != nil {
 			return nil, 0, true
 		}
-	} else if ctx.fs.isFile(srcRootRel, corpus) {
-		data = concatChunks(ctx.fs.read(corpus))
-	} else {
+
+		return parseFuzzCorpus(data)
+	}
+
+	if !ctx.fs.isFile(srcRootRel, corpus) {
 		return nil, 0, true
 	}
 
+	doc := fact(ctx.fs, fuzzCorpusFact, internStr(corpus))
+
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
+	}
+
+	return doc.resources, doc.exceeded, doc.ok
+}
+
+func parseFuzzCorpus(data []byte) ([]string, int, bool) {
 	if !json.Valid(data) {
 		return nil, 0, true
 	}

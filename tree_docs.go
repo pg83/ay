@@ -1,0 +1,554 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
+
+	"github.com/goccy/go-yaml"
+)
+
+var jsonFact = newFact("json", 1, func(_ string, data [][]byte, w *FactWriter) {
+	var v any
+
+	if !extractFailure(w, func() { throw(json.Unmarshal(concatChunks(data), &v)) }) {
+		encodeDoc(w, v)
+	}
+}, func(r *FactReader, _ string) ParsedJSON {
+	if r.int() != 0 {
+		return ParsedJSON{Error: exceptionf("%s", r.text())}
+	}
+
+	return ParsedJSON{Value: decodeDoc(r)}
+})
+
+var yamlFact = newFact("yaml", 1, func(_ string, data [][]byte, w *FactWriter) {
+	v := map[string]any{}
+
+	if !extractFailure(w, func() { throw(yaml.Unmarshal(concatChunks(data), &v)) }) {
+		encodeDoc(w, v)
+	}
+}, func(r *FactReader, _ string) YAMLDoc {
+	if r.int() != 0 {
+		return YAMLDoc{err: r.text()}
+	}
+
+	value, _ := decodeDoc(r).(map[string]any)
+
+	return YAMLDoc{value: value}
+})
+
+var bundleFact = newFact("bundle", 1, func(_ string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+	_, jsonErr := readConfJSON(text)
+
+	w.text(jsonErr)
+
+	var bundle map[string]ResourceBundleEntry
+
+	if extractFailure(w, func() { bundle = parseResourceBundleJSON(text) }) {
+		return
+	}
+
+	w.int(uint32(len(bundle)))
+
+	for _, key := range slices.Sorted(maps.Keys(bundle)) {
+		w.text(key)
+		w.text(bundle[key].URI)
+		w.int(bundle[key].StripPrefix)
+	}
+}, func(r *FactReader, _ string) ResourceBundleDoc {
+	doc := ResourceBundleDoc{jsonErr: r.text()}
+
+	if r.int() != 0 {
+		doc.err = r.text()
+
+		return doc
+	}
+
+	n := r.int()
+
+	doc.entries = make(map[string]ResourceBundleEntry, n)
+
+	for ; n != 0; n-- {
+		key := r.text()
+
+		doc.entries[key] = ResourceBundleEntry{URI: r.text(), StripPrefix: r.int()}
+	}
+
+	return doc
+})
+
+var cfgVarsFact = newFact("cfg-vars", 1, func(_ string, data [][]byte, w *FactWriter) {
+	for _, name := range cfgVarNames(concatChunks(data)) {
+		w.text(name)
+	}
+}, func(r *FactReader, _ string) []string {
+	return r.texts(r.strs())
+})
+
+var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+	version, entries, ok := notsLockfileScan(text)
+
+	if extractFailure(w, func() {
+		if !ok {
+			version, entries = notsLockfileDecode(text)
+		}
+	}) {
+		return
+	}
+
+	w.text(version)
+	w.int(uint32(len(entries)))
+
+	for _, e := range entries {
+		w.text(e.name)
+		w.text(e.typ)
+		w.text(e.tarball)
+		w.text(e.integrity)
+		w.flag(e.requiresBuild)
+		w.flag(e.hasAddons)
+	}
+}, func(r *FactReader, _ string) LockDoc {
+	if r.int() != 0 {
+		return LockDoc{err: r.text()}
+	}
+
+	doc := LockDoc{version: r.text(), entries: make([]notsLockEntry, r.int())}
+
+	for i := range doc.entries {
+		e := &doc.entries[i]
+
+		e.name, e.typ, e.tarball, e.integrity = r.text(), r.text(), r.text(), r.text()
+		e.requiresBuild, e.hasAddons = r.int() != 0, r.int() != 0
+	}
+
+	return doc
+})
+
+var prebuildKeysFact = newFact("nots-prebuild", 1, func(_ string, data [][]byte, w *FactWriter) {
+	for _, key := range notsJSONKeys(concatChunks(data), "@yatool/prebuilder", "usePrebuild") {
+		w.text(key)
+	}
+}, func(r *FactReader, _ string) []string {
+	return r.texts(r.strs())
+})
+
+var largeFileFact = newFact("external", 1, func(_ string, data [][]byte, w *FactWriter) {
+	storage, id, err := parseLargeFileDescriptor(concatChunks(data))
+
+	w.text(storage)
+	w.text(id)
+	w.text(err)
+}, func(r *FactReader, _ string) []string {
+	return r.texts(3)
+})
+
+var canonFact = newFact("canon", 1, func(_ string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+	scan := canonicalResourceScan{data: text}
+	bad := false
+
+	if json.Valid(text) {
+		w.int(1)
+
+		_, bad = scan.value(0)
+	} else {
+		w.int(0)
+	}
+
+	w.flag(bad)
+
+	for _, resource := range sortedUnique(scan.resources) {
+		w.text(resource)
+	}
+}, func(r *FactReader, _ string) CanonDoc {
+	return CanonDoc{valid: r.int() != 0, bad: r.int() != 0, resources: r.texts(r.strs())}
+})
+
+var usrvFact = newFact("usrv-deps", 1, func(rel string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+
+	if !json.Valid(text) || text[jsonSkipSpace(text, 0)] != '{' {
+		var v any
+
+		if extractFailure(w, func() {
+			throw(json.Unmarshal(text, &v))
+
+			if _, object := v.(map[string]any); !object {
+				throwFmt("expected JSON object in %s", rel)
+			}
+		}) {
+			w.text(pyJSONDecodeError(text))
+		} else {
+			w.int(0)
+		}
+
+		return
+	}
+
+	index := newUsrvDepsIndex(text)
+
+	w.int(0)
+	w.int(uint32(len(index.spans)))
+
+	for _, key := range slices.Sorted(maps.Keys(index.spans)) {
+		var deps []IncludeDirective
+
+		state, listed := uint32(usrvBadItem), false
+
+		if try(func() { deps, listed = index.deps(key) }) == nil {
+			state = usrvNotList
+
+			if listed {
+				state = usrvList
+			}
+		}
+
+		w.text(key)
+		w.int(state)
+		w.int(uint32(len(deps)))
+
+		for _, d := range deps {
+			encodeDirective(w, d)
+		}
+	}
+}, func(r *FactReader, _ string) *UsrvDeps {
+	if r.int() != 0 {
+		return &UsrvDeps{err: r.text(), pyErr: r.text()}
+	}
+
+	n := r.int()
+	doc := &UsrvDeps{entries: make(map[string]UsrvEntry, n)}
+
+	for ; n != 0; n-- {
+		key := r.text()
+		e := UsrvEntry{state: r.int()}
+
+		for k := r.int(); k != 0; k-- {
+			e.deps = append(e.deps, decodeDirective(r))
+		}
+
+		doc.entries[key] = e
+	}
+
+	return doc
+})
+
+var aliceMessagesFact = newFact("alice-messages", 1, func(_ string, data [][]byte, w *FactWriter) {
+	for _, message := range aliceProtoMessages(concatChunks(data)) {
+		w.text(message)
+	}
+}, func(r *FactReader, _ string) []string {
+	return r.texts(r.strs())
+})
+
+var pyxIncludesFact = newFact("pyx-includes", 1, func(_ string, data [][]byte, w *FactWriter) {
+	raw := concatChunks(data)
+
+	for len(raw) > 0 {
+		line, rest, newline := bytes.Cut(raw, []byte{'\n'})
+
+		raw = rest
+
+		if !newline {
+			break
+		}
+
+		target, ok := cutParserKeyword(trimParserSpace(line), "include")
+
+		if !ok || target[0] != '"' && target[0] != '\'' {
+			continue
+		}
+
+		if include, ok := parseCythonIncludeTarget(target); ok {
+			w.text(string(include))
+		}
+	}
+}, func(r *FactReader, _ string) []string {
+	return r.texts(r.strs())
+})
+
+var fuzzCorpusFact = newFact("fuzz-corpus", 1, func(_ string, data [][]byte, w *FactWriter) {
+	var doc FuzzCorpusDoc
+
+	if extractFailure(w, func() { doc.resources, doc.exceeded, doc.ok = parseFuzzCorpus(concatChunks(data)) }) {
+		return
+	}
+
+	w.int(uint32(doc.exceeded))
+	w.flag(doc.ok)
+
+	for _, resource := range doc.resources {
+		w.text(resource)
+	}
+}, func(r *FactReader, _ string) FuzzCorpusDoc {
+	if r.int() != 0 {
+		return FuzzCorpusDoc{err: r.text()}
+	}
+
+	return FuzzCorpusDoc{exceeded: int(r.int()), ok: r.int() != 0, resources: r.texts(r.strs())}
+})
+
+var confJSONFact = newFact("conf-json", 1, func(_ string, data [][]byte, w *FactWriter) {
+	root, err := readConfJSON(concatChunks(data))
+
+	w.text(err)
+
+	if err == "" {
+		encodeConfJSON(w, root)
+	}
+}, func(r *FactReader, _ string) ConfJSONDoc {
+	if err := r.text(); err != "" {
+		return ConfJSONDoc{err: err}
+	}
+
+	return ConfJSONDoc{root: decodeConfJSON(r)}
+})
+
+const (
+	docNil = iota
+	docFalse
+	docTrue
+	docFloat
+	docString
+	docList
+	docMap
+	docInt
+	docInt64
+	docUint64
+)
+
+const (
+	usrvNotList = iota
+	usrvList
+	usrvBadItem
+)
+
+func (w *FactWriter) u64(v uint64) {
+	w.int(uint32(v))
+	w.int(uint32(v >> 32))
+}
+
+func (r *FactReader) u64() uint64 {
+	lo := uint64(r.int())
+
+	return lo | uint64(r.int())<<32
+}
+
+func (w *FactWriter) flag(v bool) {
+	if v {
+		w.int(1)
+	} else {
+		w.int(0)
+	}
+}
+
+func (r *FactReader) texts(n int) []string {
+	out := make([]string, n)
+
+	for i := range out {
+		out[i] = r.text()
+	}
+
+	return out
+}
+
+func encodeDoc(w *FactWriter, v any) {
+	switch x := v.(type) {
+	case nil:
+		w.int(docNil)
+	case bool:
+		if x {
+			w.int(docTrue)
+		} else {
+			w.int(docFalse)
+		}
+	case float64:
+		w.int(docFloat)
+		w.u64(math.Float64bits(x))
+	case string:
+		w.int(docString)
+		w.text(x)
+	case []any:
+		w.int(docList)
+		w.int(uint32(len(x)))
+
+		for _, item := range x {
+			encodeDoc(w, item)
+		}
+	case map[string]any:
+		w.int(docMap)
+		w.int(uint32(len(x)))
+
+		for _, key := range slices.Sorted(maps.Keys(x)) {
+			w.text(key)
+			encodeDoc(w, x[key])
+		}
+	case int:
+		w.int(docInt)
+		w.u64(uint64(x))
+	case int64:
+		w.int(docInt64)
+		w.u64(uint64(x))
+	case uint64:
+		w.int(docUint64)
+		w.u64(x)
+	default:
+		throwFmt("tree: unsupported document value %T", v)
+	}
+}
+
+func decodeDoc(r *FactReader) any {
+	switch r.int() {
+	case docFalse:
+		return false
+	case docTrue:
+		return true
+	case docFloat:
+		return math.Float64frombits(r.u64())
+	case docString:
+		return r.text()
+	case docList:
+		out := make([]any, r.int())
+
+		for i := range out {
+			out[i] = decodeDoc(r)
+		}
+
+		return out
+	case docMap:
+		n := r.int()
+		out := make(map[string]any, n)
+
+		for ; n != 0; n-- {
+			key := r.text()
+
+			out[key] = decodeDoc(r)
+		}
+
+		return out
+	case docInt:
+		return int(r.u64())
+	case docInt64:
+		return int64(r.u64())
+	case docUint64:
+		return r.u64()
+	}
+
+	return nil
+}
+
+func extractFailure(w *FactWriter, cb func()) bool {
+	exc := try(cb)
+
+	if exc == nil {
+		w.int(0)
+
+		return false
+	}
+
+	w.int(1)
+	w.text(exc.error())
+
+	return true
+}
+
+type YAMLDoc struct {
+	value map[string]any
+	err   string
+}
+
+type ResourceBundleDoc struct {
+	jsonErr string
+	err     string
+	entries map[string]ResourceBundleEntry
+}
+
+type LockDoc struct {
+	version string
+	entries []notsLockEntry
+	err     string
+}
+
+type CanonDoc struct {
+	valid     bool
+	bad       bool
+	resources []string
+}
+
+type UsrvEntry struct {
+	state uint32
+	deps  []IncludeDirective
+}
+
+type UsrvDeps struct {
+	err     string
+	pyErr   string
+	entries map[string]UsrvEntry
+}
+
+func (x *UsrvDeps) has(file string) bool {
+	_, ok := x.entries[file]
+
+	return ok
+}
+
+func (x *UsrvDeps) deps(file string) ([]IncludeDirective, bool) {
+	e, ok := x.entries[file]
+
+	if !ok || e.state == usrvNotList {
+		return nil, false
+	}
+
+	if e.state == usrvBadItem {
+		throwFmt("USRV_BUILD: dependency of %s is not a string", file)
+	}
+
+	return slices.Clone(e.deps), true
+}
+
+type FuzzCorpusDoc struct {
+	resources []string
+	exceeded  int
+	ok        bool
+	err       string
+}
+
+type ConfJSONDoc struct {
+	root *confJSON
+	err  string
+}
+
+func encodeConfJSON(w *FactWriter, v *confJSON) {
+	w.int(uint32(v.kind))
+	w.text(v.str)
+	w.int(uint32(len(v.keys)))
+
+	for _, key := range v.keys {
+		w.text(key)
+	}
+
+	w.int(uint32(len(v.items)))
+
+	for _, item := range v.items {
+		encodeConfJSON(w, item)
+	}
+}
+
+func decodeConfJSON(r *FactReader) *confJSON {
+	v := &confJSON{kind: byte(r.int()), str: r.text()}
+
+	if n := int(r.int()); n != 0 {
+		v.keys = r.texts(n)
+	}
+
+	for n := r.int(); n != 0; n-- {
+		v.items = append(v.items, decodeConfJSON(r))
+	}
+
+	return v
+}

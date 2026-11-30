@@ -157,6 +157,32 @@ func internStr(s string) STR {
 	return id
 }
 
+func internPrehashed(s string, hi, lo uint64) STR {
+	h := chaosInternHash(xxh3.Uint128{Hi: hi, Lo: lo})
+
+	if p := internTable.ids.get(h.Hi); p != nil {
+		if internLo(*p) == h.Lo {
+			return *p
+		}
+
+		if oid, ok := internTable.overflow[s]; ok {
+			return oid
+		}
+
+		id := internAppend(s, h.Lo)
+
+		internTable.overflow[s] = id
+
+		return id
+	}
+
+	id := internAppend(s, h.Lo)
+
+	internTable.ids.put(h.Hi, id)
+
+	return id
+}
+
 func internFill(prefix string, parts []string) ([]byte, int) {
 	switch len(parts) {
 	case 1:

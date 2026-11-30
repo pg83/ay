@@ -36,7 +36,7 @@ type fsBackend struct {
 	pathBuf        []byte
 }
 
-func (fs *OsFS) initBackend() {
+func (fs *Tree) initBackend() {
 	fs.readBuf = make([]byte, readChunkSize)
 	fs.testReadErrors = map[string]error{}
 	fs.fileCloseQueue = make(chan fdCloseBatch, fdCloseQueueBatches)
@@ -53,7 +53,7 @@ type fdCloseBatch struct {
 	fds [fdCloseBatchSize]int32
 }
 
-func (fs *OsFS) closeFiles() {
+func (fs *Tree) closeFiles() {
 	for batch := range fs.fileCloseQueue {
 		for i := 0; i < batch.n; i++ {
 			syscall.Close(int(batch.fds[i]))
@@ -61,7 +61,7 @@ func (fs *OsFS) closeFiles() {
 	}
 }
 
-func (fs *OsFS) closeFile(fd int) {
+func (fs *Tree) closeFile(fd int) {
 	batch := &fs.closePending
 
 	batch.fds[batch.n] = int32(fd)
@@ -73,7 +73,7 @@ func (fs *OsFS) closeFile(fd int) {
 	}
 }
 
-func (fs *OsFS) sourcePathExists(rel string) bool {
+func (fs *Tree) sourcePathExists(rel string) bool {
 	_, err := os.Stat(filepath.Join(fs.srcRoot, rel))
 
 	if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) &&
@@ -84,6 +84,6 @@ func (fs *OsFS) sourcePathExists(rel string) bool {
 	return err == nil
 }
 
-func (fs *OsFS) confRoot() string {
+func (fs *Tree) confRoot() string {
 	return fs.srcRoot
 }

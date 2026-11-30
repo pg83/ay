@@ -52,6 +52,14 @@ var commands = []Command{
 		help: "🔎 Search a graph dump for nodes by output/cmd/input substring.",
 	},
 	{
+		path: []string{"dev", "tree", "stat"}, run: cmdTreeStat,
+		help: "🌳 Show the files of a tree index directory: keys, strings and sizes.",
+	},
+	{
+		path: []string{"dev", "tree", "merge"}, run: cmdTreeMerge,
+		help: "🌳 Merge every file of a tree index directory into one.",
+	},
+	{
 		path: []string{"dev", "perf", "parser"}, run: cmdPerfParser,
 		help: "⏱️ Benchmark the C/ya.make parser over every source file under <dir>.",
 	},

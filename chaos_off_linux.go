@@ -27,3 +27,7 @@ func chaosGetdents(fd int, buf []byte) (int, error) {
 func chaosDirentType(typ byte) byte {
 	return typ
 }
+
+func chaosGetxattr(path, attr *byte, dst []byte) (int, syscall.Errno) {
+	return getxattrRaw(path, attr, dst)
+}

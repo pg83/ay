@@ -7,10 +7,10 @@ import (
 	"os"
 )
 
-func (fs *OsFS) platformInit() {
+func (fs *Tree) platformInit() {
 }
 
-func (fs *OsFS) readFileRel(rel string) [][]byte {
+func (fs *Tree) readFileRel(rel string) [][]byte {
 	f := throw2(os.Open(fs.rootSlash + rel))
 
 	defer f.Close()
@@ -43,11 +43,11 @@ func (fs *OsFS) readFileRel(rel string) [][]byte {
 	return fs.readResult[:2]
 }
 
-func (fs *OsFS) dirHas(v DirView, name string) (present bool, isDir bool) {
+func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
 	return fs.dirHasInterned(v, name)
 }
 
-func (fs *OsFS) readDirViewRel(dir STR, rel string) DirView {
+func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 	full := fs.rootSlash + rel
 
 	if rel == "" {
@@ -95,4 +95,20 @@ func (fs *OsFS) readDirViewRel(dir STR, rel string) DirView {
 	fs.dirNames.commit(k)
 
 	return DirView{dir: dir, names: block[:k]}
+}
+
+func (fs *Tree) backendHasIDs() bool {
+	return false
+}
+
+func (fs *Tree) backendID(string, bool) ObjectID {
+	return ObjectID{}
+}
+
+func (fs *Tree) backendIDShared(*[]byte, string, bool) ObjectID {
+	return ObjectID{}
+}
+
+func (fs *Tree) backendDirNode(string) int32 {
+	return 0
 }

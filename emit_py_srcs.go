@@ -97,7 +97,7 @@ func (e *EmitContext) resolvePythonSource(src string) ResolvedSource {
 	return resolveSource(e.ctx, e.instance, path.Clean(src), e.d.srcDirs)
 }
 
-func resolvePySrcRelKnown(fs FS, srcDirs []VFS, moduleVFS VFS, target STR, srcRelClean bool) STR {
+func resolvePySrcRelKnown(fs *Tree, srcDirs []VFS, moduleVFS VFS, target STR, srcRelClean bool) STR {
 	srcRel := target.string()
 
 	if srcRelClean {

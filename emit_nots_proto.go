@@ -182,7 +182,7 @@ func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any) string 
 
 	var missing []string
 
-	for _, key := range notsJSONKeys(concatChunks(pm.fs.readPath(internStr(dir+"/package.json"))), "@yatool/prebuilder", "usePrebuild") {
+	for _, key := range fact(pm.fs, prebuildKeysFact, internStr(dir+"/package.json")) {
 		if _, ok := overrides[key]; !ok && flags[key] == true {
 			missing = append(missing, "  - "+key)
 		}

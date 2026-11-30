@@ -56,6 +56,8 @@ type Executor struct {
 	inFlight     sync.WaitGroup
 	tokenOnce    sync.Once
 	token        string
+	fs           *Tree
+	idPath       []byte
 }
 
 func (ex *Executor) sandboxToken() string {
@@ -79,7 +81,7 @@ type NodeFuture struct {
 	err    *Exception
 }
 
-func newExecutor(srcRoot, bldRoot string, fs FS, threads int, keepGoing bool, ninja bool, sandboxing bool, clear bool, cmdPrefixes []CmdPrefix, events *EventQueue) *Executor {
+func newExecutor(srcRoot, bldRoot string, fs *Tree, threads int, keepGoing bool, ninja bool, sandboxing bool, clear bool, cmdPrefixes []CmdPrefix, events *EventQueue) *Executor {
 	ex := &Executor{
 		srcRoot:     srcRoot,
 		bldRoot:     bldRoot,
@@ -91,15 +93,13 @@ func newExecutor(srcRoot, bldRoot string, fs FS, threads int, keepGoing bool, ni
 		cmdPrefixes: cmdPrefixes,
 		futs:        &PageVec[*NodeFuture]{},
 		events:      events,
+		fs:          fs,
 
 		prepBatchCap: 1,
 	}
 
 	ex.canon = CanonBuf{hash: ex.contentHash, futs: ex.futs, chunkMemo: map[ChunkKey]ChunkAccum{}}
-
-	if osfs, ok := fs.(*OsFS); ok {
-		ex.canon.fsHashes = &osfs.contentHashes
-	}
+	ex.canon.fsHashes = &fs.contentHashes
 
 	if clear {
 		ex.clearCache()
@@ -148,7 +148,17 @@ func (ex *Executor) uidCached(uid UID) bool {
 }
 
 func (ex *Executor) contentHash(v VFS) uint64 {
-	return hashSourceFile(ex.srcRoot, v.sharedRel())
+	rel := v.sharedRel()
+
+	if ex.fs.store != nil {
+		for _, slow := range [2]bool{false, true} {
+			if id := ex.fs.backendIDShared(&ex.idPath, rel, slow); id.known() {
+				return id.hash64()
+			}
+		}
+	}
+
+	return hashSourceFile(ex.srcRoot, rel)
 }
 
 func (ex *Executor) onNode(n *Node, inputs InputChunks, fetchRefs *DenseMap[STR, NodeRef]) {

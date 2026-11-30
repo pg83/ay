@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path"
@@ -22,9 +21,9 @@ func (ctx *GenCtx) canonicalTestResources(s *TestSuite) []string {
 		return resources
 	}
 
-	data := concatChunks(ctx.fs.readPath(key))
+	doc := fact(ctx.fs, canonFact, key)
 
-	if !json.Valid(data) {
+	if !doc.valid {
 		if parsed := ctx.parsers.parsedJSON(file); parsed.Error != nil {
 			fmt.Fprintf(os.Stderr, "malformed canonical data in %s: %s (%s)\n", s.projectPath.string(), parsed.Error, file)
 
@@ -32,13 +31,11 @@ func (ctx *GenCtx) canonicalTestResources(s *TestSuite) []string {
 		}
 	}
 
-	scan := canonicalResourceScan{data: data}
-
-	if _, bad := scan.value(0); bad {
+	if doc.bad {
 		throwFmt("canonical resource URI must be a string in %s", file)
 	}
 
-	resources := sortedUnique(scan.resources)
+	resources := doc.resources
 
 	ctx.canonicalResources[key] = resources
 

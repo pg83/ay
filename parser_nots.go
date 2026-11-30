@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"maps"
 	"net/url"
 	"path"
@@ -42,28 +41,14 @@ func (pm *IncludeParserManager) parsedJSON(rel string) ParsedJSON {
 }
 
 func (pm *IncludeParserManager) parsedJSONID(key STR) ParsedJSON {
-	if v, ok := pm.cache.notsJSON.get(key); ok {
-		return v
-	}
-
-	var v ParsedJSON
-
-	v.Error = try(func() { throw(json.Unmarshal(concatChunks(pm.fs.readPath(key)), &v.Value)) })
-
-	pm.cache.notsJSON.put(key, v)
-
-	return v
+	return fact(pm.fs, jsonFact, key)
 }
 
-func (pm *IncludeParserManager) usrvDeps(rel string) *usrvDepsIndex {
+func (pm *IncludeParserManager) usrvDeps(rel string) *UsrvDeps {
 	return pm.usrvDepsID(internStr(rel))
 }
 
-func (pm *IncludeParserManager) usrvDepsChecked(v VFS) (*usrvDepsIndex, string) {
-	if index, ok := pm.cache.usrvDeps.get(v.rel()); ok {
-		return index, ""
-	}
-
+func (pm *IncludeParserManager) usrvDepsChecked(v VFS) (*UsrvDeps, string) {
 	if !pm.fs.isFileVFS(v) {
 		if pm.fs.isDir(srcRootRel, v.relString()) {
 			return nil, "IsADirectoryError(21, 'Is a directory')"
@@ -72,35 +57,21 @@ func (pm *IncludeParserManager) usrvDepsChecked(v VFS) (*usrvDepsIndex, string) 
 		return nil, "FileNotFoundError(2, 'No such file or directory')"
 	}
 
-	var index *usrvDepsIndex
-
-	if try(func() { index = pm.usrvDepsID(v.rel()) }) == nil {
-		return index, ""
+	if doc := fact(pm.fs, usrvFact, v.rel()); doc.err != "" {
+		return nil, doc.pyErr
+	} else {
+		return doc, ""
 	}
-
-	return nil, pyJSONDecodeError(concatChunks(pm.fs.readPath(v.rel())))
 }
 
-func (pm *IncludeParserManager) usrvDepsID(key STR) *usrvDepsIndex {
-	if v, ok := pm.cache.usrvDeps.get(key); ok {
-		return v
+func (pm *IncludeParserManager) usrvDepsID(key STR) *UsrvDeps {
+	doc := fact(pm.fs, usrvFact, key)
+
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
 	}
 
-	data := concatChunks(pm.fs.readPath(key))
-
-	var index *usrvDepsIndex
-
-	if !json.Valid(data) || data[jsonSkipSpace(data, 0)] != '{' {
-		pm.notsJSONID(key)
-
-		index = &usrvDepsIndex{}
-	} else {
-		index = newUsrvDepsIndex(data)
-	}
-
-	pm.cache.usrvDeps.put(key, index)
-
-	return index
+	return doc
 }
 
 func (pm *IncludeParserManager) notsJSON(rel string) map[string]any {
@@ -124,18 +95,13 @@ func (pm *IncludeParserManager) notsJSONID(key STR) map[string]any {
 }
 
 func (pm *IncludeParserManager) notsYAML(rel string) map[string]any {
-	key := internStr(rel)
+	doc := fact(pm.fs, yamlFact, internStr(rel))
 
-	if v, ok := pm.cache.notsYAML.get(key); ok {
-		return v
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
 	}
 
-	v := map[string]any{}
-
-	throw(yaml.Unmarshal(concatChunks(pm.fs.readPath(key)), &v))
-	pm.cache.notsYAML.put(key, v)
-
-	return v
+	return doc.value
 }
 
 func notsObject(v any) map[string]any {
@@ -280,12 +246,13 @@ func (pm *IncludeParserManager) notsLockfile(rel string) *NotsLockfile {
 		return v
 	}
 
-	data := concatChunks(pm.fs.readPath(key))
-	version, entries, ok := notsLockfileScan(data)
+	doc := fact(pm.fs, lockFact, key)
 
-	if !ok {
-		version, entries = notsLockfileDecode(data)
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
 	}
+
+	version, entries := doc.version, doc.entries
 
 	if version != "6.0" && version != "9.0" {
 		throwFmt("%s: unsupported lockfileVersion %q", rel, version)

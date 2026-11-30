@@ -74,6 +74,7 @@ type MakeFlags struct {
 	cmdPrefixes              []CmdPrefix
 	outputs                  GenerationOutputs
 	warningModes             []string
+	treeIndex                string
 }
 
 func copyStatsFlags(dst, src map[string]string) {
@@ -82,7 +83,7 @@ func copyStatsFlags(dst, src map[string]string) {
 	}
 }
 
-func readOptionalYaConfSection(fs FS, rel, wantSection string) map[string]string {
+func readOptionalYaConfSection(fs *Tree, rel, wantSection string) map[string]string {
 	if fs == nil || !fs.isFile(srcRootRel, rel) {
 		return nil
 	}
@@ -183,6 +184,11 @@ func cmdMake(g GlobalFlags, args []string) int {
 	}
 
 	fs := newFS(mf.srcRoot)
+
+	if mf.treeIndex != "" {
+		fs.attachStore(mf.treeIndex)
+	}
+
 	parsers := newIncludeParserManagerFS(fs, newSharedParseCache())
 	rootYaConf := readYaConf(fs, "ya.conf")
 	hostP, targetP := makePlatforms(fs, mf, parsers, rootYaConf)
@@ -273,7 +279,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 	return 0
 }
 
-func makePlatforms(fs FS, mf *MakeFlags, parsers *IncludeParserManager, rootYaConf map[string]any) (hostP, targetP *Platform) {
+func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootYaConf map[string]any) (hostP, targetP *Platform) {
 	rootHostYaFlags := yaConfStringTable(rootYaConf["host_platform_flags"])
 	rootTargetYaFlags := yaConfStringTable(rootYaConf["flags"])
 	hostInternalYaFlags := readOptionalYaConfSection(fs, "build/internal/ya.conf", "host_platform_flags")
@@ -404,7 +410,7 @@ func yaToolchainFlags(flags map[string]string, tc *Toolchain, tcFlags map[string
 	flags["YA"] = "yes"
 }
 
-func genStream(fs FS, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
+func genStream(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
 	emitter := newStreamingEmitter(onNode)
 
 	emitter.addModulesToResults = addModulesToResults
@@ -426,13 +432,14 @@ func parseMakeFlags(args []string) *MakeFlags {
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
-			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:"),
+			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:"),
 		Mode: getopt.ModeInOrder,
 		Func: getopt.FuncGetOptLong,
 	}
 
 	mf := &MakeFlags{
 		buildType:     "debug",
+		treeIndex:     os.Getenv("AY_TREE_INDEX"),
 		testTraceback: "short",
 		hostBuildType: "release",
 		dflags:        map[string]string{},
@@ -542,6 +549,8 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.outputs.evlog = opt.OptArg
 		case opt.Name == "html-display":
 			mf.outputs.html = opt.OptArg
+		case opt.Name == "tree-index":
+			mf.treeIndex = opt.OptArg
 		case opt.Char == 'x', opt.Name == "ignore-nodes-exit-code", opt.Name == "ignore-configure-errors",
 			opt.Name == "no-content-uids", opt.Name == "no-prefetch", opt.Name == "skip-test-console-report",
 			opt.Name == "use-links-in-report", opt.Name == "compress-ymake-output", opt.Name == "no-compress-ymake-output",
@@ -660,6 +669,8 @@ execution flags:
   --verbose                     Emit Gen-time diagnostics (unsupported sysincl records, …) to stderr.
   --sandboxing                  Set SANDBOXING=yes and run every node in an isolated
                                 source/build sandbox; with -G, keep $(S) inputs in the dump.
+  --tree-index <dir>            Keep facts about source files in <dir>, keyed by VCS object
+                                ids, and take them from there instead of reading the files.
 
 configuration flags:
   -r, --release                 Build type release.

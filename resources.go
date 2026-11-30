@@ -160,7 +160,7 @@ func isaPlatformKey(isa ISA) string {
 	return string(isa)
 }
 
-func declareExternalResourceByJSON(fs FS, modulePath string, stmt *DeclareResourceStmt, env Environment, onWarn func(Warn)) bool {
+func declareExternalResourceByJSON(fs *Tree, modulePath string, stmt *DeclareResourceStmt, env Environment, onWarn func(Warn)) bool {
 	name := "DECLARE_EXTERNAL_RESOURCE_BY_JSON"
 
 	if len(stmt.Args) < 2 || len(stmt.Args) > 3 {
@@ -197,7 +197,7 @@ func declareExternalResourceByJSON(fs FS, modulePath string, stmt *DeclareResour
 	return true
 }
 
-func resolveResourceDecls(fs FS, host *Platform, modulePath string, stmt *DeclareResourceStmt) []ResourceDecl {
+func resolveResourceDecls(fs *Tree, host *Platform, modulePath string, stmt *DeclareResourceStmt) []ResourceDecl {
 	switch stmt.Macro {
 	case tokDeclareExternalResource:
 
@@ -851,18 +851,14 @@ func moduleSourceRel(modulePath, arg string) string {
 	return cleanRel(joinRel(modulePath, arg))
 }
 
-func readResourceBundleJSON(fs FS, rel string) map[string]ResourceBundleEntry {
-	key := internStr(rel)
+func readResourceBundleJSON(fs *Tree, rel string) map[string]ResourceBundleEntry {
+	doc := fact(fs, bundleFact, internStr(rel))
 
-	if bundle, ok := fs.resourceBundle(key); ok {
-		return bundle
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
 	}
 
-	bundle := parseResourceBundleJSON(concatChunks(fs.readPath(key)))
-
-	fs.storeResourceBundle(key, bundle)
-
-	return bundle
+	return doc.entries
 }
 
 func parseResourceBundleJSON(text []byte) map[string]ResourceBundleEntry {
@@ -926,26 +922,22 @@ func resourceGlobalTokenValue(args []ANY, globals []ResourceDecl) CompilerFlagVa
 	return CompilerFlagValue{Args: args}
 }
 
-func resourceJSONError(fs FS, rel string) string {
-	if _, ok := fs.resourceBundle(internStr(rel)); ok {
-		return ""
-	}
-
+func resourceJSONError(fs *Tree, rel string) string {
 	head := "Unable to load jsonFile [[imp]]" + fs.root() + "/" + rel + "[[rst]]: "
 
 	if !fs.isFilePathClean(rel) {
 		return head + "Doesn't exist or is not a file"
 	}
 
-	if _, err := readConfJSON(concatChunks(fs.readPath(internStr(rel)))); err != "" {
+	if err := fact(fs, bundleFact, internStr(rel)).jsonErr; err != "" {
 		return head + "Cannot parse json: " + err
 	}
 
 	return ""
 }
 
-func resourceCommandError(fs FS, modulePath string, line int, name, forVar, msg string) Warn {
-	row, col := statementEnd(concatChunks(fs.read(joinRel(modulePath, "ya.make"))), line, name)
+func resourceCommandError(fs *Tree, modulePath string, line int, name, forVar, msg string) Warn {
+	row, col := fs.statementEnd(joinRel(modulePath, "ya.make"), line, name)
 	text := "Command [[alt1]]" + name + "[[rst]] "
 
 	if forVar != "" {
@@ -955,7 +947,7 @@ func resourceCommandError(fs FS, modulePath string, line int, name, forVar, msg 
 	return Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: text + "failed with error: " + msg, Row: row, Column: col}
 }
 
-func statementSyntaxError(fs FS, modulePath string, line int, name, what string) Warn {
+func statementSyntaxError(fs *Tree, modulePath string, line int, name, what string) Warn {
 	file := joinRel(modulePath, "ya.make")
 	src := concatChunks(fs.read(file))
 	row, col := statementEnd(src, line, name)

@@ -2,13 +2,13 @@ package main
 
 import "path"
 
-func (d *ModuleData) headers(fs FS, modulePath string, args []ANY, onWarn func(Warn)) {
+func (d *ModuleData) headers(fs *Tree, modulePath string, args []ANY, onWarn func(Warn)) {
 	if !dropsMacro(d, modulePath, kwSRCS, onWarn) {
 		applyHeaders(fs, modulePath, args, d)
 	}
 }
 
-func applyHeaders(fs FS, modulePath string, args []ANY, d *ModuleData) {
+func applyHeaders(fs *Tree, modulePath string, args []ANY, d *ModuleData) {
 	files := headerFiles(fs, modulePath, args)
 	stmt := d.nextDeclSeq()
 
@@ -17,7 +17,7 @@ func applyHeaders(fs FS, modulePath string, args []ANY, d *ModuleData) {
 	}
 }
 
-func headerFiles(fs FS, modulePath string, args []ANY) []STR {
+func headerFiles(fs *Tree, modulePath string, args []ANY) []STR {
 	dirs, lists := goMacroLists(args, "EXCLUDE")
 
 	resolve := func(arg ANY) VFS {

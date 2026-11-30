@@ -250,7 +250,8 @@ func (ctx *GenCtx) balancedPartition(rel string, args []ANY, index, count int) (
 		return nil, " Path is not file: " + abs
 	}
 
-	root, err := readConfJSON(concatChunks(ctx.fs.read(rel)))
+	doc := fact(ctx.fs, confJSONFact, internStr(rel))
+	root, err := doc.root, doc.err
 
 	if err != "" {
 		return nil, " Unable to read json tree from " + abs

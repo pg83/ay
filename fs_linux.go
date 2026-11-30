@@ -10,9 +10,69 @@ import (
 	"syscall"
 )
 
+var (
+	arcAttrFast = []byte("user.arc.get.hash.fast\x00")
+	arcAttrSlow = []byte("user.arc.get.hash.slow\x00")
+	arcAttrFuse = []byte("user.arc.is.fuse\x00")
+)
+
 const direntBlock = 1 << 16
 
-func (fs *OsFS) platformInit() {
+func arcGetxattr(buf *[]byte, root, rel string, attr *byte, dst []byte) int {
+	p := append(append(append((*buf)[:0], root...), rel...), 0)
+
+	*buf = p
+
+	for {
+		n, errno := chaosGetxattr(&p[0], attr, dst)
+
+		if errno == syscall.EINTR {
+			continue
+		}
+
+		if errno != 0 {
+			return 0
+		}
+
+		return n
+	}
+}
+
+func arcObjectID(buf *[]byte, root, rel string, slow bool) ObjectID {
+	attr := &arcAttrFast[0]
+
+	if slow {
+		attr = &arcAttrSlow[0]
+	}
+
+	var id ObjectID
+
+	if arcGetxattr(buf, root, rel, attr, id[:]) != len(id) {
+		return ObjectID{}
+	}
+
+	return id
+}
+
+func (fs *Tree) backendHasIDs() bool {
+	var flag [8]byte
+
+	return arcGetxattr(&fs.idPath, fs.srcRoot, "", &arcAttrFuse[0], flag[:]) > 0 && flag[0] == 'y'
+}
+
+func (fs *Tree) backendID(rel string, slow bool) ObjectID {
+	return arcObjectID(&fs.idPath, fs.rootSlash, rel, slow)
+}
+
+func (fs *Tree) backendIDShared(buf *[]byte, rel string, slow bool) ObjectID {
+	return arcObjectID(buf, fs.rootSlash, rel, slow)
+}
+
+func (fs *Tree) backendDirNode(string) int32 {
+	return 0
+}
+
+func (fs *Tree) platformInit() {
 	for {
 		fd, err := chaosOpen(fs.srcRoot, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY, 0)
 
@@ -30,7 +90,7 @@ func (fs *OsFS) platformInit() {
 	}
 }
 
-func (fs *OsFS) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno) {
+func (fs *Tree) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno) {
 	if rel == "" {
 		rel = "."
 	}
@@ -51,7 +111,7 @@ func (fs *OsFS) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno)
 	}
 }
 
-func (fs *OsFS) readFileRel(rel string) [][]byte {
+func (fs *Tree) readFileRel(rel string) [][]byte {
 	if fs.mmapCur != nil {
 		throw(syscall.Munmap(fs.mmapCur))
 
@@ -120,7 +180,7 @@ func readEINTR(fd int, p []byte) int {
 	}
 }
 
-func (fs *OsFS) fstatatRel(rel string, st *syscall.Stat_t) bool {
+func (fs *Tree) fstatatRel(rel string, st *syscall.Stat_t) bool {
 	p := append(fs.pathBuf[:0], rel...)
 
 	p = append(p, 0)
@@ -137,7 +197,7 @@ func (fs *OsFS) fstatatRel(rel string, st *syscall.Stat_t) bool {
 	}
 }
 
-func (fs *OsFS) readDirAll(rel string, buf *[]byte) (int, bool) {
+func (fs *Tree) readDirAll(rel string, buf *[]byte) (int, bool) {
 	fd, errno := fs.openatRel(fs.rootFD, rel, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY)
 
 	if errno == syscall.EACCES || errno == syscall.EPERM {
@@ -206,11 +266,11 @@ func (fs *OsFS) readDirAll(rel string, buf *[]byte) (int, bool) {
 	}
 }
 
-func (fs *OsFS) dirHas(v DirView, name string) (present bool, isDir bool) {
+func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
 	return fs.dirHasInterned(v, name)
 }
 
-func (fs *OsFS) readDirViewRel(dir STR, rel string) DirView {
+func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 	n, ok := fs.readDirAll(rel, &fs.direntBuf)
 
 	if !ok {

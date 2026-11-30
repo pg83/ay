@@ -1733,7 +1733,7 @@ func replaceJavaRunProgramRefs(value string, fn func(string) string) string {
 	return b.String()
 }
 
-func javaMissingSrcDir(fs FS, moduleDir string, spec, raw JavaSrcsSpec) string {
+func javaMissingSrcDir(fs *Tree, moduleDir string, spec, raw JavaSrcsSpec) string {
 	dir := ""
 
 	switch {

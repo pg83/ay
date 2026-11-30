@@ -12,6 +12,7 @@ var (
 	chaosEINTRGetdents = newChaosFault("eintr-getdents")
 	chaosGetdentsEIO   = newChaosFault("getdents-eio")
 	chaosDirentUnknown = newChaosNumber("dirent-unknown")
+	chaosEINTRGetxattr = newChaosFault("eintr-getxattr")
 )
 
 func chaosOpen(path string, mode int, perm uint32) (int, error) {
@@ -64,4 +65,12 @@ func chaosDirentType(typ byte) byte {
 	}
 
 	return typ
+}
+
+func chaosGetxattr(path, attr *byte, dst []byte) (int, syscall.Errno) {
+	if chaosEINTRGetxattr.fire() {
+		return 0, syscall.EINTR
+	}
+
+	return getxattrRaw(path, attr, dst)
 }

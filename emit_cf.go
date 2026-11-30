@@ -95,8 +95,8 @@ func (e *EmitContext) emitConfigureFile(srcVFS, outVFS VFS) NodeRef {
 	return cfRef
 }
 
-func buildCFGVars(fs FS, rel string, env Environment) []string {
-	names := cfgVarNames(concatChunks(fs.read(rel)))
+func buildCFGVars(fs *Tree, rel string, env Environment) []string {
+	names := fact(fs, cfgVarsFact, internStr(rel))
 	vars := make([]string, len(names))
 
 	for i, name := range names {

@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-func (fs *OsFS) testPathReadError(rel string) error {
+func (fs *Tree) testPathReadError(rel string) error {
 	if err, cached := fs.testReadErrors[rel]; cached {
 		return err
 	}
@@ -64,7 +64,7 @@ func (fs *OsFS) testPathReadError(rel string) error {
 	return readErr
 }
 
-func (fs *OsFS) readTestPathFile(name string) error {
+func (fs *Tree) readTestPathFile(name string) error {
 	fd, err := syscall.Open(name, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 
 	if err != nil {
