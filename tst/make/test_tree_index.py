@@ -96,6 +96,18 @@ class TreeIndexTest(MakeTest):
         self.assertEqual(cold.lists, [self.project_name, f"{self.project_name}/deep"])
         self.assertEqual(self.indexed().lists, [])
 
+    def test_directory_missing_from_its_parent_is_not_looked_up_on_disk(self):
+        self.write("ya.make", "LIBRARY()\nNO_PLATFORM()\nADDINCL(" + self.project_name + "/absent/inner "
+                   + self.project_name + "/first.h/inner)\nSRCS(main.cpp)\nEND()\n")
+        self.commit()
+        plain = self.make("--no-tree-index", "-k")
+        cold = self.indexed("-k")
+        self.assert_same_graph(plain, cold)
+        self.assertEqual(cold.lists, [self.project_name, f"{self.project_name}/deep"])
+        warm = self.indexed("-k")
+        self.assert_same_graph(plain, warm)
+        self.assertEqual(warm.lists, [])
+
     def test_file_the_mount_has_not_hashed_is_read_every_run(self):
         self.commit()
         self.indexed()

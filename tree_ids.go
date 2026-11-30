@@ -101,18 +101,6 @@ func (fs *Tree) entryObjectID(rel string, wantDir bool) (ObjectID, bool) {
 	return ObjectID{}, false
 }
 
-func (fs *Tree) dirObjectID(rel string) ObjectID {
-	if rel == "" {
-		return ObjectID{}
-	}
-
-	if id, settled := fs.entryObjectID(rel, true); settled {
-		return id
-	}
-
-	return fs.objectID(rel, false)
-}
-
 func (fs *Tree) fileObjectID(file STR) ObjectID {
 	rel := file.string()
 
@@ -136,7 +124,15 @@ func (fs *Tree) listdirStored(dir STR, rel string, row uint32) (DirView, bool) {
 		return DirView{}, false
 	}
 
-	id := fs.dirObjectID(rel)
+	id, settled := fs.entryObjectID(rel, true)
+
+	if settled && !id.known() {
+		return DirView{}, true
+	}
+
+	if !settled {
+		id = fs.objectID(rel, false)
+	}
 
 	if !id.known() {
 		return DirView{}, false
