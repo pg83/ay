@@ -93,7 +93,6 @@ type Tree struct {
 	strictReads bool
 	stmtEnds    SparseMap[STR, []StmtEnd]
 	confRuns    []*YmakeConfRun
-	listed      []ListedDir
 }
 
 func newFS(srcRoot string) *Tree {

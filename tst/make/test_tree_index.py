@@ -18,7 +18,7 @@ def normalized(stdout):
 
 @ay_only("the source-tree index is an ay feature")
 class TreeIndexTest(MakeTest):
-    """Runs ay over a directory that answers like an arc mount: ids in xattrs, tree objects from a stub client."""
+    """Runs ay over a directory that answers like an arc mount: ids in xattrs, `arc ls-tree` from a stub client."""
 
     tree_index_compared = False
 
@@ -88,11 +88,10 @@ class TreeIndexTest(MakeTest):
         self.assertEqual(warm.reads, [])
         self.assertEqual(warm.lists, [])
 
-    def test_listings_are_recorded_from_tree_objects(self):
+    def test_listings_are_recorded_and_not_read_again(self):
         self.commit()
         cold = self.indexed()
         self.assertEqual(cold.lists, [self.project_name, f"{self.project_name}/deep"])
-        self.assertIn("dump object", self.mount.calls())
         self.assertEqual(self.indexed().lists, [])
 
     def test_file_the_mount_has_not_hashed_is_read_every_run(self):
@@ -426,41 +425,6 @@ class TreeIndexTest(MakeTest):
         again = self.indexed()
         self.assert_same_graph(plain, again)
         self.assertEqual(again.reads, ["ya.make"])
-
-    def test_tree_objects_that_do_not_match_the_directory_are_not_used(self):
-        self.commit()
-        objects = self.mount.objects()
-        answers = {
-            "blob": [{"hash": ident, "type": "TypeBlob"} for ident in objects],
-            "link": [{"hash": ident, "type": "TypeTree", "entries": [dict(entry, symlink=True) for entry in entries]}
-                     for ident, entries in objects.items()],
-            "kind": [{"hash": ident, "type": "TypeTree", "entries": [dict(entry, type="TypeOther") for entry in entries]}
-                     for ident, entries in objects.items()],
-            "ident": [{"hash": ident, "type": "TypeTree", "entries": [dict(entry, id="zz" * 20) for entry in entries]}
-                      for ident, entries in objects.items()],
-            "hash": [{"hash": "zz" * 20, "type": "TypeTree", "entries": entries} for entries in objects.values()],
-            "count": [{"hash": ident, "type": "TypeTree", "entries": entries[1:]} for ident, entries in objects.items()],
-            "name": [{"hash": ident, "type": "TypeTree", "entries": [dict(entry, name=entry["name"] + "?") for entry in entries]}
-                     for ident, entries in objects.items()],
-            "zero": [{"hash": ident, "type": "TypeTree", "entries": [dict(entry, id="00" * 20) for entry in entries]}
-                     for ident, entries in objects.items()],
-        }
-        plain = self.plain()
-        for name, answer in answers.items():
-            with self.subTest(answer=name):
-                self.index = self.work / f"index-{name}"
-                self.mount.answer("dump", "".join(json.dumps(item) + "\n" for item in answer))
-                first = self.indexed()
-                self.assert_same_graph(plain, first)
-                self.assertEqual(first.lists, [self.project_name, f"{self.project_name}/deep"])
-                self.assertEqual(self.indexed().lists, [])
-        self.index = self.work / "index-absent"
-        python = self.work / "python-only"
-        python.mkdir()
-        (python / "python3").symlink_to(shutil.which("python3"))
-        first = self.indexed(PATH=str(python))
-        self.assert_same_graph(plain, first)
-        self.assertEqual(self.indexed(PATH=str(python)).lists, [])
 
     def test_import_skips_what_it_cannot_describe(self):
         self.commit()

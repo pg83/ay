@@ -64,10 +64,6 @@ func (b *ArcBackend) objectID(buf *[]byte, rel string, slow bool) ObjectID {
 	return arcObjectID(buf, b.fs.rootSlash, rel, slow)
 }
 
-func (b *ArcBackend) treeObjects(ids []ObjectID, visit func(i int, entries []TreeEntry)) {
-	arcTreeObjects(b.fs.srcRoot, ids, visit)
-}
-
 func openDirBackend(fs *Tree) Backend {
 	for {
 		fd, err := chaosOpen(fs.srcRoot, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY, 0)

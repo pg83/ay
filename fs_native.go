@@ -101,6 +101,3 @@ func (b *DirBackend) objectID(*[]byte, string, bool) ObjectID {
 func (b *DirBackend) dirNode(string) int32 {
 	return 0
 }
-
-func (b *DirBackend) treeObjects([]ObjectID, func(int, []TreeEntry)) {
-}

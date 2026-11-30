@@ -35,7 +35,6 @@ func (fs *Tree) attachStore(dir, shared string, compact bool) {
 			run.record()
 		}
 
-		fs.recordListings()
 		fs.store.flush()
 
 		if os.Getenv("AY_TREE_STATS") != "" {
@@ -141,7 +140,7 @@ func (fs *Tree) listdirStored(dir STR, rel string, row uint32) (DirView, bool) {
 	v := fs.readDirTraced(dir, rel)
 
 	if v.listable() {
-		fs.listed = append(fs.listed, ListedDir{rel: rel, row: row, id: id, key: key})
+		fs.recordListing(rel, row, v, &id, key)
 	}
 
 	return v, true
@@ -188,72 +187,18 @@ func (fs *Tree) decodeListing(dir STR, rel string, row uint32, r FactReader) Dir
 	return v
 }
 
-type ListedDir struct {
-	rel  string
-	row  uint32
-	id   ObjectID
-	key  FactKey
-	done bool
-}
-
-func (fs *Tree) recordListings() {
-	ids := make([]ObjectID, len(fs.listed))
-
-	for i := range fs.listed {
-		ids[i] = fs.listed[i].id
-	}
-
-	fs.backend.treeObjects(ids, func(i int, entries []TreeEntry) {
-		d := &fs.listed[i]
-		v := fs.dirs.s[d.row]
-
-		if d.done || len(entries) != len(v.names) {
-			return
-		}
-
-		children := make([]ObjectID, len(v.names))
-
-		for k := range entries {
-			e := &entries[k]
-			at, ok := dirViewIndex(v, e.name)
-
-			if !ok || (v.names[at]&1 != 0) != e.dir || children[at].known() || !e.id.known() {
-				return
-			}
-
-			children[at] = e.id
-		}
-
-		d.done = true
-
-		fs.putListing(d, v, children)
-	})
-
-	for i := range fs.listed {
-		if d := &fs.listed[i]; !d.done {
-			fs.recordListing(d, fs.dirs.s[d.row])
-		}
-	}
-
-	fs.listed = nil
-}
-
-func (fs *Tree) recordListing(d *ListedDir, v DirView) {
+func (fs *Tree) recordListing(rel string, row uint32, v DirView, id *ObjectID, key FactKey) {
 	ids := make([]ObjectID, len(v.names))
 
 	for i, packed := range v.names {
-		ids[i] = fs.objectID(joinRel(d.rel, STR(packed>>1).string()), false)
+		ids[i] = fs.objectID(joinRel(rel, STR(packed>>1).string()), false)
 
 		if !ids[i].known() {
 			return
 		}
 	}
 
-	fs.putListing(d, v, ids)
-}
-
-func (fs *Tree) putListing(d *ListedDir, v DirView, ids []ObjectID) {
-	if fs.objectID(d.rel, false) != d.id {
+	if fs.objectID(rel, false) != *id {
 		return
 	}
 
@@ -273,8 +218,10 @@ func (fs *Tree) putListing(d *ListedDir, v DirView, ids []ObjectID) {
 		}
 	}
 
-	fs.store.put(d.key, w.finish())
+	fs.store.put(key, w.finish())
 	factWriters.put(w)
+	fs.dirIDs.ensureLen(int(row) + 1)
+	fs.dirIDs.s[row] = ids
 }
 
 type FactSlot struct {

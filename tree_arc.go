@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	hexcode "encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,113 +15,7 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-const (
-	arcLineLimit = 1 << 20
-	arcDumpBatch = 2000
-	arcTypeTree  = "TypeTree"
-	arcTypeBlob  = "TypeBlob"
-)
-
-type ArcTreeEntry struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Symlink bool   `json:"symlink"`
-}
-
-type ArcTreeObject struct {
-	Hash    string         `json:"hash"`
-	Type    string         `json:"type"`
-	Entries []ArcTreeEntry `json:"entries"`
-}
-
-func (o *ArcTreeObject) entries(out []TreeEntry) ([]TreeEntry, bool) {
-	out = out[:0]
-
-	if o.Type != arcTypeTree {
-		return out, false
-	}
-
-	for i := range o.Entries {
-		e := &o.Entries[i]
-		entry := TreeEntry{name: e.Name, dir: e.Type == arcTypeTree}
-
-		if e.Symlink || !entry.dir && e.Type != arcTypeBlob || len(e.ID) != 2*len(entry.id) {
-			return out, false
-		}
-
-		if _, err := hexcode.Decode(entry.id[:], []byte(e.ID)); err != nil {
-			return out, false
-		}
-
-		out = append(out, entry)
-	}
-
-	return out, true
-}
-
-func arcTreeObjects(root string, ids []ObjectID, visit func(i int, entries []TreeEntry)) {
-	wanted := make(map[ObjectID][]int, len(ids))
-
-	var order []ObjectID
-
-	for i := range ids {
-		if wanted[ids[i]] == nil {
-			order = append(order, ids[i])
-		}
-
-		wanted[ids[i]] = append(wanted[ids[i]], i)
-	}
-
-	var entries []TreeEntry
-
-	for len(order) != 0 {
-		batch := order[:min(len(order), arcDumpBatch)]
-
-		order = order[len(batch):]
-
-		args := []string{"dump", "object", "--json"}
-
-		for i := range batch {
-			args = append(args, hexcode.EncodeToString(batch[i][:]))
-		}
-
-		cmd := exec.Command("arc", args...)
-
-		cmd.Dir = root
-
-		out, err := cmd.StdoutPipe()
-
-		if err != nil || cmd.Start() != nil {
-			return
-		}
-
-		dec := json.NewDecoder(out)
-
-		for {
-			var o ArcTreeObject
-			var id ObjectID
-
-			if dec.Decode(&o) != nil {
-				break
-			}
-
-			if _, err := hexcode.Decode(id[:], []byte(o.Hash)); err != nil || len(o.Hash) != 2*len(id) {
-				continue
-			}
-
-			var ok bool
-
-			if entries, ok = o.entries(entries); ok {
-				for _, i := range wanted[id] {
-					visit(i, entries)
-				}
-			}
-		}
-
-		cmd.Wait()
-	}
-}
+const arcLineLimit = 1 << 20
 
 type ArcEntry struct {
 	path string

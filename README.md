@@ -115,8 +115,7 @@ the new id. Files under `build/` and the tool chain description in
 Object ids come from the source tree itself:
 
 - on an arc mount, from the extended attributes `user.arc.get.hash.fast` and
-  `user.arc.get.hash.slow`; the ids of all entries of a newly listed directory
-  come from `arc dump object` in one call at the end of the run;
+  `user.arc.get.hash.slow`;
 - in an `.indexed` archive (the gate's source slices), ids are synthetic and
   change with the archive;
 - an ordinary directory has no ids, and `--tree-index` does nothing there.

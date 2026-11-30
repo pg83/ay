@@ -1,8 +1,8 @@
 """An ordinary directory that answers ay like an arc mount.
 
-ay needs two things from arc: object ids in extended attributes of the mount
-and tree objects from the client. Tests set the attributes themselves and put
-a stub client on PATH that serves the tree objects of the last commit().
+ay takes object ids from extended attributes of the mount, and `ay dev tree
+import` asks the client for `ls-tree`. Tests set the attributes themselves and
+put a stub client on PATH that lists the tree of the last commit().
 """
 
 import hashlib
@@ -22,17 +22,10 @@ CLIENT = textwrap.dedent('''\
 
     db = json.load(open(os.environ["AY_E2E_ARC_DB"]))
     args = sys.argv[1:]
-    with open(os.environ["AY_E2E_ARC_DB"] + ".calls", "a") as calls:
-        calls.write(" ".join(args[:2]) + "\\n")
     if args[0] in db.get("raw", {}):
         sys.stdout.write(db["raw"][args[0]])
         sys.exit(db.get("exit", 0))
-    if args[:3] == ["dump", "object", "--json"]:
-        for wanted in args[3:]:
-            if wanted in db["objects"]:
-                json.dump({"hash": wanted, "type": "TypeTree", "entries": db["objects"][wanted]}, sys.stdout, indent=2)
-                sys.stdout.write("\\n")
-    elif args[0] == "ls-tree":
+    if args[0] == "ls-tree":
         flags = [arg for arg in args[1:] if arg.startswith("-")]
         free = [arg for arg in args[1:] if not arg.startswith("-")]
         if free[0] != "HEAD":
@@ -71,19 +64,13 @@ class ArcMount:
         db["exit"] = code
         self.database.write_text(json.dumps(db))
 
-    def objects(self):
-        return json.loads(self.database.read_text())["objects"]
-
-    def calls(self):
-        return (self.database.parent / (self.database.name + ".calls")).read_text().splitlines()
-
     def commit(self, project):
-        """Give every entry of project the id a clean mount reports and publish its tree objects.
+        """Give every entry of project the id a clean mount reports and publish the tree for `ls-tree`.
 
         Entries the mount cannot describe keep no id: links, and files or
         directories the test made unreadable.
         """
-        objects, tree = {}, []
+        tree = []
 
         def mark(path, ident):
             try:
@@ -94,7 +81,7 @@ class ArcMount:
             return True
 
         def visit(directory, relative):
-            entries, whole = [], True
+            entries = []
             try:
                 children = sorted(directory.iterdir(), key=lambda entry: entry.name)
             except OSError:
@@ -117,21 +104,16 @@ class ArcMount:
                     if ident is not None:
                         tree.append(["100644", "blob", ident.hex(), path])
                 if ident is None or not mark(child, ident):
-                    whole = False
-                    entries.append({"name": child.name, "type": "?", "id": "", "symlink": True})
+                    entries.append([child.name, ""])
                     continue
-                entries.append({"name": child.name, "type": "TypeTree" if child.is_dir() else "TypeBlob",
-                                "id": ident.hex(), "symlink": False})
-            digest = hashlib.sha1(json.dumps(entries, sort_keys=True).encode()).digest()
-            if whole:
-                objects[digest.hex()] = entries
-            return digest
+                entries.append([child.name, ident.hex()])
+            return hashlib.sha1(json.dumps(entries).encode()).digest()
 
         relative = str(project.relative_to(self.root))
         ident = visit(project, relative)
         if ident is not None and mark(project, ident):
             tree.insert(0, ["040000", "tree", ident.hex(), relative])
-        self.database.write_text(json.dumps({"objects": objects, "tree": tree}))
+        self.database.write_text(json.dumps({"tree": tree}))
 
     def edit(self, project, target, hashed=True):
         """Tell the mount that target changed: the ids of its ancestors up to project are forgotten.
