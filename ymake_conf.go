@@ -48,6 +48,8 @@ type YmakeConfRun struct {
 	stderr bytes.Buffer
 	done   chan struct{}
 	err    error
+	fs     *Tree
+	slot   FactSlot
 }
 
 type YaConfToolchains struct {
@@ -582,10 +584,33 @@ func startYmakeConf(fs *Tree, srcRoot, buildType string, localDistbuild bool, lo
 		args = append(args, "-D", k+"="+flags[k])
 	}
 
-	run := &YmakeConfRun{script: script, done: make(chan struct{})}
+	env := ymakeConfEnv()
+	run := &YmakeConfRun{script: script, done: make(chan struct{}), fs: fs}
+
+	if !ymakeConfProbesSystem(tc, localFlags, flags) {
+		run.slot = fs.confSlot(strings.Join(args, "\x00") + "\x01" + strings.Join(env, "\x00"))
+	}
+
+	if run.slot.keyed {
+		if words, f, ok := fs.store.find(run.slot.key); ok {
+			r := newFactReader(words, f)
+
+			run.stdout.WriteString(r.text())
+			run.stderr.WriteString(r.text())
+			run.slot.keyed = false
+			close(run.done)
+
+			return run
+		}
+	}
+
+	if run.slot.keyed {
+		fs.confRuns = append(fs.confRuns, run)
+	}
+
 	cmd := exec.Command("python3", args...)
 
-	cmd.Env = ymakeConfEnv()
+	cmd.Env = env
 	cmd.Stdout = &run.stdout
 	cmd.Stderr = &run.stderr
 
@@ -596,6 +621,36 @@ func startYmakeConf(fs *Tree, srcRoot, buildType string, localDistbuild bool, lo
 	}()
 
 	return run
+}
+
+func ymakeConfProbesSystem(tc *Toolchain, localFlags [][2]string, flags map[string]string) bool {
+	if params, ok := tc.Params["params"].(map[string]any); ok {
+		if local, _ := params["local"].(bool); local {
+			return true
+		}
+
+		if kind, _ := params["type"].(string); kind == "system_cxx" {
+			return true
+		}
+	}
+
+	probes := func(flag string) bool {
+		return flag == "USE_ARCADIA_PYTHON" || strings.Contains(flag, "CUDA")
+	}
+
+	for _, kv := range localFlags {
+		if probes(kv[0]) {
+			return true
+		}
+	}
+
+	for flag := range flags {
+		if probes(flag) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func ymakeConfEnv() []string {
@@ -621,7 +676,28 @@ func (r *YmakeConfRun) wait(parsers *IncludeParserManager) (map[string]string, *
 		fmt.Fprintf(os.Stderr, "Non-empty stderr from ymake_conf.py:\n%s", r.stderr.String())
 	}
 
+	r.record()
+
 	return parseYmakeConf(r.stdout.Bytes()), parsers.cache.conf.readFile(ymakeConfScript, r.stdout.String())
+}
+
+func (r *YmakeConfRun) record() {
+	if !r.slot.keyed {
+		return
+	}
+
+	<-r.done
+
+	if r.err == nil && r.stdout.Len() < 1<<treeStrLenBits {
+		w := factWriters.get()
+
+		w.text(r.stdout.String())
+		w.text(r.stderr.String())
+		r.fs.factPut(&r.slot, w.finish())
+		factWriters.put(w)
+	}
+
+	r.slot.keyed = false
 }
 
 func parseYmakeConf(out []byte) map[string]string {

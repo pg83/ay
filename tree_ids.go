@@ -8,7 +8,12 @@ import (
 	"unsafe"
 )
 
-var kindDir = newFactKind("dir", 1)
+var (
+	kindDir       = newFactKind("dir", 1)
+	kindYmakeConf = newFactKind("ymake-conf", 1)
+)
+
+const confRootDir = "build"
 
 func (fs *Tree) attachStore(dir string) {
 	if !fs.backendHasIDs() {
@@ -21,6 +26,10 @@ func (fs *Tree) attachStore(dir string) {
 	fs.stmtEnds = newSparseMap[STR, []StmtEnd](64)
 
 	atExit(func() {
+		for _, run := range fs.confRuns {
+			run.record()
+		}
+
 		fs.store.flush()
 
 		if os.Getenv("AY_TREE_STATS") != "" {
@@ -256,6 +265,22 @@ func (fs *Tree) factPut(slot *FactSlot, words []uint32) {
 	if slot.keyed && fs.backendID(slot.rel, false) == slot.id {
 		fs.store.put(slot.key, words)
 	}
+}
+
+func (fs *Tree) confSlot(input string) FactSlot {
+	slot := FactSlot{rel: confRootDir}
+
+	if fs.store == nil {
+		return slot
+	}
+
+	slot.id = fs.dirObjectID(slot.rel)
+
+	if slot.id.known() {
+		slot.key, slot.keyed = kindYmakeConf.key(input, &slot.id), true
+	}
+
+	return slot
 }
 
 func (fs *Tree) loadFact(kind *FactKind, file STR, w *FactWriter, extract func(rel string, data [][]byte, w *FactWriter)) FactReader {
