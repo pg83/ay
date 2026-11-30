@@ -44,6 +44,7 @@ var linters = []FileLinter{
 	{name: "tight-braces", run: lintTightBraces},
 	{name: "case-convention", run: lintCaseConvention},
 	{name: "coalesce-assign", run: lintCoalesceAssign},
+	{name: "raw-read", run: lintRawReads},
 }
 
 var constFileForKind = map[HoistKind]string{

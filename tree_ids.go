@@ -15,12 +15,17 @@ var (
 
 const confRootDir = "build"
 
-func (fs *Tree) attachStore(dir string) {
-	if !fs.backendHasIDs() {
+func (fs *Tree) objectID(rel string, slow bool) ObjectID {
+	return fs.backend.objectID(&fs.idPath, rel, slow)
+}
+
+func (fs *Tree) attachStore(dir, shared string, compact bool) {
+	if !fs.backend.hasIDs() {
 		return
 	}
 
-	fs.store = openTreeStore(dir)
+	fs.store = openTreeStore(dir, shared)
+	fs.store.compact = compact
 	fs.traceReads = os.Getenv("AY_TREE_READS") != ""
 	fs.strictReads = os.Getenv("AY_TREE_STRICT") != ""
 	fs.stmtEnds = newSparseMap[STR, []StmtEnd](64)
@@ -30,6 +35,7 @@ func (fs *Tree) attachStore(dir string) {
 			run.record()
 		}
 
+		fs.recordListings()
 		fs.store.flush()
 
 		if os.Getenv("AY_TREE_STATS") != "" {
@@ -94,7 +100,7 @@ func (fs *Tree) dirObjectID(rel string) ObjectID {
 		return id
 	}
 
-	return fs.backendID(rel, false)
+	return fs.objectID(rel, false)
 }
 
 func (fs *Tree) fileObjectID(file STR) ObjectID {
@@ -108,11 +114,11 @@ func (fs *Tree) fileObjectID(file STR) ObjectID {
 		return id
 	}
 
-	if id := fs.backendID(rel, false); id.known() {
+	if id := fs.objectID(rel, false); id.known() {
 		return id
 	}
 
-	return fs.backendID(rel, true)
+	return fs.objectID(rel, true)
 }
 
 func (fs *Tree) listdirStored(dir STR, rel string, row uint32) (DirView, bool) {
@@ -132,20 +138,28 @@ func (fs *Tree) listdirStored(dir STR, rel string, row uint32) (DirView, bool) {
 		return fs.decodeListing(dir, rel, row, newFactReader(words, file)), true
 	}
 
-	v := fs.readDirViewRel(dir, rel)
-
-	fs.store.stats.listings++
+	v := fs.readDirTraced(dir, rel)
 
 	if v.listable() {
-		fs.recordListing(rel, row, v, &id, key)
+		fs.listed = append(fs.listed, ListedDir{rel: rel, row: row, id: id, key: key})
 	}
 
 	return v, true
 }
 
+func (fs *Tree) readDirTraced(dir STR, rel string) DirView {
+	fs.store.stats.listings++
+
+	if fs.traceReads {
+		fmt.Fprintln(os.Stderr, "tree: list", rel)
+	}
+
+	return fs.backend.readDir(dir, rel)
+}
+
 func (fs *Tree) decodeListing(dir STR, rel string, row uint32, r FactReader) DirView {
 	n := r.strs()
-	v := DirView{dir: dir, node: fs.backendDirNode(rel), names: emptyDirNames}
+	v := DirView{dir: dir, node: fs.backend.dirNode(rel), names: emptyDirNames}
 
 	if n == 0 {
 		return v
@@ -174,18 +188,72 @@ func (fs *Tree) decodeListing(dir STR, rel string, row uint32, r FactReader) Dir
 	return v
 }
 
-func (fs *Tree) recordListing(rel string, row uint32, v DirView, id *ObjectID, key FactKey) {
+type ListedDir struct {
+	rel  string
+	row  uint32
+	id   ObjectID
+	key  FactKey
+	done bool
+}
+
+func (fs *Tree) recordListings() {
+	ids := make([]ObjectID, len(fs.listed))
+
+	for i := range fs.listed {
+		ids[i] = fs.listed[i].id
+	}
+
+	fs.backend.treeObjects(ids, func(i int, entries []TreeEntry) {
+		d := &fs.listed[i]
+		v := fs.dirs.s[d.row]
+
+		if d.done || len(entries) != len(v.names) {
+			return
+		}
+
+		children := make([]ObjectID, len(v.names))
+
+		for k := range entries {
+			e := &entries[k]
+			at, ok := dirViewIndex(v, e.name)
+
+			if !ok || (v.names[at]&1 != 0) != e.dir || children[at].known() || !e.id.known() {
+				return
+			}
+
+			children[at] = e.id
+		}
+
+		d.done = true
+
+		fs.putListing(d, v, children)
+	})
+
+	for i := range fs.listed {
+		if d := &fs.listed[i]; !d.done {
+			fs.recordListing(d, fs.dirs.s[d.row])
+		}
+	}
+
+	fs.listed = nil
+}
+
+func (fs *Tree) recordListing(d *ListedDir, v DirView) {
 	ids := make([]ObjectID, len(v.names))
 
 	for i, packed := range v.names {
-		ids[i] = fs.backendID(joinRel(rel, STR(packed>>1).string()), false)
+		ids[i] = fs.objectID(joinRel(d.rel, STR(packed>>1).string()), false)
 
 		if !ids[i].known() {
 			return
 		}
 	}
 
-	if fs.backendID(rel, false) != *id {
+	fs.putListing(d, v, ids)
+}
+
+func (fs *Tree) putListing(d *ListedDir, v DirView, ids []ObjectID) {
+	if fs.objectID(d.rel, false) != d.id {
 		return
 	}
 
@@ -205,10 +273,8 @@ func (fs *Tree) recordListing(rel string, row uint32, v DirView, id *ObjectID, k
 		}
 	}
 
-	fs.store.put(key, w.finish())
+	fs.store.put(d.key, w.finish())
 	factWriters.put(w)
-	fs.dirIDs.ensureLen(int(row) + 1)
-	fs.dirIDs.s[row] = ids
 }
 
 type FactSlot struct {
@@ -219,6 +285,10 @@ type FactSlot struct {
 }
 
 func (fs *Tree) factFind(kind *FactKind, file STR) (FactReader, FactSlot, bool) {
+	return fs.factFindParam(kind, file, "")
+}
+
+func (fs *Tree) factFindParam(kind *FactKind, file STR, param string) (FactReader, FactSlot, bool) {
 	slot := FactSlot{rel: file.string()}
 
 	if fs.store == nil {
@@ -231,7 +301,13 @@ func (fs *Tree) factFind(kind *FactKind, file STR) (FactReader, FactSlot, bool) 
 		return FactReader{}, slot, false
 	}
 
-	slot.key, slot.keyed = kind.key(slot.rel, &slot.id), true
+	text := slot.rel
+
+	if param != "" {
+		text += "\x00" + param
+	}
+
+	slot.key, slot.keyed = kind.key(text, &slot.id), true
 
 	if words, f, ok := fs.store.find(slot.key); ok {
 		fs.contentHashes.store(file, slot.id.hash64())
@@ -250,7 +326,7 @@ func (fs *Tree) factRead(file STR, slot *FactSlot) [][]byte {
 	fs.store.stats.reads++
 	fs.traceRead(slot.rel)
 
-	data := fs.readFileRel(slot.rel)
+	data := fs.backend.readFile(slot.rel)
 
 	if slot.keyed {
 		fs.contentHashes.store(file, slot.id.hash64())
@@ -262,7 +338,7 @@ func (fs *Tree) factRead(file STR, slot *FactSlot) [][]byte {
 }
 
 func (fs *Tree) factPut(slot *FactSlot, words []uint32) {
-	if slot.keyed && fs.backendID(slot.rel, false) == slot.id {
+	if slot.keyed && fs.objectID(slot.rel, false) == slot.id {
 		fs.store.put(slot.key, words)
 	}
 }
@@ -284,7 +360,11 @@ func (fs *Tree) confSlot(input string) FactSlot {
 }
 
 func (fs *Tree) loadFact(kind *FactKind, file STR, w *FactWriter, extract func(rel string, data [][]byte, w *FactWriter)) FactReader {
-	r, slot, ok := fs.factFind(kind, file)
+	return fs.loadFactParam(kind, file, "", w, extract)
+}
+
+func (fs *Tree) loadFactParam(kind *FactKind, file STR, param string, w *FactWriter, extract func(rel string, data [][]byte, w *FactWriter)) FactReader {
+	r, slot, ok := fs.factFindParam(kind, file, param)
 
 	if ok {
 		return r
@@ -304,7 +384,7 @@ func (fs *Tree) traceRead(rel string) {
 		fmt.Fprintln(os.Stderr, "tree: read", rel)
 	}
 
-	if fs.strictReads && strings.IndexByte(rel, '/') >= 0 && !strings.HasPrefix(rel, "build/") {
+	if fs.strictReads && strings.IndexByte(rel, '/') >= 0 && !strings.HasPrefix(rel, "build/") && !strings.HasPrefix(rel, yaConfOpenSrcDir) {
 		throwFmt("tree: strict mode: %s was read from the source tree", rel)
 	}
 }

@@ -24,7 +24,8 @@ var ymakeConfEnvKeys = []string{
 const (
 	ymakeConfScript       = "build/ymake_conf.py"
 	yaConfJSON            = "build/ya.conf.json"
-	yaConfJSONOpenSrc     = "devtools/ya/opensource/ya.conf.json"
+	yaConfOpenSrcDir      = "devtools/ya/opensource/"
+	yaConfJSONOpenSrc     = yaConfOpenSrcDir + "ya.conf.json"
 	yaConfToolchainsDir   = "tools/toolchains"
 	yaConfToolchainSuffix = ".toolchain.json"
 	localYmakeConf        = "local.ymake"
@@ -49,6 +50,7 @@ type YmakeConfRun struct {
 	done   chan struct{}
 	err    error
 	fs     *Tree
+	root   string
 	slot   FactSlot
 }
 
@@ -555,7 +557,7 @@ func startYmakeConf(fs *Tree, srcRoot, buildType string, localDistbuild bool, lo
 		throwFmt("ymake conf: %s is missing in %s", ymakeConfScript, srcRoot)
 	}
 
-	confRoot := fs.confRoot()
+	confRoot := fs.backend.confRoot()
 	script := filepath.Join(confRoot, ymakeConfScript)
 	params := throw2(json.Marshal(tc.Params))
 
@@ -585,10 +587,10 @@ func startYmakeConf(fs *Tree, srcRoot, buildType string, localDistbuild bool, lo
 	}
 
 	env := ymakeConfEnv()
-	run := &YmakeConfRun{script: script, done: make(chan struct{}), fs: fs}
+	run := &YmakeConfRun{script: script, done: make(chan struct{}), fs: fs, root: confRoot}
 
 	if !ymakeConfProbesSystem(tc, localFlags, flags) {
-		run.slot = fs.confSlot(strings.Join(args, "\x00") + "\x01" + strings.Join(env, "\x00"))
+		run.slot = fs.confSlot(strings.ReplaceAll(strings.Join(args, "\x00"), confRoot, "$(S)") + "\x01" + strings.Join(env, "\x00"))
 	}
 
 	if run.slot.keyed {
@@ -688,7 +690,7 @@ func (r *YmakeConfRun) record() {
 
 	<-r.done
 
-	if r.err == nil && r.stdout.Len() < 1<<treeStrLenBits {
+	if r.err == nil && !bytes.Contains(r.stdout.Bytes(), []byte(r.root)) {
 		w := factWriters.get()
 
 		w.text(r.stdout.String())

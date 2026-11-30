@@ -24,6 +24,7 @@ graphs on fixed source slices.
 ./build -Darcadia=/home/pg/2 ya_e2e
 ./build -j4 -Darcadia=/home/pg/2 configure
 ./build -Darcadia=/home/pg/2 configure_ya
+./build -j4 -Darcadia=/home/pg/2 tree_e2e
 ./build -j4 -Dcoverage -Darcadia=/home/pg/2 ay_e2e
 ./build -j4 -Dcoverage -Darcadia=/home/pg/2 ay_e2e_results
 ./build -j4 -Dcoverage -Darcadia=/home/pg/2 cli_coverage
@@ -89,4 +90,62 @@ ay-specific CLI commands with `@ay_only("reason")` from `tst.backends`.
 The make runner skips these tests on `ya`, including their fixture setup,
 and records the skip reasons in its JSON results.
 
+`tree_e2e` runs both make suites with `AY_E2E_TREE_INDEX=1`: every `make` of
+every test is repeated twice through the source-tree index described below,
+first recording into it and then from what was recorded, and both runs must
+give the exit code, diagnostics and graph of the run that read the sources.
+
 See [dev/BUILD.md](dev/BUILD.md) for the validation cases and the gate.
+
+## Source-tree index
+
+`ay make --tree-index <dir>` (or `AY_TREE_INDEX=<dir>`) keeps what ay extracts
+from source files in `<dir>` and takes it from there on later runs instead of
+reading the files. Without the flag nothing changes.
+
+What is stored is a fact about one file or directory: the listing of a
+directory, the include directives of a source file, the token stream of a
+`ya.make`, the fields ay needs from a `package.json` or a lock file. File
+contents are never stored. A fact is found by a hash of its kind and version,
+the path, and the VCS object id of the file or directory, so an edited file
+simply has no fact yet: ay reads it, computes the fact and records it under
+the new id. Files under `build/` and the tool chain description in
+`devtools/ya/opensource/` are always read from disk.
+
+Object ids come from the source tree itself:
+
+- on an arc mount, from the extended attributes `user.arc.get.hash.fast` and
+  `user.arc.get.hash.slow`; the ids of all entries of a newly listed directory
+  come from `arc dump object` in one call at the end of the run;
+- in an `.indexed` archive (the gate's source slices), ids are synthetic and
+  change with the archive;
+- an ordinary directory has no ids, and `--tree-index` does nothing there.
+
+A file given as `--source-root` is opened as an `.indexed` archive, a
+directory as a source tree; the same binary serves the gate.
+
+The index is a directory of immutable `.ayt` files. A run maps them all,
+writes one new file with the facts it had to compute, and merges small files
+once there are more than eight. Strings inside a file are numbers into the
+file's own string table, stored with their hashes, and are interned on first
+use.
+
+| Switch | Effect |
+|---|---|
+| `--tree-shared <path>` | Also look facts up in `<path>`, one `.ayt` file or a directory of them; it is never written. |
+| `--tree-compact` | After the run leave in `<dir>` only the facts this run used. |
+| `AY_TREE_STATS=1` | Print `tree: hits=… misses=… recorded=… reads=… listings=… files=…` to stderr at exit. |
+| `AY_TREE_READS=1` | Print `tree: read <path>` and `tree: list <path>` for every file read and directory listed from disk. |
+| `AY_TREE_STRICT=1` | Fail on any read of a file outside the always-read locations. |
+
+`ay dev tree stat <dir>` shows the files of an index, `ay dev tree merge <dir>`
+merges them into one, and `ay dev tree import <dir> <commit> [<path>...]`
+records the directory listings of an arc revision from `arc ls-tree` without a
+build.
+
+`ay dev refac lint` reports any new read of raw source text outside the tree
+code and the loaders of `build/` (`raw-read`).
+
+The tests in `tst/make/test_tree_index.py` run ay over a model of an arc
+mount (`tst/make/arcmount.py`): an ordinary directory with the ids in
+extended attributes and a stub `arc` on `PATH`.

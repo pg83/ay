@@ -224,9 +224,6 @@ def go_binary(name, output, cmd):
 
 ay = go_binary("ay", "$(B)/bin/ay", go_overlay_build("$(B)/bin/ay", []))
 
-# The gate's ay reads the source tree from an .indexed resource (fs_indexed.go).
-ay_gate = go_binary("ay_gate", "$(B)/bin/ay-gate", go_overlay_build("$(B)/bin/ay-gate", ["aygate"]))
-
 # The acceptance stand's stages are standalone programs outside the ay
 # package: dev/<name>.go builds alone from one stdlib-only file, and a stage
 # with dependencies lives in its own module under dev/<name>/.
@@ -266,13 +263,6 @@ else:
     ay_test_cmd = go_overlay_build("$(B)/bin/ay-test", TEST_TAGS)
 
 ay_test = go_binary("ay_test", "$(B)/bin/ay-test", ay_test_cmd)
-
-gate_test_tags = ["aygate", *TEST_TAGS]
-ay_gate_test = go_binary(
-    "ay_gate_test", "$(B)/bin/ay-gate-test",
-    go_coverage_build("$(B)/bin/ay-gate-test", gate_test_tags, "$(B)/gate-go-src")
-    if coverage_enabled else go_overlay_build("$(B)/bin/ay-gate-test", gate_test_tags),
-)
 
 # go vet needs the generated dense maps, so it runs inside the build graph.
 vet_stamp = "$(B)/tests/vet.stamp"
@@ -409,18 +399,18 @@ make_test_run = uuid.uuid4().hex
 make_test_binary = ay_test
 
 
-def ay_make_tests(names, prefix, results_dir):
+def ay_make_tests(names, prefix, results_dir, coverage_dir="$(B)/coverage/make", extra_env=None):
     tests, results, coverage = [], [], []
     for name in names:
         result_file = f"{results_dir}/{name}.json"
         results.append(result_file)
         test_inputs = list(make_test_inputs)
         test_outputs = [result_file]
-        test_env = {"AY_E2E_RUN_ID": make_test_run, "PYTHONDONTWRITEBYTECODE": "1"}
+        test_env = {"AY_E2E_RUN_ID": make_test_run, "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
         test_deps = [make_test_binary]
         if name in ("test_indexed_fs", "test_stat_syscall_errors"):
-            test_deps += [ay_gate_test, ay_index]
-            test_env.update(AY_GATE_TEST_BINARY=ay_gate_test.outputs[0], AY_INDEX_BINARY=ay_index.outputs[0])
+            test_deps += [ay_index]
+            test_env.update(AY_INDEX_BINARY=ay_index.outputs[0])
         test_commands = [
             ["python3", "-m", "tst.make", "--backend", "ay",
              "--arcadia", build.flags.arcadia, "--binary", make_test_binary.outputs[0],
@@ -429,8 +419,8 @@ def ay_make_tests(names, prefix, results_dir):
         if race_enabled:
             test_env["GORACE"] = "halt_on_error=1 atexit_sleep_ms=0"
         if coverage_enabled:
-            covdata_dir = f"$(B)/coverage/make/raw/{name}"
-            coverage_archive = f"$(B)/coverage/make/{name}.tar"
+            covdata_dir = f"{coverage_dir}/raw/{name}"
+            coverage_archive = f"{coverage_dir}/{name}.tar"
             test_commands.insert(0, mkdir(covdata_dir))
             test_commands.append([
                 "python3", "$(S)/dev/coverage.py", "pack",
@@ -490,6 +480,11 @@ def make_test_gate(name, stamp, deps, results):
 ay_e2e_tests, make_test_results, make_coverage_archives = ay_make_tests(e2e_test_names, "ay_e2e_collect", "$(B)/e2e/ay")
 configure_tests, configure_results, configure_coverage_archives = ay_make_tests(configure_test_names, "configure_collect", "$(B)/configure/ay")
 
+# The same suites once more with every make repeated through the source-tree
+# index and compared with the run that read the sources (tst/make/lib.py).
+tree_tests, tree_results, tree_coverage_archives = ay_make_tests(
+    make_test_names, "tree_e2e_collect", "$(B)/e2e/tree", "$(B)/coverage/tree", {"AY_E2E_TREE_INDEX": "1"})
+
 ay_e2e_members = list(ay_e2e_tests)
 if coverage_enabled:
     make_coverage = command(
@@ -512,7 +507,9 @@ ya_e2e_tests = ya_make_tests(e2e_test_names, "ya_e2e", "$(B)/e2e/ya")
 configure_ya_tests = ya_make_tests(configure_test_names, "configure_ya", "$(B)/configure/ya")
 ay_e2e_gate = make_test_gate("ay_e2e_gate", "$(B)/e2e/ay/gate.stamp", ay_e2e_members, make_test_results)
 configure_gate = make_test_gate("configure_gate", "$(B)/configure/ay/gate.stamp", configure_tests, configure_results)
+tree_gate = make_test_gate("tree_e2e_gate", "$(B)/e2e/tree/gate.stamp", tree_tests, tree_results)
 group("ay_e2e", *ay_e2e_members, ay_e2e_gate)
+group("tree_e2e", *tree_tests, tree_gate)
 group("ay_e2e_results", *ay_e2e_members)
 group("ya_e2e", *ya_e2e_tests)
 group("configure", *configure_tests, configure_gate)
@@ -521,14 +518,14 @@ group("configure_ya", *configure_ya_tests)
 if coverage_enabled:
     cli_coverage = command(
         name="cli_coverage",
-        inputs=["$(S)/dev/coverage.py", *coverage_archives, *make_coverage_archives, *configure_coverage_archives],
+        inputs=["$(S)/dev/coverage.py", *coverage_archives, *make_coverage_archives, *configure_coverage_archives, *tree_coverage_archives],
         outputs=["$(B)/coverage/cli/cover.out", "$(B)/coverage/cli/report.txt"],
-        deps=[*binary_tests, *ay_e2e_tests, *configure_tests],
+        deps=[*binary_tests, *ay_e2e_tests, *configure_tests, *tree_tests],
         cmd=[
             "python3", "$(S)/dev/coverage.py", "merge",
             "--out", "$(B)/coverage/cli/cover.out",
             "--report", "$(B)/coverage/cli/report.txt",
-            "--minimum", "90", *coverage_archives, *make_coverage_archives, *configure_coverage_archives,
+            "--minimum", "90", *coverage_archives, *make_coverage_archives, *configure_coverage_archives, *tree_coverage_archives,
         ],
         env=GO_ENV,
         descr="CV", color="yellow",
@@ -730,11 +727,11 @@ for case in validation_config:
             "$(S)/dev/validation_lib.py",
         ],
         outputs=[result_directory],
-        deps=[ay_gate, ay_normalize, ay_sort, slice_indexed, reference],
+        deps=[ay, ay_normalize, ay_sort, slice_indexed, reference],
         cmd=[
             "python3",
             "$(S)/dev/validate_case.py",
-            "--ay", ay_gate.outputs[0],
+            "--ay", ay.outputs[0],
             "--normalize", ay_normalize.outputs[0],
             "--sort", ay_sort.outputs[0],
             "--spec-base64", encoded_spec,

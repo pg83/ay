@@ -60,6 +60,11 @@ var commands = []Command{
 		help: "🌳 Merge every file of a tree index directory into one.",
 	},
 	{
+		path: []string{"dev", "tree", "import"}, run: cmdTreeImport,
+		help: "🌳 Add the directory listings of an arc revision to a tree index without a build.\n" +
+			"Usage: ay dev tree import <index-dir> <commit> [<path>...]. Run inside the arc mount.",
+	},
+	{
 		path: []string{"dev", "perf", "parser"}, run: cmdPerfParser,
 		help: "⏱️ Benchmark the C/ya.make parser over every source file under <dir>.",
 	},

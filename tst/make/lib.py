@@ -34,6 +34,8 @@ def nodejs_version():
 
 class MakeTest(unittest.TestCase):
     project_name = PROJECT
+    # Tests that drive the source-tree index themselves turn the suite-wide comparison off.
+    tree_index_compared = True
 
     def setUp(self):
         self.backend = os.environ["AY_E2E_BACKEND"]
@@ -107,6 +109,26 @@ class MakeTest(unittest.TestCase):
         self.addCleanup(restore)
 
     def make(self, *flags, dump_graph=True, env=None, sandboxing=True):
+        result = self.make_once(flags, dump_graph, env, sandboxing)
+        self.calls += 1
+        (self.work / f"graph-{self.calls}.json").write_text(result.stdout)
+        (self.work / f"graph-{self.calls}.stderr").write_text(result.stderr)
+        if self.tree_index_applies(flags, dump_graph, env):
+            self.assert_tree_index_agrees(result, flags, env, sandboxing)
+        return result
+
+    def tree_index_applies(self, flags, dump_graph, env):
+        """Graph dumps only: a run that executes nodes changes the caches the next run starts from.
+
+        Chaos runs are left out as well: their faults are tied to the order
+        in which ay meets strings, which the index changes.
+        """
+        return (
+            self.backend == "ay" and self.tree_index_compared and bool(os.environ.get("AY_E2E_TREE_INDEX")) and dump_graph
+            and not {"--source-root", "--tree-index"} & set(flags) and "AY_CHAOS" not in (env or {})
+        )
+
+    def make_once(self, flags, dump_graph, env, sandboxing):
         cmd = [self.binary, "make", "-j0"]
         if sandboxing:
             cmd.append("--sandboxing")
@@ -115,11 +137,51 @@ class MakeTest(unittest.TestCase):
         if self.backend == "ya":
             cmd += ["--build-dir", str(self.work / "build"), "-xx", "--no-locked", "--no-prefetch", "--no-ymake-tool-servermode", "--no-ymake-pic-servermode", "--no-ymake-multiconfig"]
         cmd += [*flags, self.project_name]
-        result = self.run_process(cmd, self.root, {"YA_TC": "no", "YA_NO_RESPAWN": "yes", **(env or {})})
-        self.calls += 1
-        (self.work / f"graph-{self.calls}.json").write_text(result.stdout)
-        (self.work / f"graph-{self.calls}.stderr").write_text(result.stderr)
-        return result
+        return self.run_process(cmd, self.root, {"YA_TC": "no", "YA_NO_RESPAWN": "yes", **(env or {})})
+
+    def assert_tree_index_agrees(self, plain, flags, env, sandboxing):
+        """With AY_E2E_TREE_INDEX set, every make of the suite is repeated through the source-tree index.
+
+        The fixture is committed into a model of an arc mount, then built
+        with an index that has not seen this state of the project and once
+        more from the index it filled; both runs must agree with the run
+        that read the sources.
+        """
+        from tst.make.arcmount import ArcMount
+
+        if not hasattr(self, "tree_mount"):
+            self.tree_mount = ArcMount(self.root, self.work)
+        self.tree_mount.commit(self.project)
+        for state in ("recording", "filled"):
+            indexed = self.make_once(
+                ("--tree-index", str(self.work / "tree-index"), *flags), True,
+                {**(env or {}), **self.tree_mount.environment}, sandboxing)
+            (self.work / f"graph-{self.calls}.{state}.json").write_text(indexed.stdout)
+            (self.work / f"graph-{self.calls}.{state}.stderr").write_text(indexed.stderr)
+            if os.environ.get("AY_E2E_TREE_DEBUG"):
+                shutil.copytree(self.work, Path(os.environ["AY_E2E_TREE_DEBUG"]) / f"{self.id()}-{self.calls}-{state}",
+                                ignore=shutil.ignore_patterns("src", "tree-index", "arc-bin"), dirs_exist_ok=True)
+            self.assertEqual(indexed.returncode, plain.returncode, f"tree index, {state}: exit code\n{indexed.stderr[-4000:]}")
+            if "\ngoroutine " in plain.stderr:
+                # A crash report carries addresses of that one process.
+                continue
+            # ay reports in the order it met the files, and the index changes that order.
+            self.assertEqual(sorted(indexed.stderr.splitlines()), sorted(plain.stderr.splitlines()), f"tree index, {state}: diagnostics")
+            self.assertEqual(self.unordered_inputs(indexed.stdout), self.unordered_inputs(plain.stdout), f"tree index, {state}: output")
+
+    @staticmethod
+    def unordered_inputs(stdout):
+        """A graph with node inputs sorted: their order follows the order ay first saw the paths in."""
+        try:
+            graph = json.loads(stdout)
+        except ValueError:
+            return stdout
+        if not isinstance(graph, dict) or not isinstance(graph.get("graph"), list):
+            return stdout
+        for node in graph["graph"]:
+            if isinstance(node.get("inputs"), list):
+                node["inputs"] = sorted(node["inputs"])
+        return graph
 
     def run_process(self, cmd, cwd, extra):
         env = os.environ.copy()

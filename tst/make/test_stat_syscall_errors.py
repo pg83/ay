@@ -47,4 +47,4 @@ class StatSyscallErrorsTest(MakeTest):
             packed = subprocess.run([os.environ["AY_INDEX_BINARY"]], input=archive.getvalue(),
                                     stdout=output, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual(packed.returncode, 0, packed.stderr.decode())
-        self.stat_fault(indexed, os.environ["AY_GATE_TEST_BINARY"], indexed)
+        self.stat_fault(indexed, self.binary, indexed)

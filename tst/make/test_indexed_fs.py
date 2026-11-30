@@ -3,6 +3,7 @@ import os
 import struct
 import subprocess
 import tarfile
+from pathlib import Path
 
 from tst.backends import ay_only
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
@@ -40,12 +41,7 @@ class IndexedMakeTest(MakeTest):
             packed = subprocess.run([os.environ["AY_INDEX_BINARY"]], input=archive.getvalue(),
                                     stdout=output, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual(packed.returncode, 0, packed.stderr.decode())
-        previous = self.binary
-        self.binary = os.environ["AY_GATE_TEST_BINARY"]
-        try:
-            return super().make("--source-root", str(indexed), *flags, **options)
-        finally:
-            self.binary = previous
+        return super().make("--source-root", str(indexed), *flags, **options)
 
 
 class IndexedGraphTest(IndexedMakeTest):
@@ -169,7 +165,7 @@ class IndexedGraphTest(IndexedMakeTest):
                 self.assertIn(name, result.stderr)
 
 
-@ay_only("indexed-source reader errors in the aygate executable")
+@ay_only("indexed-source reader errors")
 class IndexedSourceErrorsTest(MakeTest):
     def test_missing_truncated_and_corrupt_archives(self):
         magic = b"AYIDX\0\0\1"
@@ -185,19 +181,16 @@ class IndexedSourceErrorsTest(MakeTest):
                 indexed = self.work / f"invalid{index}.indexed"
                 if contents is not None:
                     indexed.write_bytes(contents)
-                result = subprocess.run([os.environ["AY_GATE_TEST_BINARY"], "make", "-j0", "-G",
+                result = subprocess.run([self.binary, "make", "-j0", "-G",
                                          "--source-root", str(indexed), PROJECT],
                                         cwd=self.root, text=True, capture_output=True, timeout=30)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr.lower())
 
-    def test_directory_cannot_be_memory_mapped_as_an_indexed_archive(self):
-        indexed = self.work / "directory.indexed"
-        indexed.mkdir()
-        for index in range(16):
-            (indexed / f"entry_{index:02d}").write_text("")
+    def test_file_that_cannot_be_memory_mapped_is_not_an_indexed_archive(self):
+        indexed = Path("/sys/kernel/uevent_seqnum")
         self.assertGreaterEqual(indexed.stat().st_size, 64)
-        result = subprocess.run([os.environ["AY_GATE_TEST_BINARY"], "make", "-j0", "-G",
+        result = subprocess.run([self.binary, "make", "-j0", "-G",
                                  "--source-root", str(indexed), PROJECT],
                                 cwd=self.root, text=True, capture_output=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)

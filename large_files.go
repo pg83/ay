@@ -73,7 +73,7 @@ func resolveLargeFileSource(fs *Tree, codegen *CodegenRegistry, modulePath, name
 
 		candidate := source(path.Join(dir.relString(), name))
 
-		if fs.sourcePathExists(candidate.relString()) {
+		if fs.backend.pathExists(candidate.relString()) {
 			return candidate
 		}
 	}

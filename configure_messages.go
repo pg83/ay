@@ -279,10 +279,9 @@ func makefileParseError(fs *Tree, pe *ParseError) string {
 		return b.String()
 	}
 
-	src := concatChunks(fs.read(pe.File))
 	where := pe.File + ":" + strconv.Itoa(pe.Line) + ":" + strconv.Itoa(pe.Col)
 
-	return strings.TrimRight("devtools/ymake/lang/makefile_reader.cpp:88: lexer error at "+where+": \n"+lexerContext(src, sourceOffset(src, pe.Line, pe.Col), 200), " \t\n")
+	return strings.TrimRight("devtools/ymake/lang/makefile_reader.cpp:88: lexer error at "+where+": \n"+fs.sourceContext(pe.File, pe.Line, pe.Col, 200), " \t\n")
 }
 
 func sourceOffset(src []byte, line, col int) int {
@@ -348,13 +347,9 @@ func (ctx *GenCtx) recurseError(parent, dir VFS) Warn {
 	w := Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(parent.relString())}
 
 	if present, isDir := ctx.fs.existsID(srcRootRel, dir.rel()); present && !isDir {
-		src := concatChunks(ctx.fs.read(joinRel(parent.relString(), "ya.make")))
 		arg := strings.TrimPrefix(dir.relString(), parent.relString()+"/")
 
-		if i := bytes.Index(src, []byte(arg)); i >= 0 {
-			w.Row, w.Column = statementEnd(src, 1+bytes.Count(src[:i], []byte{'\n'}), arg)
-		}
-
+		w.Row, w.Column = ctx.fs.argumentEnd(joinRel(parent.relString(), "ya.make"), arg)
 		w.Error = "[[imp]]RECURSE[[rst]] to non-directory [[imp]]$S/" + dir.relString() + "[[rst]]"
 
 		return w

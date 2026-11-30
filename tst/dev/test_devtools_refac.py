@@ -505,6 +505,25 @@ refac lint: blank-around-blocks: assign.go
 refac lint: coalesce-assign: assign.go
 """
 
+RAW_READS = """\
+package main
+
+var loaders = 1
+
+func probe(ctx *GenCtx, fs *Tree) int {
+	n := len(ctx.fs.read("x/y"))
+
+	n += len(ctx.fs.backend.readFile("x/y"))
+	n += len(fs.readPath(1))
+
+	return n + len(ctx.memo.read("z")) + len(read("w")) + len(fs.other.read("q")) + other()
+}
+
+func readYaConf(fs *Tree) int {
+	return len(fs.read("ya.conf"))
+}
+"""
+
 CASE_LINT = """\
 package main
 
@@ -1111,6 +1130,20 @@ class RefacLintTest(RefacTestCase):
         result = run_ay("dev", "refac", "lint", "names.go", cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, CASE_LINT_STDERR)
+
+    def test_raw_read_reports_source_reads_outside_the_tree_and_build_loaders(self):
+        (self.root / "reads.go").write_text(RAW_READS)
+        (self.root / "tree_reads.go").write_text(RAW_READS)
+        result = run_ay("dev", "refac", "lint", "reads.go", "tree_reads.go", cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        why = "; source text is read through facts, raw reads belong to build/ loaders\n"
+        self.assertEqual(
+            "".join(line + "\n" for line in result.stderr.splitlines() if "raw-read" in line),
+            "refac lint: raw-read: reads.go:6: fs.read in probe" + why
+            + "refac lint: raw-read: reads.go:8: backend.readFile in probe" + why
+            + "refac lint: raw-read: reads.go:9: fs.readPath in probe" + why
+            + "refac lint: raw-read: reads.go\n",
+        )
 
     def test_parse_error_aborts_at_case_convention(self):
         broken = "package main\n\nfunc broken( {\n"

@@ -1,5 +1,3 @@
-//go:build !aygate
-
 package main
 
 import (
@@ -54,25 +52,23 @@ func arcObjectID(buf *[]byte, root, rel string, slow bool) ObjectID {
 	return id
 }
 
-func (fs *Tree) backendHasIDs() bool {
-	var flag [8]byte
-
-	return arcGetxattr(&fs.idPath, fs.srcRoot, "", &arcAttrFuse[0], flag[:]) > 0 && flag[0] == 'y'
+type ArcBackend struct {
+	*DirBackend
 }
 
-func (fs *Tree) backendID(rel string, slow bool) ObjectID {
-	return arcObjectID(&fs.idPath, fs.rootSlash, rel, slow)
+func (b *ArcBackend) hasIDs() bool {
+	return true
 }
 
-func (fs *Tree) backendIDShared(buf *[]byte, rel string, slow bool) ObjectID {
-	return arcObjectID(buf, fs.rootSlash, rel, slow)
+func (b *ArcBackend) objectID(buf *[]byte, rel string, slow bool) ObjectID {
+	return arcObjectID(buf, b.fs.rootSlash, rel, slow)
 }
 
-func (fs *Tree) backendDirNode(string) int32 {
-	return 0
+func (b *ArcBackend) treeObjects(ids []ObjectID, visit func(i int, entries []TreeEntry)) {
+	arcTreeObjects(b.fs.srcRoot, ids, visit)
 }
 
-func (fs *Tree) platformInit() {
+func openDirBackend(fs *Tree) Backend {
 	for {
 		fd, err := chaosOpen(fs.srcRoot, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY, 0)
 
@@ -80,25 +76,37 @@ func (fs *Tree) platformInit() {
 			continue
 		}
 
+		if err == syscall.ENOTDIR {
+			return nil
+		}
+
 		if err != nil {
 			throwFmt("open source root %s: %v", fs.srcRoot, err)
 		}
 
-		fs.rootFD = fd
+		b := newDirBackend(fs)
 
-		return
+		b.rootFD = fd
+
+		var flag [8]byte
+
+		if arcGetxattr(&fs.idPath, fs.srcRoot, "", &arcAttrFuse[0], flag[:]) > 0 && flag[0] == 'y' {
+			return &ArcBackend{b}
+		}
+
+		return b
 	}
 }
 
-func (fs *Tree) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno) {
+func (b *DirBackend) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno) {
 	if rel == "" {
 		rel = "."
 	}
 
-	p := append(fs.pathBuf[:0], rel...)
+	p := append(b.pathBuf[:0], rel...)
 
 	p = append(p, 0)
-	fs.pathBuf = p
+	b.pathBuf = p
 
 	for {
 		fd, errno := chaosOpenat(dirFD, &p[0], flags)
@@ -111,43 +119,43 @@ func (fs *Tree) openatRel(dirFD int, rel string, flags int) (int, syscall.Errno)
 	}
 }
 
-func (fs *Tree) readFileRel(rel string) [][]byte {
-	if fs.mmapCur != nil {
-		throw(syscall.Munmap(fs.mmapCur))
+func (b *DirBackend) readFile(rel string) [][]byte {
+	if b.mmapCur != nil {
+		throw(syscall.Munmap(b.mmapCur))
 
-		fs.mmapCur = nil
+		b.mmapCur = nil
 	}
 
 	dir, name := splitDirName(rel)
-	dirFD, openRel := fs.rootFD, rel
+	dirFD, openRel := b.rootFD, rel
 
-	if dir == fs.dirFDRel && fs.dirFD >= 0 {
-		dirFD, openRel = fs.dirFD, name
-	} else if cached, ok := fs.dirFDs[dir]; ok {
+	if dir == b.dirFDRel && b.dirFD >= 0 {
+		dirFD, openRel = b.dirFD, name
+	} else if cached, ok := b.dirFDs[dir]; ok {
 		dirFD, openRel = cached, name
 	}
 
-	fd, errno := fs.openatRel(dirFD, openRel, syscall.O_RDONLY|syscall.O_CLOEXEC)
+	fd, errno := b.openatRel(dirFD, openRel, syscall.O_RDONLY|syscall.O_CLOEXEC)
 
-	if errno != 0 && errno != syscall.ENOENT && fs.onReadError != nil {
-		fs.onReadError(rel, errno)
-		fs.readResult[0] = nil
+	if errno != 0 && errno != syscall.ENOENT && b.fs.onReadError != nil {
+		b.fs.onReadError(rel, errno)
+		b.fs.readResult[0] = nil
 
-		return fs.readResult[:1]
+		return b.fs.readResult[:1]
 	}
 
 	if errno != 0 {
 		throwFmt("open %s: %v", rel, errno)
 	}
 
-	defer fs.closeFile(fd)
+	defer b.closeFile(fd)
 
-	n := readEINTR(fd, fs.readBuf)
+	n := readEINTR(fd, b.readBuf)
 
-	fs.readResult[0] = fs.readBuf[:n]
+	b.fs.readResult[0] = b.readBuf[:n]
 
-	if n < len(fs.readBuf) {
-		return fs.readResult[:1]
+	if n < len(b.readBuf) {
+		return b.fs.readResult[:1]
 	}
 
 	var st syscall.Stat_t
@@ -157,13 +165,13 @@ func (fs *Tree) readFileRel(rel string) [][]byte {
 	tailSize := int(st.Size) - n
 
 	if tailSize <= 0 {
-		return fs.readResult[:1]
+		return b.fs.readResult[:1]
 	}
 
-	fs.mmapCur = throw2(syscall.Mmap(fd, int64(n), tailSize, syscall.PROT_READ, syscall.MAP_PRIVATE|syscall.MAP_POPULATE))
-	fs.readResult[1] = fs.mmapCur
+	b.mmapCur = throw2(syscall.Mmap(fd, int64(n), tailSize, syscall.PROT_READ, syscall.MAP_PRIVATE|syscall.MAP_POPULATE))
+	b.fs.readResult[1] = b.mmapCur
 
-	return fs.readResult[:2]
+	return b.fs.readResult[:2]
 }
 
 func readEINTR(fd int, p []byte) int {
@@ -180,14 +188,14 @@ func readEINTR(fd int, p []byte) int {
 	}
 }
 
-func (fs *Tree) fstatatRel(rel string, st *syscall.Stat_t) bool {
-	p := append(fs.pathBuf[:0], rel...)
+func (b *DirBackend) fstatatRel(rel string, st *syscall.Stat_t) bool {
+	p := append(b.pathBuf[:0], rel...)
 
 	p = append(p, 0)
-	fs.pathBuf = p
+	b.pathBuf = p
 
 	for {
-		errno := chaosFstatat(fs.rootFD, &p[0], st)
+		errno := chaosFstatat(b.rootFD, &p[0], st)
 
 		if errno == syscall.EINTR {
 			continue
@@ -197,15 +205,15 @@ func (fs *Tree) fstatatRel(rel string, st *syscall.Stat_t) bool {
 	}
 }
 
-func (fs *Tree) readDirAll(rel string, buf *[]byte) (int, bool) {
-	fd, errno := fs.openatRel(fs.rootFD, rel, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY)
+func (b *DirBackend) readDirAll(rel string, buf *[]byte) (int, bool) {
+	fd, errno := b.openatRel(b.rootFD, rel, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_DIRECTORY)
 
 	if errno == syscall.EACCES || errno == syscall.EPERM {
-		if fs.unreadableDirs == nil {
-			fs.unreadableDirs = map[string]syscall.Errno{}
+		if b.fs.unreadableDirs == nil {
+			b.fs.unreadableDirs = map[string]syscall.Errno{}
 		}
 
-		fs.unreadableDirs[rel] = errno
+		b.fs.unreadableDirs[rel] = errno
 	}
 
 	if errno != 0 {
@@ -241,23 +249,23 @@ func (fs *Tree) readDirAll(rel string, buf *[]byte) (int, bool) {
 		}
 
 		if n == 0 {
-			slot := &fs.dirFDRing[fs.dirFDNext]
+			slot := &b.dirFDRing[b.dirFDNext]
 
 			if slot.fd > 0 {
 				syscall.Close(slot.fd)
-				delete(fs.dirFDs, slot.rel)
+				delete(b.dirFDs, slot.rel)
 			}
 
 			*slot = dirFDCacheEntry{rel: rel, fd: fd}
-			fs.dirFDNext++
+			b.dirFDNext++
 
-			if fs.dirFDNext == dirFDCacheSize {
-				fs.dirFDNext = 0
+			if b.dirFDNext == dirFDCacheSize {
+				b.dirFDNext = 0
 			}
 
-			fs.dirFDs[rel] = fd
-			fs.dirFD = fd
-			fs.dirFDRel = rel
+			b.dirFDs[rel] = fd
+			b.dirFD = fd
+			b.dirFDRel = rel
 
 			return total, true
 		}
@@ -266,19 +274,15 @@ func (fs *Tree) readDirAll(rel string, buf *[]byte) (int, bool) {
 	}
 }
 
-func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
-	return fs.dirHasInterned(v, name)
-}
-
-func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
-	n, ok := fs.readDirAll(rel, &fs.direntBuf)
+func (b *DirBackend) readDir(dir STR, rel string) DirView {
+	n, ok := b.readDirAll(rel, &b.direntBuf)
 
 	if !ok {
 		return DirView{}
 	}
 
-	ents := fs.direntBuf[:n]
-	block := fs.dirNames.alloc(len(ents) / 24)
+	ents := b.direntBuf[:n]
+	block := b.fs.dirNames.alloc(len(ents) / 24)
 	k := 0
 
 	for off := 0; off < len(ents); {
@@ -301,7 +305,7 @@ func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 		if typ == syscall.DT_UNKNOWN || typ == syscall.DT_LNK {
 			var st syscall.Stat_t
 
-			if !fs.fstatatRel(joinRel(rel, string(name)), &st) {
+			if !b.fstatatRel(joinRel(rel, string(name)), &st) {
 				continue
 			}
 
@@ -317,14 +321,14 @@ func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 
 		block[k] = packed
 		k++
-		fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
+		b.fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
 	}
 
 	if k == 0 {
 		return DirView{dir: dir, names: emptyDirNames}
 	}
 
-	fs.dirNames.commit(k)
+	b.fs.dirNames.commit(k)
 
 	names := block[:k]
 

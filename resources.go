@@ -949,9 +949,8 @@ func resourceCommandError(fs *Tree, modulePath string, line int, name, forVar, m
 
 func statementSyntaxError(fs *Tree, modulePath string, line int, name, what string) Warn {
 	file := joinRel(modulePath, "ya.make")
-	src := concatChunks(fs.read(file))
-	row, col := statementEnd(src, line, name)
+	row, col := fs.statementEnd(file, line, name)
 	where := file + ":" + strconv.Itoa(row) + ":" + strconv.Itoa(col)
 
-	return Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Syntax error in " + where + ": " + what + "\n" + lexerContext(src, sourceOffset(src, row, col), 80)}
+	return Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Syntax error in " + where + ": " + what + "\n" + fs.sourceContext(file, row, col, 80)}
 }

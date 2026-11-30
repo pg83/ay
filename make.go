@@ -75,6 +75,8 @@ type MakeFlags struct {
 	outputs                  GenerationOutputs
 	warningModes             []string
 	treeIndex                string
+	treeShared               string
+	treeCompact              bool
 }
 
 func copyStatsFlags(dst, src map[string]string) {
@@ -186,7 +188,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 	fs := newFS(mf.srcRoot)
 
 	if mf.treeIndex != "" {
-		fs.attachStore(mf.treeIndex)
+		fs.attachStore(mf.treeIndex, mf.treeShared, mf.treeCompact)
 	}
 
 	parsers := newIncludeParserManagerFS(fs, newSharedParseCache())
@@ -432,7 +434,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
-			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:"),
+			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:,tree-shared:,tree-compact"),
 		Mode: getopt.ModeInOrder,
 		Func: getopt.FuncGetOptLong,
 	}
@@ -440,6 +442,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 	mf := &MakeFlags{
 		buildType:     "debug",
 		treeIndex:     os.Getenv("AY_TREE_INDEX"),
+		treeShared:    os.Getenv("AY_TREE_SHARED"),
 		testTraceback: "short",
 		hostBuildType: "release",
 		dflags:        map[string]string{},
@@ -551,6 +554,10 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.outputs.html = opt.OptArg
 		case opt.Name == "tree-index":
 			mf.treeIndex = opt.OptArg
+		case opt.Name == "tree-shared":
+			mf.treeShared = opt.OptArg
+		case opt.Name == "tree-compact":
+			mf.treeCompact = true
 		case opt.Char == 'x', opt.Name == "ignore-nodes-exit-code", opt.Name == "ignore-configure-errors",
 			opt.Name == "no-content-uids", opt.Name == "no-prefetch", opt.Name == "skip-test-console-report",
 			opt.Name == "use-links-in-report", opt.Name == "compress-ymake-output", opt.Name == "no-compress-ymake-output",
@@ -671,6 +678,9 @@ execution flags:
                                 source/build sandbox; with -G, keep $(S) inputs in the dump.
   --tree-index <dir>            Keep facts about source files in <dir>, keyed by VCS object
                                 ids, and take them from there instead of reading the files.
+  --tree-shared <path>          With --tree-index, also look facts up in <path>: one index
+                                file or a directory of them. It is only read, never changed.
+  --tree-compact                With --tree-index, leave in <dir> only the facts this run used.
 
 configuration flags:
   -r, --release                 Build type release.

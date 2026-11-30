@@ -1,5 +1,3 @@
-//go:build aygate
-
 package main
 
 import (
@@ -20,7 +18,8 @@ const (
 	ownerExec = 0o100
 )
 
-type fsBackend struct {
+type ArchiveBackend struct {
+	fs             *Tree
 	tree           *IndexedTree
 	testReadErrors map[string]error
 	testWalk       []testWalkItem
@@ -30,12 +29,11 @@ type fsBackend struct {
 	seed           uint64
 }
 
-func (fs *Tree) initBackend() {
-	fs.tree = throw2(openIndexed(fs.srcRoot))
-	fs.testReadErrors = map[string]error{}
+func openArchiveBackend(fs *Tree) Backend {
+	return &ArchiveBackend{fs: fs, tree: throw2(openIndexed(fs.srcRoot)), testReadErrors: map[string]error{}}
 }
 
-func (fs *Tree) lookupRel(rel string) int {
+func (b *ArchiveBackend) lookupRel(rel string) int {
 	if rel == "" || rel == "." {
 		return 0
 	}
@@ -51,13 +49,13 @@ func (fs *Tree) lookupRel(rel string) int {
 	i := 0
 
 	for {
-		if !fs.tree.isDir(i) || fs.tree.mode(i)&ownerExec == 0 {
+		if !b.tree.isDir(i) || b.tree.mode(i)&ownerExec == 0 {
 			return -1
 		}
 
 		name, rest, more := strings.Cut(rel, "/")
 
-		if i = fs.tree.child(i, name); i < 0 || !more {
+		if i = b.tree.child(i, name); i < 0 || !more {
 			return i
 		}
 
@@ -65,9 +63,9 @@ func (fs *Tree) lookupRel(rel string) int {
 	}
 }
 
-func (fs *Tree) nodeOf(rel string) int {
+func (b *ArchiveBackend) nodeOf(rel string) int {
 	if rel == "" || !pathIsClean(rel) {
-		return fs.lookupRel(rel)
+		return b.lookupRel(rel)
 	}
 
 	parent, name := splitDirName(rel)
@@ -76,88 +74,74 @@ func (fs *Tree) nodeOf(rel string) int {
 	if parent != "" {
 		row := dirRows.rowOf(interned(parent))
 
-		if int(row) >= len(fs.dirs.s) || fs.dirs.s[row].dir == 0 {
-			return fs.lookupRel(rel)
+		if int(row) >= len(b.fs.dirs.s) || b.fs.dirs.s[row].dir == 0 {
+			return b.lookupRel(rel)
 		}
 
-		p = int(fs.dirs.s[row].node) - 1
+		p = int(b.fs.dirs.s[row].node) - 1
 	}
 
-	if p < 0 || !fs.tree.isDir(p) || fs.tree.mode(p)&ownerExec == 0 {
+	if p < 0 || !b.tree.isDir(p) || b.tree.mode(p)&ownerExec == 0 {
 		return -1
 	}
 
-	return fs.tree.child(p, name)
+	return b.tree.child(p, name)
 }
 
-func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
-	if v.names == nil {
-		return false, false
-	}
-
-	i := fs.tree.child(int(v.node)-1, name)
-
-	if i < 0 || fs.tree.mode(i)&indexedModeLink != 0 {
-		return false, false
-	}
-
-	return true, fs.tree.isDir(i)
-}
-
-func (fs *Tree) readFileRel(rel string) [][]byte {
-	i := fs.nodeOf(rel)
+func (b *ArchiveBackend) readFile(rel string) [][]byte {
+	i := b.nodeOf(rel)
 
 	if i < 0 {
 		throwFmt("open %s: %v", rel, syscall.ENOENT)
 	}
 
-	if fs.tree.mode(i)&ownerRead == 0 {
+	if b.tree.mode(i)&ownerRead == 0 {
 		throwFmt("open %s: %v", rel, syscall.EACCES)
 	}
 
-	if fs.tree.isDir(i) {
+	if b.tree.isDir(i) {
 		throwFmt("read %s: %v", rel, syscall.EISDIR)
 	}
 
-	data := fs.tree.data(i)
+	data := b.tree.data(i)
 	n := min(len(data), readChunkSize)
 
-	fs.readResult[0] = data[:n:n]
+	b.fs.readResult[0] = data[:n:n]
 
 	if n == len(data) {
-		return fs.readResult[:1]
+		return b.fs.readResult[:1]
 	}
 
-	fs.readResult[1] = data[n:]
+	b.fs.readResult[1] = data[n:]
 
-	return fs.readResult[:2]
+	return b.fs.readResult[:2]
 }
 
-func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
-	i := fs.nodeOf(rel)
+func (b *ArchiveBackend) readDir(dir STR, rel string) DirView {
+	i := b.nodeOf(rel)
 
-	if i < 0 || !fs.tree.isDir(i) || fs.tree.mode(i)&ownerRead == 0 {
+	if i < 0 || !b.tree.isDir(i) || b.tree.mode(i)&ownerRead == 0 {
 		return DirView{node: int32(i + 1)}
 	}
 
-	first, count := fs.tree.children(i)
+	first, count := b.tree.children(i)
 
 	if count == 0 {
 		return DirView{dir: dir, node: int32(i + 1), names: emptyDirNames}
 	}
 
-	block := fs.dirNames.alloc(count)
+	block := b.fs.dirNames.alloc(count)
 	n := 0
 
 	for k := range count {
 		child := first + k
 
-		if fs.tree.mode(child)&indexedModeLink != 0 {
+		if b.tree.mode(child)&indexedModeLink != 0 {
 			continue
 		}
 
-		id := internStr(fs.tree.name(child))
-		isDir := fs.tree.isDir(child)
+		id := internStr(b.tree.name(child))
+		isDir := b.tree.isDir(child)
 		packed := uint32(id) << 1
 
 		if isDir {
@@ -166,26 +150,26 @@ func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 
 		block[n] = packed
 		n++
-		fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
+		b.fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
 	}
 
-	fs.dirNames.commit(n)
+	b.fs.dirNames.commit(n)
 
 	return DirView{dir: dir, node: int32(i + 1), names: block[:n]}
 }
 
-func (fs *Tree) sourcePathExists(rel string) bool {
-	return fs.lookupRel(rel) >= 0
+func (b *ArchiveBackend) pathExists(rel string) bool {
+	return b.lookupRel(rel) >= 0
 }
 
-func (fs *Tree) testPathReadError(rel string) error {
-	if err, cached := fs.testReadErrors[rel]; cached {
+func (b *ArchiveBackend) testPathReadError(rel string) error {
+	if err, cached := b.testReadErrors[rel]; cached {
 		return err
 	}
 
-	err := fs.testPathReadErrorUncached(rel)
+	err := b.testPathReadErrorUncached(rel)
 
-	fs.testReadErrors[rel] = err
+	b.testReadErrors[rel] = err
 
 	return err
 }
@@ -196,10 +180,10 @@ type testWalkItem struct {
 	exec   bool
 }
 
-func (fs *Tree) testPathReadErrorUncached(rel string) error {
-	t := fs.tree
+func (b *ArchiveBackend) testPathReadErrorUncached(rel string) error {
+	t := b.tree
 
-	if i := fs.lookupRel(rel); i >= 0 && t.isDir(i) {
+	if i := b.lookupRel(rel); i >= 0 && t.isDir(i) {
 		if t.mode(i)&ownerRead == 0 {
 			return nil
 		}
@@ -207,7 +191,7 @@ func (fs *Tree) testPathReadErrorUncached(rel string) error {
 		first, count := t.children(i)
 
 		for c := first; c < first+count; c++ {
-			if err := fs.testTreeReadError(rel, c, t.mode(i)&ownerExec != 0); err != nil {
+			if err := b.testTreeReadError(rel, c, t.mode(i)&ownerExec != 0); err != nil {
 				return err
 			}
 		}
@@ -218,29 +202,29 @@ func (fs *Tree) testPathReadErrorUncached(rel string) error {
 	name := cleanRel(rel)
 
 	if name == "" {
-		return fs.testTreeReadError("", 0, true)
+		return b.testTreeReadError("", 0, true)
 	}
 
 	dir, base := splitDirName(name)
-	p := fs.lookupRel(dir)
+	p := b.lookupRel(dir)
 
 	if p < 0 || !t.isDir(p) || t.mode(p)&ownerRead == 0 {
 		return nil
 	}
 
 	if c := t.child(p, base); c >= 0 {
-		return fs.testTreeReadError(dir, c, t.mode(p)&ownerExec != 0)
+		return b.testTreeReadError(dir, c, t.mode(p)&ownerExec != 0)
 	}
 
 	return nil
 }
 
-func (fs *Tree) testTreeReadError(prefix string, root int, exec bool) error {
-	t := fs.tree
+func (b *ArchiveBackend) testTreeReadError(prefix string, root int, exec bool) error {
+	t := b.tree
 
 	if !t.isDir(root) {
 		if exec && !strings.HasSuffix(t.name(root), ".pyc") && t.unreadable(root) {
-			return fs.testTreeError(prefix, nil, root, -1)
+			return b.testTreeError(prefix, nil, root, -1)
 		}
 
 		return nil
@@ -250,7 +234,7 @@ func (fs *Tree) testTreeReadError(prefix string, root int, exec bool) error {
 		return nil
 	}
 
-	queue := append(fs.testWalk[:0], testWalkItem{node: int32(root), parent: -1, exec: exec})
+	queue := append(b.testWalk[:0], testWalkItem{node: int32(root), parent: -1, exec: exec})
 
 	for head := 0; head < len(queue); head++ {
 		d := queue[head]
@@ -272,30 +256,30 @@ func (fs *Tree) testTreeReadError(prefix string, root int, exec bool) error {
 			}
 
 			if childExec && !strings.HasSuffix(t.name(x), ".pyc") && t.unreadable(x) {
-				fs.testWalk = queue[:0]
+				b.testWalk = queue[:0]
 
-				return fs.testTreeError(prefix, queue, x, head)
+				return b.testTreeError(prefix, queue, x, head)
 			}
 		}
 	}
 
-	fs.testWalk = queue[:0]
+	b.testWalk = queue[:0]
 
 	return nil
 }
 
-func (fs *Tree) testTreeError(prefix string, queue []testWalkItem, file, dir int) error {
-	names := []string{fs.tree.name(file)}
+func (b *ArchiveBackend) testTreeError(prefix string, queue []testWalkItem, file, dir int) error {
+	names := []string{b.tree.name(file)}
 
 	for at := dir; at >= 0; at = int(queue[at].parent) {
-		names = append(names, fs.tree.name(int(queue[at].node)))
+		names = append(names, b.tree.name(int(queue[at].node)))
 	}
 
 	slices.Reverse(names)
 
 	name := joinRel(cleanRel(joinRel(prefix, names[0])), strings.Join(names[1:], "/"))
 
-	return &os.PathError{Op: "open", Path: fs.rootSlash + name, Err: syscall.EACCES}
+	return &os.PathError{Op: "open", Path: b.fs.rootSlash + name, Err: syscall.EACCES}
 }
 
 func (t *IndexedTree) unreadable(i int) bool {
@@ -306,14 +290,14 @@ func testWalkSkipsDir(name string) bool {
 	return name == ".svn" || name == ".cache" || name == ".idea"
 }
 
-func (fs *Tree) confRoot() string {
-	fs.confRootOnce.Do(func() {
+func (b *ArchiveBackend) confRoot() string {
+	b.confRootOnce.Do(func() {
 		root := throw2(os.MkdirTemp("", "ay-gate-conf-"))
 
 		atExit(func() { os.RemoveAll(root) })
 
 		for _, rel := range []string{ymakeConfScript, "build/internal"} {
-			fs.walk(rel, func(name string, isDir bool) bool {
+			b.fs.walk(rel, func(name string, isDir bool) bool {
 				out := filepath.Join(root, name)
 
 				if isDir {
@@ -323,46 +307,45 @@ func (fs *Tree) confRoot() string {
 				}
 
 				throw(os.MkdirAll(filepath.Dir(out), 0o755))
-				throw(os.WriteFile(out, concatChunks(fs.read(name)), 0o644))
+				throw(os.WriteFile(out, concatChunks(b.fs.read(name)), 0o644))
 
 				return false
 			})
 		}
 
-		fs.confRootDir = root
+		b.confRootDir = root
 	})
 
-	return fs.confRootDir
+	return b.confRootDir
 }
 
-func (fs *Tree) backendHasIDs() bool {
+func (b *ArchiveBackend) hasIDs() bool {
 	return true
 }
 
-func (fs *Tree) backendIDShared(_ *[]byte, rel string, _ bool) ObjectID {
-	i := fs.lookupRel(rel)
+func (b *ArchiveBackend) objectID(_ *[]byte, rel string, _ bool) ObjectID {
+	i := b.lookupRel(rel)
 
-	if i < 0 || fs.tree.mode(i)&(indexedModeLink|ownerRead) != ownerRead {
+	if i < 0 || b.tree.mode(i)&(indexedModeLink|ownerRead) != ownerRead {
 		return ObjectID{}
 	}
 
-	fs.seedOnce.Do(func() {
-		fs.seed = xxh3.Hash(fs.tree.raw[:len(fs.tree.raw)-len(fs.tree.blob)])
+	b.seedOnce.Do(func() {
+		b.seed = xxh3.Hash(b.tree.raw[:len(b.tree.raw)-len(b.tree.blob)])
 	})
 
 	var id ObjectID
 
-	binary.LittleEndian.PutUint64(id[0:], mix64(fs.seed^uint64(i))|1)
-	binary.LittleEndian.PutUint64(id[8:], fs.seed)
+	binary.LittleEndian.PutUint64(id[0:], mix64(b.seed^uint64(i))|1)
+	binary.LittleEndian.PutUint64(id[8:], b.seed)
 	binary.LittleEndian.PutUint32(id[16:], uint32(i))
 
 	return id
 }
 
-func (fs *Tree) backendID(rel string, slow bool) ObjectID {
-	return fs.backendIDShared(nil, rel, slow)
+func (b *ArchiveBackend) treeObjects([]ObjectID, func(int, []TreeEntry)) {
 }
 
-func (fs *Tree) backendDirNode(rel string) int32 {
-	return int32(fs.lookupRel(rel) + 1)
+func (b *ArchiveBackend) dirNode(rel string) int32 {
+	return int32(b.lookupRel(rel) + 1)
 }

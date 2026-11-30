@@ -80,7 +80,7 @@ type Tree struct {
 	walkQueue      []STR
 	walkBuf        []byte
 
-	fsBackend
+	backend Backend
 
 	onReadError func(rel string, err syscall.Errno)
 
@@ -93,6 +93,7 @@ type Tree struct {
 	strictReads bool
 	stmtEnds    SparseMap[STR, []StmtEnd]
 	confRuns    []*YmakeConfRun
+	listed      []ListedDir
 }
 
 func newFS(srcRoot string) *Tree {
@@ -104,7 +105,7 @@ func newFS(srcRoot string) *Tree {
 		sourceUnder: newIntMap[STR](1 << 18),
 	}
 
-	fs.initBackend()
+	fs.backend = openBackend(fs)
 
 	return fs
 }
@@ -124,12 +125,10 @@ func (fs *Tree) listdirSlow(dir STR) DirView {
 	rel := dir.string()
 	v, stored := DirView{}, false
 
-	if fs.store != nil {
-		v, stored = fs.listdirStored(dir, rel, row)
-	}
-
-	if !stored {
-		v = fs.readDirViewRel(dir, rel)
+	if fs.store == nil {
+		v = fs.backend.readDir(dir, rel)
+	} else if v, stored = fs.listdirStored(dir, rel, row); !stored {
+		v = fs.readDirTraced(dir, rel)
 	}
 
 	v.dir = dir
@@ -174,7 +173,7 @@ func (c *recentSTRs) interned(name string) STR {
 	return id
 }
 
-func (fs *Tree) dirHasInterned(v DirView, name string) (present bool, isDir bool) {
+func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
 	id := internedRecent(name)
 
 	if id == 0 {
@@ -470,7 +469,7 @@ func (fs *Tree) read(rel string) [][]byte {
 }
 
 func (fs *Tree) readPath(rel STR) [][]byte {
-	chunks := fs.readFileRel(rel.string())
+	chunks := fs.backend.readFile(rel.string())
 
 	if fs.store != nil {
 		fs.store.stats.reads++

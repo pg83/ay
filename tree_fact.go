@@ -6,7 +6,10 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
-var factWriters FactWriterPool
+var (
+	factWriters FactWriterPool
+	factKinds   []*FactKind
+)
 
 type FactKind struct {
 	name string
@@ -14,7 +17,11 @@ type FactKind struct {
 }
 
 func newFactKind(name string, version uint32) *FactKind {
-	return &FactKind{name: name, seed: xxh3.HashString(name) ^ mix64(uint64(version)+1)}
+	k := &FactKind{name: name, seed: xxh3.HashString(name) ^ mix64(uint64(version)+1)}
+
+	factKinds = append(factKinds, k)
+
+	return k
 }
 
 func (k *FactKind) key(rel string, id *ObjectID) FactKey {
@@ -73,6 +80,10 @@ func (r *FactReader) strs() int {
 }
 
 func (r *FactReader) str() STR {
+	if r.si > r.strs() && r.file != nil {
+		r.file.corrupt()
+	}
+
 	n := r.words[r.si]
 
 	r.si++
@@ -89,6 +100,10 @@ func (r *FactReader) text() string {
 }
 
 func (r *FactReader) int() uint32 {
+	if r.ii >= len(r.words) && r.file != nil {
+		r.file.corrupt()
+	}
+
 	v := r.words[r.ii]
 
 	r.ii++

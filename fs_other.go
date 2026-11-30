@@ -1,4 +1,4 @@
-//go:build !linux && !aygate
+//go:build !linux
 
 package main
 
@@ -7,51 +7,52 @@ import (
 	"os"
 )
 
-func (fs *Tree) platformInit() {
+func openDirBackend(fs *Tree) Backend {
+	if info, err := os.Stat(fs.srcRoot); err == nil && !info.IsDir() {
+		return nil
+	}
+
+	return newDirBackend(fs)
 }
 
-func (fs *Tree) readFileRel(rel string) [][]byte {
-	f := throw2(os.Open(fs.rootSlash + rel))
+func (b *DirBackend) readFile(rel string) [][]byte {
+	f := throw2(os.Open(b.fs.rootSlash + rel))
 
 	defer f.Close()
 
-	n, err := io.ReadFull(f, fs.readBuf)
+	n, err := io.ReadFull(f, b.readBuf)
 
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		throw(err)
 	}
 
-	fs.readResult[0] = fs.readBuf[:n]
+	b.fs.readResult[0] = b.readBuf[:n]
 
-	if n < len(fs.readBuf) {
-		return fs.readResult[:1]
+	if n < len(b.readBuf) {
+		return b.fs.readResult[:1]
 	}
 
 	info := throw2(f.Stat())
 	tailSize := int(info.Size()) - n
 
 	if tailSize <= 0 {
-		return fs.readResult[:1]
+		return b.fs.readResult[:1]
 	}
 
 	tail := make([]byte, tailSize)
 
 	_, err = io.ReadFull(f, tail)
 	throw(err)
-	fs.readResult[1] = tail
+	b.fs.readResult[1] = tail
 
-	return fs.readResult[:2]
+	return b.fs.readResult[:2]
 }
 
-func (fs *Tree) dirHas(v DirView, name string) (present bool, isDir bool) {
-	return fs.dirHasInterned(v, name)
-}
-
-func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
-	full := fs.rootSlash + rel
+func (b *DirBackend) readDir(dir STR, rel string) DirView {
+	full := b.fs.rootSlash + rel
 
 	if rel == "" {
-		full = fs.srcRoot
+		full = b.fs.srcRoot
 	}
 
 	entries, err := os.ReadDir(full)
@@ -64,7 +65,7 @@ func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 		return DirView{dir: dir, names: emptyDirNames}
 	}
 
-	block := fs.dirNames.alloc(len(entries))
+	block := b.fs.dirNames.alloc(len(entries))
 	k := 0
 
 	for _, e := range entries {
@@ -89,26 +90,10 @@ func (fs *Tree) readDirViewRel(dir STR, rel string) DirView {
 
 		block[k] = packed
 		k++
-		fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
+		b.fs.dirEntries.put(splitMix64(uint32(dir), uint32(id)), isDir)
 	}
 
-	fs.dirNames.commit(k)
+	b.fs.dirNames.commit(k)
 
 	return DirView{dir: dir, names: block[:k]}
-}
-
-func (fs *Tree) backendHasIDs() bool {
-	return false
-}
-
-func (fs *Tree) backendID(string, bool) ObjectID {
-	return ObjectID{}
-}
-
-func (fs *Tree) backendIDShared(*[]byte, string, bool) ObjectID {
-	return ObjectID{}
-}
-
-func (fs *Tree) backendDirNode(string) int32 {
-	return 0
 }

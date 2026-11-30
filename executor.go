@@ -152,7 +152,7 @@ func (ex *Executor) contentHash(v VFS) uint64 {
 
 	if ex.fs.store != nil {
 		for _, slow := range [2]bool{false, true} {
-			if id := ex.fs.backendIDShared(&ex.idPath, rel, slow); id.known() {
+			if id := ex.fs.backend.objectID(&ex.idPath, rel, slow); id.known() {
 				return id.hash64()
 			}
 		}

@@ -1,5 +1,3 @@
-//go:build !aygate
-
 package main
 
 import (
@@ -8,17 +6,17 @@ import (
 	"syscall"
 )
 
-func (fs *Tree) testPathReadError(rel string) error {
-	if err, cached := fs.testReadErrors[rel]; cached {
+func (b *DirBackend) testPathReadError(rel string) error {
+	if err, cached := b.testReadErrors[rel]; cached {
 		return err
 	}
 
 	roots := []string{rel}
 
-	if info, err := os.Stat(fs.rootSlash + rel); err == nil && info.IsDir() {
+	if info, err := os.Stat(b.fs.rootSlash + rel); err == nil && info.IsDir() {
 		roots = nil
 
-		for _, packed := range fs.listdirRel(rel).names {
+		for _, packed := range b.fs.listdirRel(rel).names {
 			roots = append(roots, joinRel(rel, STR(packed>>1).string()))
 		}
 	}
@@ -26,7 +24,7 @@ func (fs *Tree) testPathReadError(rel string) error {
 	var readErr error
 
 	for _, root := range roots {
-		fs.walk(root, func(name string, isDir bool) bool {
+		b.fs.walk(root, func(name string, isDir bool) bool {
 			if readErr != nil {
 				return false
 			}
@@ -41,17 +39,17 @@ func (fs *Tree) testPathReadError(rel string) error {
 				return false
 			}
 
-			file := fs.rootSlash + name
+			file := b.fs.rootSlash + name
 			info, err := os.Lstat(file)
 
 			if err == nil && info.Mode().IsRegular() {
 				var cached bool
 
-				readErr, cached = fs.testReadErrors[name]
+				readErr, cached = b.testReadErrors[name]
 
 				if !cached {
-					readErr = fs.readTestPathFile(file)
-					fs.testReadErrors[strings.Clone(name)] = readErr
+					readErr = b.readTestPathFile(file)
+					b.testReadErrors[strings.Clone(name)] = readErr
 				}
 			}
 
@@ -59,22 +57,22 @@ func (fs *Tree) testPathReadError(rel string) error {
 		})
 	}
 
-	fs.testReadErrors[rel] = readErr
+	b.testReadErrors[rel] = readErr
 
 	return readErr
 }
 
-func (fs *Tree) readTestPathFile(name string) error {
+func (b *DirBackend) readTestPathFile(name string) error {
 	fd, err := syscall.Open(name, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 
 	if err != nil {
 		return &os.PathError{Op: "open", Path: name, Err: err}
 	}
 
-	defer fs.closeFile(fd)
+	defer b.closeFile(fd)
 
 	for {
-		n, err := chaosTestDataRead(fd, fs.readBuf)
+		n, err := chaosTestDataRead(fd, b.readBuf)
 
 		if err == syscall.EINTR {
 			continue

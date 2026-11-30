@@ -1,8 +1,17 @@
 package main
 
-import "strings"
+import (
+	"bytes"
+	"strconv"
+	"strings"
+)
 
-var kindMake = newFactKind("make", 2)
+var (
+	kindStmtEnd    = newFactKind("make.end", 1)
+	kindArgEnd     = newFactKind("make.arg-end", 1)
+	kindSrcContext = newFactKind("src.context", 1)
+	kindMake       = newFactKind("make", 2)
+)
 
 const (
 	makeTapeRaw   = 1 << 8
@@ -51,7 +60,59 @@ func (fs *Tree) statementEnd(file string, line int, name string) (int, int) {
 		}
 	}
 
-	return statementEnd(concatChunks(fs.read(file)), line, name)
+	return fs.sourcePoint(kindStmtEnd, file, strconv.Itoa(line)+"\x00"+name, func(src []byte) (int, int) {
+		return statementEnd(src, line, name)
+	})
+}
+
+func (fs *Tree) argumentEnd(file, arg string) (int, int) {
+	return fs.sourcePoint(kindArgEnd, file, arg, func(src []byte) (int, int) {
+		if i := bytes.Index(src, []byte(arg)); i >= 0 {
+			return statementEnd(src, 1+bytes.Count(src[:i], []byte{'\n'}), arg)
+		}
+
+		return 0, 0
+	})
+}
+
+func (fs *Tree) sourcePoint(kind *FactKind, file, param string, find func(src []byte) (int, int)) (int, int) {
+	w := factWriters.get()
+
+	r := fs.loadFactParam(kind, internStr(file), param, w, func(_ string, data [][]byte, w *FactWriter) {
+		row, col := find(concatChunks(data))
+
+		w.int(uint32(row))
+		w.int(uint32(col))
+	})
+
+	row, col := int(r.int()), int(r.int())
+
+	factWriters.put(w)
+
+	return row, col
+}
+
+func (fs *Tree) sourceContext(file string, line, col, radius int) string {
+	if fs.store == nil {
+		src := concatChunks(fs.read(file))
+
+		return lexerContext(src, sourceOffset(src, line, col), radius)
+	}
+
+	w := factWriters.get()
+	param := strconv.Itoa(line) + ":" + strconv.Itoa(col) + ":" + strconv.Itoa(radius)
+
+	r := fs.loadFactParam(kindSrcContext, internStr(file), param, w, func(_ string, data [][]byte, w *FactWriter) {
+		src := concatChunks(data)
+
+		w.text(lexerContext(src, sourceOffset(src, line, col), radius))
+	})
+
+	text := r.text()
+
+	factWriters.put(w)
+
+	return text
 }
 
 type MakeTape struct {

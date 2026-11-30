@@ -1,5 +1,3 @@
-//go:build !aygate
-
 package main
 
 import (
@@ -20,7 +18,8 @@ type dirFDCacheEntry struct {
 	fd  int
 }
 
-type fsBackend struct {
+type DirBackend struct {
+	fs             *Tree
 	testReadErrors map[string]error
 	readBuf        []byte
 	fileCloseQueue chan fdCloseBatch
@@ -36,16 +35,19 @@ type fsBackend struct {
 	pathBuf        []byte
 }
 
-func (fs *Tree) initBackend() {
-	fs.readBuf = make([]byte, readChunkSize)
-	fs.testReadErrors = map[string]error{}
-	fs.fileCloseQueue = make(chan fdCloseBatch, fdCloseQueueBatches)
-	fs.dirFD = -1
-	fs.dirFDs = make(map[string]int, dirFDCacheSize)
+func newDirBackend(fs *Tree) *DirBackend {
+	b := &DirBackend{
+		fs:             fs,
+		readBuf:        make([]byte, readChunkSize),
+		testReadErrors: map[string]error{},
+		fileCloseQueue: make(chan fdCloseBatch, fdCloseQueueBatches),
+		dirFD:          -1,
+		dirFDs:         make(map[string]int, dirFDCacheSize),
+	}
 
-	fs.platformInit()
+	go b.closeFiles()
 
-	go fs.closeFiles()
+	return b
 }
 
 type fdCloseBatch struct {
@@ -53,28 +55,28 @@ type fdCloseBatch struct {
 	fds [fdCloseBatchSize]int32
 }
 
-func (fs *Tree) closeFiles() {
-	for batch := range fs.fileCloseQueue {
+func (b *DirBackend) closeFiles() {
+	for batch := range b.fileCloseQueue {
 		for i := 0; i < batch.n; i++ {
 			syscall.Close(int(batch.fds[i]))
 		}
 	}
 }
 
-func (fs *Tree) closeFile(fd int) {
-	batch := &fs.closePending
+func (b *DirBackend) closeFile(fd int) {
+	batch := &b.closePending
 
 	batch.fds[batch.n] = int32(fd)
 	batch.n++
 
 	if batch.n == len(batch.fds) {
-		fs.fileCloseQueue <- *batch
+		b.fileCloseQueue <- *batch
 		batch.n = 0
 	}
 }
 
-func (fs *Tree) sourcePathExists(rel string) bool {
-	_, err := os.Stat(filepath.Join(fs.srcRoot, rel))
+func (b *DirBackend) pathExists(rel string) bool {
+	_, err := os.Stat(filepath.Join(b.fs.srcRoot, rel))
 
 	if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) &&
 		!errors.Is(err, syscall.ENAMETOOLONG) && !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ELOOP) {
@@ -84,6 +86,21 @@ func (fs *Tree) sourcePathExists(rel string) bool {
 	return err == nil
 }
 
-func (fs *Tree) confRoot() string {
-	return fs.srcRoot
+func (b *DirBackend) confRoot() string {
+	return b.fs.srcRoot
+}
+
+func (b *DirBackend) hasIDs() bool {
+	return false
+}
+
+func (b *DirBackend) objectID(*[]byte, string, bool) ObjectID {
+	return ObjectID{}
+}
+
+func (b *DirBackend) dirNode(string) int32 {
+	return 0
+}
+
+func (b *DirBackend) treeObjects([]ObjectID, func(int, []TreeEntry)) {
 }

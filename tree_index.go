@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"math/bits"
 	"os"
@@ -49,11 +50,7 @@ func (id *ObjectID) known() bool {
 }
 
 func (id *ObjectID) hash64() uint64 {
-	if h := binary.LittleEndian.Uint64(id[:8]); h != 0 {
-		return h
-	}
-
-	return 1
+	return binary.LittleEndian.Uint64(id[:8]) | 1<<63
 }
 
 type FactKey struct {
@@ -179,23 +176,19 @@ func (t *TreeIndexFile) value(r *TreeKeyRec) []uint32 {
 	return t.words[r.off:end:end]
 }
 
-func (t *TreeIndexFile) find(k FactKey) ([]uint32, bool) {
+func (t *TreeIndexFile) rec(k FactKey) *TreeKeyRec {
 	b := k.hi >> t.shift
 
 	for i, end := t.fanout[b], t.fanout[b+1]; i < end; i++ {
 		if r := &t.keys[i]; r.hi == k.hi && r.lo == k.lo {
-			return t.value(r), true
+			return r
 		}
 	}
 
-	return nil, false
+	return nil
 }
 
 func (t *TreeIndexFile) text0(n uint32) string {
-	if int(n) >= len(t.strs) {
-		t.corrupt()
-	}
-
 	pos := t.strs[n].pos
 	off, size := pos>>treeStrLenBits, pos&(1<<treeStrLenBits-1)
 
@@ -247,10 +240,6 @@ func (b *TreeIndexBuilder) addString(s string, hi, lo uint64) uint32 {
 		return n
 	}
 
-	if len(s) >= 1<<treeStrLenBits {
-		throwFmt("tree index: string of %d bytes is too long", len(s))
-	}
-
 	n := uint32(len(b.strs))
 
 	b.strs = append(b.strs, TreeStrRec{hi: hi, lo: lo, pos: uint64(len(b.text))<<treeStrLenBits | uint64(len(s))})
@@ -279,23 +268,7 @@ func treeBytes[T any](s []T) []byte {
 
 func (b *TreeIndexBuilder) write(path string) {
 	slices.SortFunc(b.keys, func(x, y TreeKeyRec) int {
-		if x.hi != y.hi {
-			if x.hi < y.hi {
-				return -1
-			}
-
-			return 1
-		}
-
-		if x.lo != y.lo {
-			if x.lo < y.lo {
-				return -1
-			}
-
-			return 1
-		}
-
-		return 0
+		return cmp.Or(cmp.Compare(x.hi, y.hi), cmp.Compare(x.lo, y.lo))
 	})
 
 	b.keys = slices.CompactFunc(b.keys, func(x, y TreeKeyRec) bool { return x.hi == y.hi && x.lo == y.lo })
@@ -376,12 +349,20 @@ type TreeStats struct {
 	listings uint64
 }
 
+type TreeKept struct {
+	f *TreeIndexFile
+	r *TreeKeyRec
+}
+
 type TreeStore struct {
-	dir   string
-	files []*TreeIndexFile
-	puts  []TreePut
-	words []uint32
-	stats TreeStats
+	dir     string
+	files   []*TreeIndexFile
+	own     int
+	puts    []TreePut
+	words   []uint32
+	stats   TreeStats
+	compact bool
+	kept    []TreeKept
 }
 
 func treeIndexFiles(dir string) []string {
@@ -402,7 +383,7 @@ func treeIndexFiles(dir string) []string {
 	return out
 }
 
-func openTreeStore(dir string) *TreeStore {
+func openTreeStore(dir, shared string) *TreeStore {
 	throw(os.MkdirAll(dir, 0o755))
 
 	s := &TreeStore{dir: dir}
@@ -415,15 +396,33 @@ func openTreeStore(dir string) *TreeStore {
 
 	slices.SortStableFunc(s.files, func(a, b *TreeIndexFile) int { return len(b.raw) - len(a.raw) })
 
+	s.own = len(s.files)
+
+	paths := []string{shared}
+
+	if !strings.HasSuffix(shared, treeIndexSuffix) {
+		paths = treeIndexFiles(shared)
+	}
+
+	for _, path := range paths {
+		if f := openTreeIndexFile(path); f != nil {
+			s.files = append(s.files, f)
+		}
+	}
+
 	return s
 }
 
 func (s *TreeStore) find(k FactKey) ([]uint32, *TreeIndexFile, bool) {
-	for _, f := range s.files {
-		if words, ok := f.find(k); ok {
+	for i, f := range s.files {
+		if r := f.rec(k); r != nil {
 			s.stats.hits++
 
-			return words, f, true
+			if s.compact && i < s.own {
+				s.kept = append(s.kept, TreeKept{f, r})
+			}
+
+			return f.value(r), f, true
 		}
 	}
 
@@ -443,14 +442,62 @@ func treeIndexName() string {
 }
 
 func (s *TreeStore) flush() {
+	if s.compact && s.rewrite() {
+		return
+	}
+
 	if len(s.puts) == 0 {
 		return
 	}
 
 	b := newTreeIndexBuilder()
+
+	s.fill(b)
+	b.write(filepath.Join(s.dir, treeIndexName()))
+
+	s.puts, s.words = nil, nil
+
+	s.mergeIfNeeded()
+}
+
+func (s *TreeStore) rewrite() bool {
+	lock := s.lock()
+
+	if lock == nil {
+		return false
+	}
+
+	defer lock.Close()
+
+	c := newTreeIndexCopy()
+
+	for _, k := range s.kept {
+		c.add(k.f, k.r)
+	}
+
+	s.fill(c.b)
+
+	if len(c.b.keys) != 0 {
+		c.b.write(filepath.Join(s.dir, treeIndexName()))
+	}
+
+	for _, f := range s.files[:s.own] {
+		os.Remove(f.path)
+	}
+
+	s.puts, s.words, s.kept = nil, nil, nil
+
+	return true
+}
+
+func (s *TreeStore) fill(b *TreeIndexBuilder) {
 	numbers := newSparseMap[STR, uint32](1 << 10)
 
 	for _, p := range s.puts {
+		if !treeStringsFit(s.words[p.off : p.off+p.n]) {
+			continue
+		}
+
 		out := b.addValue(p.key, s.words[p.off:p.off+p.n])
 
 		for i := uint32(1); i <= out[0]; i++ {
@@ -473,26 +520,42 @@ func (s *TreeStore) flush() {
 			out[i] = n
 		}
 	}
-
-	b.write(filepath.Join(s.dir, treeIndexName()))
-
-	s.puts, s.words = nil, nil
-
-	s.mergeIfNeeded()
 }
 
-func (s *TreeStore) mergeIfNeeded() {
+func treeStringsFit(words []uint32) bool {
+	for i := uint32(1); i <= words[0]; i++ {
+		if len(STR(words[i]).string()) >= 1<<treeStrLenBits {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (s *TreeStore) lock() *os.File {
 	lock, err := os.OpenFile(filepath.Join(s.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o644)
 
 	if err != nil {
+		return nil
+	}
+
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		lock.Close()
+
+		return nil
+	}
+
+	return lock
+}
+
+func (s *TreeStore) mergeIfNeeded() {
+	lock := s.lock()
+
+	if lock == nil {
 		return
 	}
 
 	defer lock.Close()
-
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return
-	}
 
 	paths := treeIndexFiles(s.dir)
 
@@ -513,15 +576,7 @@ func treeMergeSources(paths []string) []string {
 	}
 
 	slices.SortFunc(paths, func(a, b string) int {
-		if sizes[a] != sizes[b] {
-			if sizes[a] > sizes[b] {
-				return -1
-			}
-
-			return 1
-		}
-
-		return strings.Compare(a, b)
+		return cmp.Or(cmp.Compare(sizes[b], sizes[a]), strings.Compare(a, b))
 	})
 
 	rest := int64(0)
@@ -537,9 +592,55 @@ func treeMergeSources(paths []string) []string {
 	return paths[1:]
 }
 
+type TreeIndexCopy struct {
+	b       *TreeIndexBuilder
+	seen    map[FactKey]struct{}
+	numbers map[*TreeIndexFile][]uint32
+}
+
+func newTreeIndexCopy() *TreeIndexCopy {
+	return &TreeIndexCopy{b: newTreeIndexBuilder(), seen: map[FactKey]struct{}{}, numbers: map[*TreeIndexFile][]uint32{}}
+}
+
+func (c *TreeIndexCopy) add(f *TreeIndexFile, r *TreeKeyRec) {
+	key := FactKey{r.hi, r.lo}
+
+	if _, dup := c.seen[key]; dup {
+		return
+	}
+
+	c.seen[key] = struct{}{}
+
+	numbers := c.numbers[f]
+
+	if numbers == nil {
+		numbers = make([]uint32, len(f.strs))
+		c.numbers[f] = numbers
+	}
+
+	out := c.b.addValue(key, f.value(r))
+
+	for at := uint32(1); at <= out[0]; at++ {
+		n := out[at]
+
+		if n == 0 {
+			continue
+		}
+
+		if int(n) >= len(numbers) {
+			f.corrupt()
+		}
+
+		if numbers[n] == 0 {
+			numbers[n] = c.b.addString(f.text0(n), f.strs[n].hi, f.strs[n].lo)
+		}
+
+		out[at] = numbers[n]
+	}
+}
+
 func mergeTreeIndexFiles(dir string, paths []string) string {
-	b := newTreeIndexBuilder()
-	seen := map[FactKey]struct{}{}
+	c := newTreeIndexCopy()
 
 	var merged []string
 
@@ -560,35 +661,11 @@ func mergeTreeIndexFiles(dir string, paths []string) string {
 
 		slices.SortFunc(order, func(x, y uint32) int { return int(f.keys[x].off) - int(f.keys[y].off) })
 
-		numbers := make([]uint32, len(f.strs))
-
 		for _, i := range order {
-			r := &f.keys[i]
-			key := FactKey{r.hi, r.lo}
-
-			if _, dup := seen[key]; dup {
-				continue
-			}
-
-			seen[key] = struct{}{}
-
-			out := b.addValue(key, f.value(r))
-
-			for at := uint32(1); at <= out[0]; at++ {
-				n := out[at]
-
-				if n == 0 {
-					continue
-				}
-
-				if numbers[n] == 0 {
-					numbers[n] = b.addString(f.text0(n), f.strs[n].hi, f.strs[n].lo)
-				}
-
-				out[at] = numbers[n]
-			}
+			c.add(f, &f.keys[i])
 		}
 
+		delete(c.numbers, f)
 		f.close()
 	}
 
@@ -598,7 +675,7 @@ func mergeTreeIndexFiles(dir string, paths []string) string {
 
 	out := filepath.Join(dir, treeIndexName())
 
-	b.write(out)
+	c.b.write(out)
 
 	for _, path := range merged {
 		os.Remove(path)
