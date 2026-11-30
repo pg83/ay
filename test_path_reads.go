@@ -13,7 +13,7 @@ func (b *DirBackend) testPathReadError(rel string) error {
 
 	roots := []string{rel}
 
-	if info, err := os.Stat(b.fs.rootSlash + rel); err == nil && info.IsDir() {
+	if present, isDir := b.fs.existsRel(rel); present && isDir {
 		roots = nil
 
 		for _, packed := range b.fs.listdirRel(rel).names {
@@ -35,7 +35,7 @@ func (b *DirBackend) testPathReadError(rel string) error {
 				return base != ".svn" && base != ".cache" && base != ".idea"
 			}
 
-			if strings.HasSuffix(name, ".pyc") {
+			if strings.HasSuffix(name, ".pyc") || b.fs.fileKnown(name) {
 				return false
 			}
 
@@ -48,6 +48,8 @@ func (b *DirBackend) testPathReadError(rel string) error {
 				readErr, cached = b.testReadErrors[name]
 
 				if !cached {
+					b.fs.countRead(name)
+
 					readErr = b.readTestPathFile(file)
 					b.testReadErrors[strings.Clone(name)] = readErr
 				}

@@ -115,6 +115,11 @@ simply has no fact yet: ay reads it, computes the fact and records it under
 the new id. Files under `build/` and the tool chain description in
 `devtools/ya/opensource/` are always read from disk.
 
+With `--cache-tests` ay reads every file a selected test lists in
+`DATA(arcadia/...)` to drop the suites whose data cannot be read. With the
+index a file that has an object id is not opened: only changed and untracked
+files are read.
+
 Object ids come from the source tree itself:
 
 - on an arc mount, from the extended attributes `user.arc.get.hash.fast` and

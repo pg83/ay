@@ -30,7 +30,7 @@ var rawReadFuncs = map[string]bool{
 	"treePluginMacro":         true,
 }
 
-var rawReadMethods = map[string]string{"read": "fs", "readPath": "fs", "readFile": "backend"}
+var rawReadMethods = map[string]string{"read": "fs", "readPath": "fs", "readFile": "backend", "testPathReadError": "backend"}
 
 func rawReadCall(call *ast.CallExpr) string {
 	sel, ok := call.Fun.(*ast.SelectorExpr)

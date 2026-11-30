@@ -215,7 +215,7 @@ func (ctx *GenCtx) testDataReadError(suite *TestSuite) error {
 	if ctx.tests.cacheTests && ctx.testSuiteSelected(suite) {
 		for _, entry := range suite.data {
 			if rel, ok := strings.CutPrefix(entry, "arcadia/"); ok {
-				if err := ctx.fs.backend.testPathReadError(rel); err != nil {
+				if err := ctx.fs.testDataReadError(rel); err != nil {
 					return err
 				}
 			}

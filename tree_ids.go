@@ -101,6 +101,31 @@ func (fs *Tree) entryObjectID(rel string, wantDir bool) (ObjectID, bool) {
 	return ObjectID{}, false
 }
 
+func (fs *Tree) fileKnown(rel string) bool {
+	if fs.store == nil {
+		return false
+	}
+
+	if id, settled := fs.entryObjectID(rel, false); settled {
+		return id.known()
+	}
+
+	id := fs.objectID(rel, false)
+
+	return id.known()
+}
+
+func (fs *Tree) testDataReadError(rel string) error {
+	return fs.backend.testPathReadError(rel)
+}
+
+func (fs *Tree) countRead(rel string) {
+	if fs.store != nil {
+		fs.store.stats.reads++
+		fs.traceRead(rel)
+	}
+}
+
 func (fs *Tree) fileObjectID(file STR) ObjectID {
 	rel := file.string()
 
