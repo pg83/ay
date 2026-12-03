@@ -3,6 +3,11 @@ import json
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
 
 
+NOTS_DIR = "devtools/frontend_build_platform/nots"
+NOTS_HOST = "default-linux-x86_64"
+NOTS_TARGET = "default-win-x86_64"
+
+
 class TypescriptTest(MakeTest):
     def package(self, module, macros="", flags=(), prepare_only=False, files=("src", "dist"), legacy=False):
         self.write("ya.make", f"{module}()\n{macros}\nEND()\n")
@@ -21,6 +26,73 @@ class TypescriptTest(MakeTest):
 
     def test_package(self):
         self.package("TS_PACKAGE")
+
+    def assert_nots_runner(self, runner, bundle):
+        primary = runner["outputs"][0]
+        directory, name = primary.rsplit("/", 1)
+        self.assertEqual(name, "builder")
+        siblings = {
+            "--archiver": "nots-bsdtar",
+            "--synchronizer": "nots-rsync",
+            "--recipe": "nots-recipe",
+            "--runtime": "nots-bun",
+            "--module": "nots.mjs",
+        }
+        self.assertCountEqual(runner["outputs"][1:], [f"{directory}/{name}" for name in siblings.values()])
+        self.assertEqual(runner["kv"]["p"], "NOTS")
+        command, = runner["cmds"]
+        args = [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
+        script = f"$(S)/{NOTS_DIR}/builder/stage-runner.mjs"
+        self.assertIn(script, runner["inputs"])
+        self.assertEqual(args[1:6], ["--no-env-file", "--config=/dev/null", "--no-install", "--", script])
+        options = dict(zip(args[6::2], args[7::2], strict=True))
+        self.assertEqual(args[0], options["--bun"])
+        for flag, resource, path in (("--bun", "BUN", "bun"), ("--bsdtar", "BSDTAR", "bsdtar"), ("--rsync", "NOTS_RSYNC", "bin/rsync")):
+            self.assertRegex(options[flag], rf"^\$(?:\({resource}-[^)]+\)|\(B\)/resources/{resource})/{path}$")
+        self.assertEqual(options["--builder"], primary)
+        for flag, name in siblings.items():
+            self.assertEqual(options[flag], f"{directory}/{name}")
+        if bundle:
+            self.assertRegex(options["--bundle"], r"^\$(?:\(NOTS_BUNDLE-[^)]+\)|\(B\)/resources/NOTS_BUNDLE)/build/nots\.mjs$")
+            self.assertNotIn("--archive", options)
+        else:
+            archive = f"$(B)/{NOTS_DIR}/cli/output.tar"
+            self.assertEqual(options["--archive"], archive)
+            self.assertIn(archive, runner["inputs"])
+            self.assertNotIn("--bundle", options)
+
+    def test_nots_bundle_runner_host_and_target(self):
+        self.package("TS_PACKAGE", prepare_only=True)
+        for host_bundle, target_bundle in ((True, True), (True, False), (False, True)):
+            with self.subTest(host_bundle=host_bundle, target_bundle=target_bundle):
+                graph = self.graph(
+                    f"--host-platform={NOTS_HOST}", f"--target-platform={NOTS_TARGET}",
+                    f"--host-platform-flag=TS_USE_PREBUILT_NOTS_TOOL={'yes' if host_bundle else 'no'}",
+                    f"-DTS_USE_PREBUILT_NOTS_TOOL={'yes' if target_bundle else 'no'}",
+                    f"{NOTS_DIR}/builder",
+                )
+                nodes = {node["uid"]: node for node in graph["graph"]}
+                package = self.node(graph, "output.tar")
+                prepare = self.node(graph, "package.json")
+                self.assertEqual(package["platform"], NOTS_TARGET)
+                host_runner, = [nodes[dep] for dep in package["deps"] if nodes[dep]["kv"].get("p") == "NOTS"]
+                self.assertEqual(host_runner["platform"], NOTS_HOST)
+                target_runner, = [nodes[uid] for uid in graph["result"] if nodes[uid]["kv"].get("p") == "NOTS"]
+                self.assertEqual(target_runner["platform"], NOTS_TARGET)
+                for consumer, action in ((prepare, "prepare-deps"), (package, "build-package")):
+                    args, = [cmd["cmd_args"] for cmd in consumer["cmds"] if action in cmd["cmd_args"]]
+                    self.assertEqual(args[0].replace("$(BUILD_ROOT)", "$(B)"), host_runner["outputs"][0])
+                    self.assertIn(host_runner["uid"], consumer["deps"])
+                    self.assertNotIn(target_runner["uid"], consumer["deps"])
+                for runner, bundle in ((host_runner, host_bundle), (target_runner, target_bundle)):
+                    self.assert_nots_runner(runner, bundle)
+                    if not bundle:
+                        archive, = [nodes[dep] for dep in runner["deps"] if f"$(B)/{NOTS_DIR}/cli/output.tar" in nodes[dep]["outputs"]]
+                        self.assertEqual(archive["platform"], runner["platform"])
+                        self.assertIn(f"$(B)/{NOTS_DIR}/cli/pnpm-workspace.yaml", runner["inputs"])
+                        bootstrap, = [nodes[dep] for dep in archive["deps"] if f"$(B)/{NOTS_DIR}/bootstrap/builder" in nodes[dep]["outputs"]]
+                        self.assertEqual(bootstrap["platform"], NOTS_HOST)
+                        self.assert_nots_runner(bootstrap, bundle=True)
 
     def test_package_source_exclusions(self):
         self.package("TS_PACKAGE", "\n".join((
