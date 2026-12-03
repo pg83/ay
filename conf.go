@@ -1212,16 +1212,27 @@ func scanCommandRefs(text string, visit func(ident string, call bool)) {
 }
 
 func (p *confProgram) markMacroBodies() {
+	var policyBodies []*ConfMacro
+
 	for _, macro := range p.macros {
 		if macro == nil {
 			continue
 		}
 
-		macro.dirs = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return dirStatement(call.name) })
-		macro.peerPolicy = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return call.name == strPeerPolicy })
+		dirs, policy := false, false
 
 		for i := range macro.calls {
-			macro.calls[i].macro = p.macros[macro.calls[i].name]
+			call := &macro.calls[i]
+
+			call.macro = p.macros[call.name]
+			dirs = dirs || dirStatement(call.name)
+			policy = policy || call.name == strPeerPolicy
+		}
+
+		macro.dirs, macro.peerPolicy = dirs, policy
+
+		if policy {
+			policyBodies = append(policyBodies, macro)
 		}
 	}
 
@@ -1229,20 +1240,46 @@ func (p *confProgram) markMacroBodies() {
 		grown = false
 
 		for _, macro := range p.macros {
-			if macro == nil || macro.dirs && macro.peerPolicy {
+			if macro == nil || macro.dirs {
 				continue
 			}
 
 			for _, call := range macro.calls {
-				if nested := call.macro; nested != nil {
-					if nested.dirs && !macro.dirs {
-						macro.dirs, grown = true, true
-					}
+				if nested := call.macro; nested != nil && nested.dirs {
+					macro.dirs, grown = true, true
 
-					if nested.peerPolicy && !macro.peerPolicy {
-						macro.peerPolicy, grown = true, true
-					}
+					break
 				}
+			}
+		}
+	}
+
+	if len(policyBodies) != 0 {
+		p.markPeerPolicyCallers(policyBodies)
+	}
+}
+
+func (p *confProgram) markPeerPolicyCallers(pending []*ConfMacro) {
+	callers := map[*ConfMacro][]*ConfMacro{}
+
+	for _, macro := range p.macros {
+		if macro == nil || macro.peerPolicy {
+			continue
+		}
+
+		for _, call := range macro.calls {
+			if nested := call.macro; nested != nil {
+				callers[nested] = append(callers[nested], macro)
+			}
+		}
+	}
+
+	// Walk back from policy bodies so each reachable caller is marked once, even in a cycle.
+	for i := 0; i < len(pending); i++ {
+		for _, caller := range callers[pending[i]] {
+			if !caller.peerPolicy {
+				caller.peerPolicy = true
+				pending = append(pending, caller)
 			}
 		}
 	}

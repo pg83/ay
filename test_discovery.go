@@ -15,8 +15,15 @@ func (e *EmitContext) genPeerModule(instance ModuleInstance) *ModuleEmitResult {
 }
 
 func (e *EmitContext) checkDirectPeer(result *ModuleEmitResult) {
-	if result != nil && result.testProject != 0 && result.ModuleStmtName != 0 && !result.excluded && !result.missingMakefile {
-		e.instance.Platform.checkDirectPeer(e.instance.Path.rel(), result.testProject.rel(), e.d.peerPolicies, result.peerPolicies, e.ctx.onWarn)
+	if result == nil {
+		return
+	}
+
+	global := e.instance.Platform.peerPolicies
+	consumer, provider := e.d.peerPolicies, result.peerPolicies
+
+	if global.needsDirectPeerCheck(consumer, provider) && result.testProject != 0 && result.ModuleStmtName != 0 && !result.excluded && !result.missingMakefile {
+		global.checkDirectPeer(e.instance.Path.rel(), result.testProject.rel(), consumer, provider, e.ctx.onWarn)
 	}
 }
 

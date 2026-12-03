@@ -308,7 +308,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: peerdirModulePath(p), explicit: !v.Implicit})
 			}
 		case *SetStmt:
-			if v.NameEnv == envPeerToPolicyOverride && jm.instance.Platform.peerOverridePrivate && d.confMacroDepth == 0 {
+			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && jm.instance.Platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(kwSET, jm.dir, v.Line, ctx.onWarn)
 
 				continue
@@ -335,7 +335,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 			d.setRawVarID(v.NameEnv.str(), raw, rawID)
 		case *DefaultVarStmt:
-			if v.NameEnv == envPeerToPolicyOverride && jm.instance.Platform.peerOverridePrivate && d.confMacroDepth == 0 {
+			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && jm.instance.Platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(kwDEFAULT, jm.dir, v.Line, ctx.onWarn)
 
 				continue
@@ -447,7 +447,8 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				continue
 			}
 
-			if jm.instance.Platform.peerOverridePrivate && d.confMacroDepth == 0 && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride && peerPolicySetter(v.Raw) {
+			if jm.instance.Platform.peerOverride != peerOverridePublic && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride &&
+				d.confMacroDepth == 0 && peerPolicySetter(v.Raw) && jm.instance.Platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(v.Raw, jm.dir, v.Line, ctx.onWarn)
 
 				continue

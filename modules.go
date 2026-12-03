@@ -2727,7 +2727,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *SetStmt:
-			if v.NameEnv == envPeerToPolicyOverride && platform.peerOverridePrivate && d.confMacroDepth == 0 {
+			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(kwSET, modulePath, v.Line, onWarn)
 
 				continue
@@ -2918,7 +2918,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			expandedEN.DeclSeq = d.nextDeclSeq()
 			d.enumSrcs = append(d.enumSrcs, expandedEN)
 		case *DefaultVarStmt:
-			if v.NameEnv == envPeerToPolicyOverride && platform.peerOverridePrivate && d.confMacroDepth == 0 {
+			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(kwDEFAULT, modulePath, v.Line, onWarn)
 
 				continue
@@ -3217,7 +3217,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if platform.peerOverridePrivate && d.confMacroDepth == 0 && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride && peerPolicySetter(v.Raw) {
+			if platform.peerOverride != peerOverridePublic && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride &&
+				d.confMacroDepth == 0 && peerPolicySetter(v.Raw) && platform.protectsPeerOverride() {
 				ctx.warnPrivatePeerOverride(v.Raw, modulePath, v.Line, onWarn)
 
 				continue
@@ -3309,11 +3310,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					} else {
 						expanded.Args = expandStmtTokens(v.Args, env)
 
-						if platform.peerOverridePrivate && (v.Name == tokEnable || v.Name == tokDisable) && d.confMacroDepth == 0 {
+						if platform.peerOverride != peerOverridePublic && (v.Name == tokEnable || v.Name == tokDisable) && d.confMacroDepth == 0 {
 							// Upstream applies the setter to its first argument. Keep extra Ay boolean arguments from writing the private override.
 							private := strPeerToPolicyOverride.any()
 
-							if slices.Contains(expanded.Args, private) {
+							if slices.Contains(expanded.Args, private) && platform.protectsPeerOverride() {
 								expanded.Args = slices.DeleteFunc(slices.Clone(expanded.Args), func(arg ANY) bool { return arg == private })
 							}
 						}

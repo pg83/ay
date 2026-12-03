@@ -915,6 +915,7 @@ func (ctx *GenCtx) javaManagedOf(jm *JavaModule) javaManaged {
 
 func (ctx *GenCtx) checkJavaPeerPolicies(jm *JavaModule, lv *javaResolveLevel, managed javaManaged) {
 	platform := jm.instance.Platform
+	global := platform.peerPolicies
 	from := jm.path.rel()
 	local := jm.result.peerPolicies
 
@@ -928,22 +929,20 @@ func (ctx *GenCtx) checkJavaPeerPolicies(jm *JavaModule, lv *javaResolveLevel, m
 			} else {
 				continue
 			}
-
-			if javaTagIn(peer.data.moduleTag, jm.data.dmTagsExclude) {
-				continue
-			}
 		}
 
-		platform.checkDirectPeer(from, peer.path.rel(), local, peer.result.peerPolicies, ctx.onWarn)
+		if provider := peer.result.peerPolicies; global.needsDirectPeerCheck(local, provider) && (!jm.manageable || !javaTagIn(peer.data.moduleTag, jm.data.dmTagsExclude)) {
+			global.checkDirectPeer(from, peer.path.rel(), local, provider, ctx.onWarn)
+		}
 	}
 
 	for _, peer := range jm.unmanageable {
-		if peer.res.testProject != 0 && peer.res.ModuleStmtName != 0 && !peer.res.excluded {
-			platform.checkDirectPeer(from, peer.res.testProject.rel(), local, peer.res.peerPolicies, ctx.onWarn)
+		if provider := peer.res.peerPolicies; global.needsDirectPeerCheck(local, provider) && peer.res.testProject != 0 && peer.res.ModuleStmtName != 0 && !peer.res.excluded {
+			global.checkDirectPeer(from, peer.res.testProject.rel(), local, provider, ctx.onWarn)
 		}
 	}
 
-	if global := platform.peerPolicies; jm.manageable && !jm.unit.transparent && global != nil && global.priorityCount != 0 {
+	if jm.manageable && !jm.unit.transparent && global != nil && global.priorityCount != 0 {
 		for _, id := range managed.mods {
 			platform.checkTransitivePeer(from, ctx.jc.byID[id].path.rel(), ctx.onWarn)
 		}

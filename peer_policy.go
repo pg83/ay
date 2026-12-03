@@ -73,19 +73,26 @@ func literalPrefixes(re *syntax.Regexp) []string {
 
 func peerPolicyLiteral(value string, exact bool) (string, bool) {
 	var b strings.Builder
+	start := 0
 
 	for i := 0; i < len(value); i++ {
 		c := value[i]
 
 		if c == '\\' && i+1 < len(value) && strings.IndexByte("-_./", value[i+1]) >= 0 {
+			b.WriteString(value[start:i])
 			i++
-			c = value[i]
+			start = i
 		} else if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '/' || c == '-' || c == '_' || c == '.' && !exact) {
 			return "", false
 		}
-
-		b.WriteByte(c)
 	}
+
+	if start == 0 {
+		// Keep the compiled matcher independent of the source policy text.
+		return strings.Clone(value), true
+	}
+
+	b.WriteString(value[start:])
 
 	return b.String(), true
 }
@@ -272,12 +279,12 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 	}
 
 	for _, file := range paths {
-		var rules []PeerPolicyRule
+		priorityStart, fallbackStart := len(policies.rules), len(fallback)
+		line := 0
 
-		bad := ""
-
-		for line, raw := range strings.Split(string(concatChunks(pm.fs.read(file))), "\n") {
+		for raw := range strings.SplitSeq(string(concatChunks(pm.fs.read(file))), "\n") {
 			text := strings.TrimSpace(raw)
+			line++
 
 			if text == "" || strings.HasPrefix(text, "#") {
 				continue
@@ -306,22 +313,18 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 			}
 
 			if len(fields) != 3 || fields[1] != "->" || decision == peerPolicyNoMatch {
-				bad = "Syntax error at line " + strconv.Itoa(line+1) + " in " + pm.fs.root() + "/" + file + ": " + strings.TrimRight(raw, "\r")
+				bad := "Syntax error at line " + strconv.Itoa(line) + " in " + pm.fs.root() + "/" + file + ": " + strings.TrimRight(raw, "\r")
+
+				policies.errors = append(policies.errors, bad)
+				policies.rules = slices.Delete(policies.rules, priorityStart, len(policies.rules))
+				fallback = slices.Delete(fallback, fallbackStart, len(fallback))
 
 				break
 			}
 
-			rules = append(rules, PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), decision: decision, tier: tier})
-		}
+			rule := PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), decision: decision, tier: tier}
 
-		if bad != "" {
-			policies.errors = append(policies.errors, bad)
-
-			continue
-		}
-
-		for _, rule := range rules {
-			if rule.tier == peerPolicyFallback {
+			if tier == peerPolicyFallback {
 				fallback = append(fallback, rule)
 			} else {
 				policies.rules = append(policies.rules, rule)
@@ -572,20 +575,31 @@ func appendPeerPolicyMacro(args []ANY, env Environment, originals *SetVars, dir 
 	originals.append(variable.str(), values)
 }
 
-func peerOverridePrivate(env Environment) bool {
-	if !env.hasBindingID(envPeerToPolicyOverride) {
-		return false
-	}
+type PeerOverrideAccess uint8
 
-	unprivate := env.expandVariableView(env.string(envUnprivateVars))
+const (
+	peerOverridePublic PeerOverrideAccess = iota
+	peerOverrideUnknown
+	peerOverridePrivate
+)
 
-	for name := range strings.FieldsSeq(unprivate) {
-		if name == strPeerToPolicyOverride.string() {
-			return false
+func (p *Platform) protectsPeerOverride() bool {
+	if p.peerOverride == peerOverrideUnknown {
+		unprivate := p.ifEnv.expandVariableView(p.ifEnv.string(envUnprivateVars))
+		name := strPeerToPolicyOverride.string()
+
+		p.peerOverride = peerOverridePrivate
+
+		for variable := range strings.FieldsSeq(unprivate) {
+			if variable == name {
+				p.peerOverride = peerOverridePublic
+
+				break
+			}
 		}
 	}
 
-	return true
+	return p.peerOverride == peerOverridePrivate
 }
 
 func (ctx *GenCtx) warnPrivatePeerOverride(macro STR, dir string, line int, onWarn func(Warn)) {
@@ -603,7 +617,17 @@ func peerPolicySetter(name STR) bool {
 	return false
 }
 
+func (e Environment) mayHavePeerPolicy(id ENV) bool {
+	s := e.s
+
+	return int(id) < len(s.kind) && s.kind[id] != envAbsent && (!s.val[id].isEmpty() || s.pending.has(uint32(id)))
+}
+
 func (pm *IncludeParserManager) modulePeerPolicies(env Environment, dir string) *ModulePeerPolicies {
+	if env.resourceUses == nil && !env.mayHavePeerPolicy(envPeerFromPolicy) && !env.mayHavePeerPolicy(envPeerToPolicyOverride) {
+		return nil
+	}
+
 	from, to := env.stringID(envPeerFromPolicy), env.stringID(envPeerToPolicyOverride)
 
 	if from.isEmpty() && to.isEmpty() || env.bool(envOPENSOURCE) {
@@ -683,43 +707,31 @@ func matchLocalPeerPolicy(rules []LocalPeerPolicyRule, dir STR) PeerPolicyDecisi
 	return peerPolicyNoMatch
 }
 
-func (p *Platform) checkDirectPeer(from, to STR, consumer, provider *ModulePeerPolicies, onWarn func(Warn)) {
+func (p *PeerPolicies) needsDirectPeerCheck(consumer, provider *ModulePeerPolicies) bool {
+	return p != nil && p.priorityCount != len(p.rules) || consumer != nil && len(consumer.to) != 0 || provider != nil && len(provider.from) != 0
+}
+
+func (p *PeerPolicies) checkDirectPeer(from, to STR, consumer, provider *ModulePeerPolicies, onWarn func(Warn)) {
 	if from == to {
 		return
 	}
 
-	var overrides, fromRules []LocalPeerPolicyRule
+	decision := peerPolicyNoMatch
 
-	if consumer != nil {
-		overrides = consumer.to
+	if consumer != nil && len(consumer.to) != 0 {
+		decision = matchLocalPeerPolicy(consumer.to, to)
 	}
 
-	if provider != nil {
-		fromRules = provider.from
+	if decision == peerPolicyNoMatch && provider != nil && len(provider.from) != 0 {
+		decision = matchLocalPeerPolicy(provider.from, from)
 	}
 
-	global := p.peerPolicies
-
-	if len(overrides) == 0 && len(fromRules) == 0 && (global == nil || global.priorityCount == len(global.rules)) {
-		return
+	if decision == peerPolicyNoMatch && p != nil {
+		decision = p.match(from, to, peerPolicyFallback)
 	}
 
-	// Priority matches keep the verdict of earlier validation, including its implicit-peer exemptions.
-	if global.match(from, to, peerPolicyPriority) != peerPolicyNoMatch {
-		return
-	}
-
-	decision := matchLocalPeerPolicy(overrides, to)
-
-	if decision == peerPolicyNoMatch {
-		decision = matchLocalPeerPolicy(fromRules, from)
-	}
-
-	if decision == peerPolicyNoMatch {
-		decision = global.match(from, to, peerPolicyFallback)
-	}
-
-	if decision == peerPolicyDeny {
+	// Priority keeps the outcome of earlier validation, including its implicit-peer exemptions.
+	if decision == peerPolicyDeny && p.match(from, to, peerPolicyPriority) == peerPolicyNoMatch {
 		onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(from.string()), Error: "[[alt1]]PEERDIR[[rst]] from [[imp]]$S/" + from.string() + "[[rst]] to [[imp]]$S/" + to.string() + "[[rst]] is prohibited by peerdir policy."})
 	}
 }
