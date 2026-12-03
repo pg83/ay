@@ -2727,7 +2727,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *SetStmt:
-			if ctx.rejectPeerPolicyWrite(platform, kwSET, v.NameEnv.str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
+			if v.NameEnv == envPeerToPolicyOverride && platform.peerOverridePrivate && d.confMacroDepth == 0 {
+				ctx.warnPrivatePeerOverride(kwSET, modulePath, v.Line, onWarn)
+
 				continue
 			}
 
@@ -2916,7 +2918,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			expandedEN.DeclSeq = d.nextDeclSeq()
 			d.enumSrcs = append(d.enumSrcs, expandedEN)
 		case *DefaultVarStmt:
-			if ctx.rejectPeerPolicyWrite(platform, kwDEFAULT, v.NameEnv.str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
+			if v.NameEnv == envPeerToPolicyOverride && platform.peerOverridePrivate && d.confMacroDepth == 0 {
+				ctx.warnPrivatePeerOverride(kwDEFAULT, modulePath, v.Line, onWarn)
+
 				continue
 			}
 
@@ -3213,7 +3217,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if len(v.Args) != 0 && peerPolicySetter(v.Raw) && ctx.rejectPeerPolicyWrite(platform, v.Raw, v.Args[0].str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
+			if platform.peerOverridePrivate && d.confMacroDepth == 0 && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride && peerPolicySetter(v.Raw) {
+				ctx.warnPrivatePeerOverride(v.Raw, modulePath, v.Line, onWarn)
+
 				continue
 			}
 
@@ -3302,6 +3308,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 						expanded.Args, _ = derefList(v.Args, env)
 					} else {
 						expanded.Args = expandStmtTokens(v.Args, env)
+
+						if platform.peerOverridePrivate && (v.Name == tokEnable || v.Name == tokDisable) && d.confMacroDepth == 0 {
+							// Upstream applies the setter to its first argument. Keep extra Ay boolean arguments from writing the private override.
+							private := strPeerToPolicyOverride.any()
+
+							if slices.Contains(expanded.Args, private) {
+								expanded.Args = slices.DeleteFunc(slices.Clone(expanded.Args), func(arg ANY) bool { return arg == private })
+							}
+						}
 					}
 				}
 

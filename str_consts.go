@@ -737,6 +737,7 @@ var (
 	strPeerQuery                                                                             = internStr("_PEER_QUERY")
 	strPeerdirTags                                                                           = internStr("PEERDIR_TAGS")
 	strPeerPolicy                                                                            = internStr("_PEERDIR_POLICY")
+	strPeerToPolicyOverride                                                                  = internStr("_PEERDIR_TO_POLICY_OVERRIDE")
 	strPerl                                                                                  = internStr("-perl")
 	strPerl2                                                                                 = internStr("perl")
 	strPkgLibraryPythonPytestPytestYatestIni                                                 = internStr("pkg:library.python.pytest:pytest.yatest.ini")

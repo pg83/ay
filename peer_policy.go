@@ -572,24 +572,26 @@ func appendPeerPolicyMacro(args []ANY, env Environment, originals *SetVars, dir 
 	originals.append(variable.str(), values)
 }
 
-func (ctx *GenCtx) rejectPeerPolicyWrite(platform *Platform, macro, variable STR, depth int, dir string, line int, onWarn func(Warn)) bool {
-	if variable != envPeerToPolicyOverride.str() || depth != 0 || !platform.ifEnv.hasBindingID(envPeerToPolicyOverride) {
+func peerOverridePrivate(env Environment) bool {
+	if !env.hasBindingID(envPeerToPolicyOverride) {
 		return false
 	}
 
-	unprivate := platform.ifEnv.expandVariableView(platform.ifEnv.string(envUnprivateVars))
+	unprivate := env.expandVariableView(env.string(envUnprivateVars))
 
 	for name := range strings.FieldsSeq(unprivate) {
-		if name == variable.string() {
+		if name == strPeerToPolicyOverride.string() {
 			return false
 		}
 	}
 
+	return true
+}
+
+func (ctx *GenCtx) warnPrivatePeerOverride(macro STR, dir string, line int, onWarn func(Warn)) {
 	row, col := ctx.statementEnd(dir, line, macro.string())
 
-	onWarn(Warn{Kind: WarnSyntax, Where: makeFileWhere(dir), Error: macro.string() + " cannot write private variable [[alt1]]" + variable.string() + "[[rst]] in a makefile", Row: row, Column: col})
-
-	return true
+	onWarn(Warn{Kind: WarnSyntax, Where: makeFileWhere(dir), Error: macro.string() + " cannot write private variable [[alt1]]" + strPeerToPolicyOverride.string() + "[[rst]] in a makefile", Row: row, Column: col})
 }
 
 func peerPolicySetter(name STR) bool {

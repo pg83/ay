@@ -300,7 +300,7 @@ var (
 	envPeerdirTags                            = internEnv("PEERDIR_TAGS")
 	envPeerdirsRulesPath                      = internEnv("PEERDIRS_RULES_PATH")
 	envPeerFromPolicy                         = internEnv("PEERDIR_FROM_POLICY")
-	envPeerToPolicyOverride                   = internEnv("_PEERDIR_TO_POLICY_OVERRIDE")
+	envPeerToPolicyOverride                   = internEnvSTR(strPeerToPolicyOverride)
 	envPerl                                   = internEnv("PERL")
 	envPerlArchlib                            = internEnv("PERL_ARCHLIB")
 	envPerlInclude                            = internEnv("PERL_INCLUDE")

@@ -65,6 +65,7 @@ type Platform struct {
 	Linker                LinkerFlags
 	Sysincl               []string
 	peerPolicies          *PeerPolicies
+	peerOverridePrivate   bool
 	LinkPreludeExtra      []ANY
 	ClangVer              string
 	ClangVerSTR           STR
@@ -246,6 +247,7 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.conf = loadConf(pc.Parsers, root, p.ifEnv)
 	p.Sysincl = p.conf.sysincl()
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
+	p.peerOverridePrivate = peerOverridePrivate(p.ifEnv)
 	p.BuildTypeUpperSTR = p.ifEnv.str(envBUILD_TYPE)
 	p.DebugInfoFlags = debugInfoFlags(p.ifEnv, flags)
 	p.CLDebugInfo = clDebugInfoFlags(flags)

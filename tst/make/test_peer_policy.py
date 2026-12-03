@@ -171,3 +171,19 @@ macro E2E_IMPLICIT_PEER() {{
         result = self.make("-k")
         self.assertIn("cannot write private variable", result.stderr)
         self.assertIn("prohibited by peerdir policy", result.stderr)
+
+    def test_extra_boolean_setter_argument_leaves_consumer_override_in_effect(self):
+        self.policy_fixture("ALLOW unrelated -> .*")
+        self.write("peer/ya.make", "LIBRARY(value)\nSRCS(value.cpp)\nPEERDIR_FROM_POLICY(DENY .*)\nEND()\n")
+        config = self.root / "build/ymake.core.conf"
+        self.write_tree("build/ymake.core.conf", config.read_text() + f"""
+macro E2E_ALLOW_PEER() {{
+    _PEERDIR_TO_POLICY_OVERRIDE(ALLOW {PROJECT}/peer$)
+}}
+""")
+
+        for setter in ("ENABLE", "DISABLE"):
+            with self.subTest(setter=setter):
+                self.write("ya.make", f"PROGRAM(answer)\nSRCS(answer.cpp)\nPEERDIR({PROJECT}/peer)\n"
+                           f"E2E_ALLOW_PEER()\n{setter}(E2E_FLAG _PEERDIR_TO_POLICY_OVERRIDE)\nEND()\n")
+                self.node(self.graph(), "peer/libvalue.a")
