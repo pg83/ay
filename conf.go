@@ -1302,8 +1302,6 @@ func (t *confTables) build() {
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
 
-	var owners []*ConfFile
-
 	var counts DenseMap[ENV, int]
 	var dependencies []confDependency
 
@@ -1322,13 +1320,20 @@ func (t *confTables) build() {
 		}
 
 		for name, variants := range file.variants {
-			ids := make([]ConfVariant, len(variants))
+			// Imported configuration can add submodules to the same owner.
+			owner := internStr(name)
+			ids, _ := t.variants.get(owner)
+			ids = slices.Grow(ids, len(variants))
 
-			for i, variant := range variants {
-				ids[i] = ConfVariant{name: internStr(variant), value: variant}
+			for _, name := range variants {
+				variant := ConfVariant{name: internStr(name), value: name}
+
+				if !slices.Contains(ids, variant) {
+					ids = append(ids, variant)
+				}
 			}
 
-			t.variants.put(internStr(name), ids)
+			t.variants.put(owner, ids)
 		}
 
 		for guard, names := range file.calls {
@@ -1349,10 +1354,6 @@ func (t *confTables) build() {
 
 		for guard, own := range file.limits {
 			limits[guard] = own
-		}
-
-		if len(file.variants) != 0 {
-			owners = append(owners, file)
 		}
 	}
 
@@ -1479,10 +1480,8 @@ func (t *confTables) build() {
 		}
 	}
 
-	for _, file := range owners {
-		for _, variants := range file.variants {
-			t.uniteLimits(variants)
-		}
+	for _, variants := range t.variants.values() {
+		t.uniteLimits(variants)
 	}
 
 	for _, module := range t.modules.vals.s {
@@ -1497,28 +1496,27 @@ func (t *confTables) build() {
 		}
 	}
 
-	for _, file := range owners {
-		for owner, variants := range file.variants {
-			t.orderVariants(owner, variants, selfPeers)
-		}
-	}
+	t.variants.idx.each(func(key, slot uint32) {
+		owner := STR(key)
+		name := owner.string()
+		variants := t.variants.vals.s[slot]
+		suffix := "__from__" + name
 
-	for _, file := range owners {
-		for owner, variants := range file.variants {
-			t.peers.put(internStr(owner), t.peerVariants(owner, variants))
+		t.orderVariants(name, variants, selfPeers)
 
-			for _, name := range variants {
-				if module, _ := t.modules.get(internStr(name)); module != nil {
-					module.owner = internStr(owner)
-					module.sub = internStr(strings.TrimSuffix(name, "__from__"+owner))
+		for _, variant := range variants {
+			if module, _ := t.modules.get(variant.name); module != nil {
+				module.owner = owner
+				module.sub = internStr(strings.TrimSuffix(variant.value, suffix))
 
-					for _, sub := range selfPeers[module.variable.str()] {
-						module.selfPeers = append(module.selfPeers, internStr(sub))
-					}
+				for _, sub := range selfPeers[module.variable.str()] {
+					module.selfPeers = append(module.selfPeers, internStr(sub))
 				}
 			}
 		}
-	}
+
+		t.peers.put(owner, t.peerVariants(variants))
+	})
 }
 
 type confPeerVariant struct {
@@ -1526,7 +1524,7 @@ type confPeerVariant struct {
 	tag STR
 }
 
-func (t *confTables) peerVariants(owner string, variants []string) []confPeerVariant {
+func (t *confTables) peerVariants(variants []ConfVariant) []confPeerVariant {
 	type ordered struct {
 		variant confPeerVariant
 		order   int
@@ -1534,10 +1532,9 @@ func (t *confTables) peerVariants(owner string, variants []string) []confPeerVar
 
 	list := make([]ordered, 0, len(variants))
 
-	for _, name := range variants {
-		module, _ := t.modules.get(internStr(name))
-		sub := internStr(strings.TrimSuffix(name, "__from__"+owner))
-		tag := sub
+	for _, variant := range variants {
+		module, _ := t.modules.get(variant.name)
+		tag := module.sub
 
 		var steps []confInitStep
 
@@ -1551,7 +1548,7 @@ func (t *confTables) peerVariants(owner string, variants []string) []confPeerVar
 			}
 		}
 
-		list = append(list, ordered{confPeerVariant{sub: sub, tag: tag}, module.order})
+		list = append(list, ordered{confPeerVariant{sub: module.sub, tag: tag}, module.order})
 	}
 
 	slices.SortStableFunc(list, func(a, b ordered) int { return cmp.Compare(a.order, b.order) })
@@ -1727,11 +1724,11 @@ func (t *confTables) inheritLimits(module *confModule) *confMacroLimits {
 	return limits
 }
 
-func (t *confTables) uniteLimits(variants []string) {
+func (t *confTables) uniteLimits(variants []ConfVariant) {
 	var all confNameSet
 
 	for i, variant := range variants {
-		module, _ := t.modules.get(internStr(variant))
+		module, _ := t.modules.get(variant.name)
 
 		if module == nil {
 			return
@@ -1755,7 +1752,7 @@ func (t *confTables) uniteLimits(variants []string) {
 	}
 
 	for _, variant := range variants {
-		module, _ := t.modules.get(internStr(variant))
+		module, _ := t.modules.get(variant.name)
 
 		for _, name := range module.limits.restricted {
 			if !all.has(name) {
@@ -1765,12 +1762,12 @@ func (t *confTables) uniteLimits(variants []string) {
 	}
 }
 
-func (t *confTables) orderVariants(owner string, variants []string, selfPeers map[STR][]string) {
+func (t *confTables) orderVariants(owner string, variants []ConfVariant, selfPeers map[STR][]string) {
 	suffix := "__from__" + owner
 	tags := make([]string, len(variants))
 
 	for i, variant := range variants {
-		tags[i] = strings.TrimSuffix(variant, suffix)
+		tags[i] = strings.TrimSuffix(variant.value, suffix)
 	}
 
 	slices.Sort(tags)
