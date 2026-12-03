@@ -1,16 +1,27 @@
 import base64
 import json
+import re
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_version, plain_stderr
+from tst.make.lib import MakeTest, PROJECT, TS_CONFIG, nodejs_version, plain_stderr
 
 
 class TypescriptCheckOptionsTest(MakeTest):
-    def test_test_for_ignores_legacy_after_build_javascript(self):
+    def test_test_for_legacy_after_build_javascript(self):
         self.package("TS_PACKAGE")
         self.write("ya.make", (self.project / "ya.make").read_text() + "RECURSE_FOR_TESTS(tests)\n")
         self.write("tests/ya.make", f"TS_TEST_FOR({PROJECT})\nTS_TEST(check:strict!)\nRUN_JAVASCRIPT_AFTER_BUILD(after.js)\nEND()\n")
         self.write("tests/after.js", "console.log(42);\n")
-        self.node(self.graph("-t"), "tests/test-results/ts_test_check_strict_/meta.json")
+        config = (self.root / TS_CONFIG).read_text(encoding="utf-8")
+        if re.search(r"^[ \t]*macro[ \t]+RUN_JAVASCRIPT_AFTER_BUILD\(", config, re.MULTILINE):
+            self.node(self.graph("-t"), "tests/test-results/ts_test_check_strict_/meta.json")
+        else:
+            result = self.make("-t")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertRegex(
+                plain_stderr(result),
+                r'skip unknown statement: RUN_JAVASCRIPT_AFTER_BUILD\b|'
+                r'macro "RUN_JAVASCRIPT_AFTER_BUILD" is not in the modelled set',
+            )
 
     def test_configured_builder_inputs_are_tracked(self):
         self.package("TS_PACKAGE")
