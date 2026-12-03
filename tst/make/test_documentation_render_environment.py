@@ -31,6 +31,26 @@ class DocumentationRenderEnvironmentTest(MakeTest):
         ).replace(java, "_DOCS_PLANTUML_JAVA_PATH=JAVA_PATH=${JDK21_RESOURCE_GLOBAL}/bin/e2e-java"))
         self.assert_render_environments("$(B)/yfm-cache/{module}", "bin/e2e-java")
 
+    def test_indirect_render_environment(self):
+        config = (self.root / DOCS_CONF).read_text()
+        if CACHE_MODIFIER not in config:
+            self.skipTest("docs.conf has no YFM cache environment declaration")
+        cmdline = "_DOCS_YFM_CMDLINE=\\\n"
+        self.assertIn(cmdline, config)
+        config = config.replace(CACHE_MODIFIER, "$_AY_E2E_RENDER_ENV", 1)
+        self.write_tree(DOCS_CONF, config.replace(
+            cmdline, f"_AY_E2E_CACHE_ENV={CACHE_MODIFIER}\n_AY_E2E_RENDER_ENV=$_AY_E2E_CACHE_ENV\n{cmdline}", 1,
+        ))
+        self.assert_render_environments("$(B)/{module}/__pkg_cache")
+
+    def test_quoted_command_separator_preserves_render_environment(self):
+        config = (self.root / DOCS_CONF).read_text()
+        cache = "$(B)/{module}/__pkg_cache" if CACHE_MODIFIER in config else None
+        render_env = " $_DOCS_ENV "
+        self.assertIn(render_env, config)
+        self.write_tree(DOCS_CONF, config.replace(render_env, " --vars '{\"label\":\"left && right\"}'" + render_env, 1))
+        self.assert_render_environments(cache)
+
     def assert_render_environments(self, cache, java="bin/java"):
         self.write("ya.make", "RECURSE(plain uml)\n")
         for directory, macros in (("plain", ""), ("uml", "USE_PLANTUML()\n")):

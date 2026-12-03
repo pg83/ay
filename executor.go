@@ -526,16 +526,15 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 			dir = mountANY(c.Cwd, srcMount, bldMount)
 		}
 
-		env := os.Environ()
+		commandEnv := c.Env
 
-		// DOCS records the aggregate command environment on the node for graph consumers.
-		if n.KV.P != pkDO || len(c.Env) == 0 {
-			for _, e := range n.Env {
-				env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
-			}
+		if len(commandEnv) == 0 {
+			commandEnv = n.Env
 		}
 
-		for _, e := range c.Env {
+		env := os.Environ()
+
+		for _, e := range commandEnv {
 			env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
 		}
 

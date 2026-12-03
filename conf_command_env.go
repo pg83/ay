@@ -2,18 +2,56 @@ package main
 
 import "strings"
 
-func (s *ConfState) docsRenderEnv(env Environment, na *NodeArenas) EnvVars {
-	text := env.str(envDocsYfmCmdline)
-	refs, ok := s.docsRenderEnvRefs.get(text)
+func docsRenderEnv(env Environment, na *NodeArenas) EnvVars {
+	text := env.string(envDocsYfmCmdline)
+	start, end := 0, len(text)
+	render := false
 
-	if !ok {
-		refs = parseDocsRenderEnvRefs(text.string())
-		s.docsRenderEnvRefs.put(text, refs)
+	for ref, separator := range commandRefs(text) {
+		if separator {
+			if render {
+				end = ref.start
+
+				break
+			}
+
+			start = ref.end
+		} else if !ref.raw && ref.name == "YFM_TOOL_RESOURCE_GLOBAL" {
+			render = true
+		}
 	}
 
-	values := map[string]string{}
+	if !render {
+		return envVarsVCS
+	}
 
-	s.expandCommandEnv(refs, env, values, 0)
+	scope := env
+	scope.resourceUses = nil
+	command := substMacroDeeply(text[start:end], nil, scope, nil, &substPolicy{command: true, keepModifiers: true})
+
+	var values map[string]string
+
+	for ref := range commandRefs(command) {
+		if ref.flags&modEnv == 0 {
+			continue
+		}
+
+		value := ref.name
+
+		if !ref.raw {
+			value = env.string(internedEnv(ref.name))
+		}
+
+		for _, assignment := range splitShellWords(env.expand(value)) {
+			if name, val, _ := strings.Cut(assignment, "="); name != "" {
+				if values == nil {
+					values = map[string]string{}
+				}
+
+				values[name] = val
+			}
+		}
+	}
 
 	if len(values) == 0 {
 		return envVarsVCS
@@ -28,73 +66,4 @@ func (s *ConfState) docsRenderEnv(env Environment, na *NodeArenas) EnvVars {
 	}
 
 	return na.envList(sortedEnvVars(values)...)
-}
-
-func parseDocsRenderEnvRefs(text string) []macroRef {
-	var refs []macroRef
-	var render bool
-	end := 0
-
-	for ref := range macroRefs(text) {
-		// Check for command separators between macro references.
-		if strings.Contains(text[end:ref.start], "&&") {
-			if render {
-				return refs
-			}
-
-			refs = refs[:0]
-		}
-
-		end = ref.end
-		render = render || !ref.raw && ref.name == "YFM_TOOL_RESOURCE_GLOBAL"
-
-		if ref.flags&modEnv != 0 || !ref.raw && ref.flags == 0 && ref.name == "_DOCS_ENV" {
-			refs = append(refs, ref)
-		}
-	}
-
-	if render {
-		return refs
-	}
-
-	return nil
-}
-
-func (s *ConfState) expandCommandEnv(refs []macroRef, env Environment, values map[string]string, depth int) {
-	if depth == confMacroCallStackSize {
-		throwFmt("config error: recursion in command environment")
-	}
-
-	for _, ref := range refs {
-		if ref.flags&modEnv != 0 {
-			value := ref.name
-
-			if !ref.raw {
-				value = env.string(internedEnv(ref.name))
-			}
-
-			for _, assignment := range splitShellWords(env.expand(value)) {
-				if name, val, _ := strings.Cut(assignment, "="); name != "" {
-					values[name] = val
-				}
-			}
-
-			continue
-		}
-
-		text := env.str(internedEnv(ref.name))
-		nested, ok := s.commandEnvRefs.get(text)
-
-		if !ok {
-			for child := range macroRefs(text.string()) {
-				if child.flags&modEnv != 0 || !child.raw && child.flags == 0 {
-					nested = append(nested, child)
-				}
-			}
-
-			s.commandEnvRefs.put(text, nested)
-		}
-
-		s.expandCommandEnv(nested, env, values, depth+1)
-	}
 }

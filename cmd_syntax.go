@@ -24,6 +24,63 @@ type CmdToken struct {
 	start, end int
 }
 
+func commandRefs(text string) func(yield func(ref macroRef, separator bool) bool) {
+	return func(yield func(macroRef, bool) bool) {
+		var quote byte
+
+		for i := 0; i < len(text); {
+			switch ch := text[i]; ch {
+			case '\\':
+				i += 2
+
+				continue
+			case '\'', '"':
+				if quote == ch {
+					quote = 0
+				} else if quote == 0 {
+					quote = ch
+				}
+			case '&':
+				if quote == 0 && i+1 < len(text) && text[i+1] == '&' {
+					if !yield(macroRef{start: i, end: i + 2}, true) {
+						return
+					}
+
+					i += 2
+
+					continue
+				}
+			case '$':
+				if strings.HasPrefix(text[i:], "$(") {
+					i = cmdNoopEnd(text, i)
+
+					continue
+				}
+
+				if ref, ok := scanMacroRef(text, i, true); ok {
+					if !yield(ref, false) {
+						return
+					}
+
+					i = ref.end
+
+					continue
+				}
+			}
+
+			i++
+		}
+	}
+}
+
+func cmdNoopEnd(text string, i int) int {
+	if j := strings.IndexAny(text[i+2:], "()"); j >= 0 && text[i+2+j] == ')' {
+		return i + j + 3
+	}
+
+	return i + 1
+}
+
 func cmdSyntaxError(text string) string {
 	unknown := ""
 
@@ -32,11 +89,7 @@ func cmdSyntaxError(text string) string {
 		case text[i] == '\\':
 			i += 2
 		case strings.HasPrefix(text[i:], "$("):
-			if j := strings.IndexAny(text[i+2:], "()"); j >= 0 && text[i+2+j] == ')' {
-				i += j + 3
-			} else {
-				i++
-			}
+			i = cmdNoopEnd(text, i)
 		case strings.HasPrefix(text[i:], "${"):
 			end, at, message, mod := cmdTransformation(text, i+2)
 

@@ -255,7 +255,7 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 	}
 
 	env.resourceUses = &render.Resources
-	render.Env = conf.state.docsRenderEnv(env, e.ctx.na)
+	render.Env = docsRenderEnv(env, e.ctx.na)
 
 	cmds := []Cmd{extract, render, e.pythonScriptCmd("tar_sources.py", "--output", out.string(), "--input", bindir+"/__docsbuild")}
 	inputs := scriptInputs("extract_docs.py", "process_command_files.py", "stdout2stderr.py")
