@@ -14,9 +14,8 @@ class GeneratedCythonTest(MakeTest):
     def test_python3_only_source_in_py23_module(self):
         self.write("ya.make", "PY23_LIBRARY()\nIF (PYTHON3)\nPY_SRCS(answer.pyx)\nENDIF()\nEND()\n")
         self.write("answer.pyx", "from libcpp.vector cimport vector\ndef answer(): return 42\n")
-        node = self.node(self.graph(), "answer.pyx.py3.cpp")
-        self.assertIn("$(S)/contrib/tools/cython/Cython/Includes/libcpp/vector.pxd", node["inputs"])
-        self.assertNotIn("$(S)/contrib/tools/cython_py2/Cython/Includes/libcpp/vector.pxd", node["inputs"])
+        node = self.node(self.graph("-k", "--target-platform=default-linux-x86_64"), "answer.pyx.py3.cpp")
+        self.assertCountEqual(node["inputs"], [f"$(S)/{PROJECT}/answer.pyx", "$(B)/contrib/tools/cython/bin/cython"])
 
     def test_parenthesized_cimport_with_comment(self):
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(answer.pyx)\nEND()\n")
@@ -104,26 +103,55 @@ class GeneratedCythonTest(MakeTest):
                     for output, suffix in objects.items():
                         self.node(graph, f"lib/{output.format(ext=ext)}{suffix}.o")
 
-    def test_cython_sys_includes_join_module_addincl(self):
-        # ymake merges every ADDINCL call of a module into one statement in
-        # call order (the one in BUILDWITH_CYTHON_C included) and runs it
-        # before ADDINCLSELF, whatever the order in ya.make.
-        self.write("answer.pyx", "def answer():\n    return 42\n")
+    def test_cython_peer_exports_numpy_includes_after_module_addincl(self):
+        self.write("answer.pyx", 'include "types.pxi"\ncdef extern from "value.h":\n    int value()\n')
+        self.write("defs/types.pxi", "cdef int number\n")
+        self.write("value.h", "int value(void);\n")
         self.write("value.c", "int value(void) { return 42; }\n")
-        self.write("first/first.h", "#pragma once\n")
-        self.write("second/second.h", "#pragma once\n")
-        first, second, here = (f"-I$(S)/{PROJECT}/first", f"-I$(S)/{PROJECT}/second", f"-I$(S)/{PROJECT}")
-        numpy = "-I$(S)/contrib/python/numpy/include/numpy/core/include"
-        for body, expected in (
-            (f"ADDINCL({PROJECT}/first)\nADDINCLSELF()\nBUILDWITH_CYTHON_C(answer.pyx)\nADDINCL({PROJECT}/second)\n", [first, numpy, second, here]),
-            (f"BUILDWITH_CYTHON_C(answer.pyx)\nADDINCLSELF()\nADDINCL({PROJECT}/first)\n", [numpy, first, here]),
-        ):
-            with self.subTest(body=body):
-                self.write("ya.make", f"PY3_LIBRARY()\n{body}SRCS(value.c)\nEND()\n")
-                graph = self.graph()
-                for output in ("value.c.o", "answer.pyx.c.o"):
-                    args = self.args(self.node(graph, output))
-                    self.assertEqual([arg for arg in args if arg in expected], expected, output)
+        self.write("first/keep", "")
+        self.write("second/keep", "")
+        self.write("ya.make", f"""PY3_LIBRARY()
+ADDINCL({PROJECT}/first)
+ADDINCLSELF()
+ADDINCL(FOR cython {PROJECT}/defs)
+CYTHON_FLAGS(-X boundscheck=False)
+BUILDWITH_CYTHON_C(answer.pyx -X wraparound=False)
+ADDINCL({PROJECT}/second)
+SRCS(value.c)
+END()
+""")
+        graph = self.graph("-k", "--target-platform=default-linux-x86_64")
+        generated = self.node(graph, "answer.pyx.c")
+        output = f"$(B)/{PROJECT}/answer.pyx.c"
+        self.assertEqual(self.args(generated), [
+            "$(B)/contrib/tools/cython/bin/cython", "--target-platform", "LINUX",
+            "-X", "boundscheck=False", "-X", "wraparound=False", "-I$(B)", "-I$(S)",
+            f"-I$(S)/{PROJECT}/defs", f"$(S)/{PROJECT}/answer.pyx", "-o", output,
+        ])
+        self.assertIn(f"$(S)/{PROJECT}/defs/types.pxi", generated["inputs"])
+
+        compiled = self.node(graph, "answer.pyx.c.o")
+        self.assertIn(output, compiled["inputs"])
+        self.assertIn(generated["uid"], compiled["deps"])
+        self.assertIn(f"$(S)/{PROJECT}/value.h", compiled["inputs"])
+        self.assertIn("$(S)/contrib/tools/cython/induced_deps.h", compiled["inputs"])
+        expected = [f"-I$(S)/{PROJECT}{path}" for path in ("/first", "/second", "")]
+        expected.append("-I$(S)/contrib/python/numpy/include/numpy/core/include")
+        for node in (compiled, self.node(graph, "value.c.o")):
+            self.assertEqual([arg for arg in self.args(node) if arg in expected], expected)
+
+    def test_cython_api_header_passes_tool_dependencies_to_its_consumer(self):
+        self.write("ya.make", f"PY3_LIBRARY()\nADDINCL({PROJECT})\nPY_SRCS(CYTHON_CPP_API_H answer.pyx)\nSRCS(use.cpp)\nEND()\n")
+        self.write("answer.pyx", "cdef public api int answer(): return 42\n")
+        self.write("use.cpp", '#include "answer_api.h"\n')
+        graph = self.graph("-k", "--target-platform=default-linux-x86_64")
+        generated = self.node(graph, "answer.cpp")
+        header = f"$(B)/{PROJECT}/answer_api.h"
+        self.assertIn(header, generated["outputs"])
+        compiled = self.node(graph, "use.cpp.o")
+        self.assertIn(header, compiled["inputs"])
+        self.assertIn(generated["uid"], compiled["deps"])
+        self.assertIn("$(S)/contrib/tools/cython/induced_deps.h", compiled["inputs"])
 
     def test_python_macro_restrictions_across_variants(self):
         # A macro restricted in only some variants of a multimodule is ignored
