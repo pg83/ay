@@ -85,6 +85,11 @@ type ConfStmt struct {
 	op     ConfOp
 }
 
+type ConfMacroDeclaration struct {
+	name     STR
+	firstArg STR
+}
+
 type ConfFile struct {
 	state    *ConfState
 	program  *confProgram
@@ -92,7 +97,7 @@ type ConfFile struct {
 	branches []ConfBranch
 	stmts    []ConfStmt
 	macros   map[STR]*ConfMacro
-	declared []STR
+	declared []ConfMacroDeclaration
 	modules  map[string]string
 	variants map[string][]string
 	calls    map[STR][]string
@@ -376,7 +381,6 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				name, _, _ := strings.Cut(strings.TrimPrefix(header, "macro "), "(")
 
 				name = strings.TrimSpace(name)
-				conf.declared = append(conf.declared, internStr(name))
 				branch.expr = internV(`($env`, name, ` == "yes")`).string()
 				block = "macro"
 				guard = internV("env", name).string()
@@ -526,6 +530,24 @@ func (pm *IncludeParserManager) confFile(rel string) *ConfFile {
 	pm.cache.confFiles.put(key, f)
 
 	return f
+}
+
+func (pm *IncludeParserManager) confFirstMacroArg(f *ConfFile, name STR) STR {
+	for _, decl := range f.declared {
+		if decl.name == name {
+			return decl.firstArg
+		}
+	}
+
+	for _, stmt := range f.stmts {
+		if stmt.name == 0 {
+			if first := pm.confFirstMacroArg(pm.confFile(stmt.value), name); first != 0 {
+				return first
+			}
+		}
+	}
+
+	return 0
 }
 
 func appendCondOperators(dst []byte, expr string) []byte {
@@ -2064,6 +2086,7 @@ type Conf struct {
 	noCommandDirs BitSet
 	argMemo       map[STR][]*confArgsMemo
 	argVolatile   map[STR]bool
+	cythonSrcBody *ConfMacro
 }
 
 type confArgsMemo struct {
@@ -2282,6 +2305,7 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
 
 	c.sysinclList = strings.Fields(env.expandVariable(env.string(envSYSINCL)))
+	c.cythonSrcBody = pm.cythonSourceSpecialization(root, program)
 
 	tables.byTarget.idx.each(func(key, _ uint32) {
 		c.inherited.put(ENV(key), confStringBinding(platformEnv, ENV(key)))
@@ -2850,7 +2874,8 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		throwFmt("conf: %s: malformed macro header %q", f.rel, header)
 	}
 
-	sig, specialized := f.state.parseMacroSignature(f.rel, params)
+	sig, specialization := f.state.parseMacroSignature(f.rel, params)
+	specialized := specialization != ""
 	key := internStr(strings.TrimSpace(name))
 	calls := body.calls
 
@@ -2858,19 +2883,15 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		f.lintersOK = append(f.lintersOK, key)
 	}
 
-	if specialized {
-		for _, call := range calls {
-			if call.name == kwPEERDIR {
-				body.peerdir += " " + call.args.string()
-			}
-		}
+	if !specialized && len(sig.positional) != 0 {
+		f.declared = append(f.declared, ConfMacroDeclaration{key, sig.positional[0]})
 	}
 
 	if body.cmd != "" || body.peerdir != "" || body.addincl != "" {
 		command := key.string()
 
 		if specialized {
-			command += ":" + strings.Trim(splitConfMacroParams(params, nil)[0], `"`)
+			command += ":" + strings.Trim(specialization, `"`)
 		}
 
 		if f.commands == nil {
@@ -2907,12 +2928,22 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 	if specialized {
 		f.macros[key] = nil
 
+		if len(calls) != 0 {
+			name := confSpecializationName(key, strings.Trim(specialization, `"`))
+
+			f.macros[name] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals}
+		}
+
 		return
 	}
 
 	if _, ok := f.macros[key]; !ok {
 		f.macros[key] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals, conditions: body.conditions, command: body.command, foreach: body.foreach, guard: internEnv("env" + key.string())}
 	}
+}
+
+func confSpecializationName(name STR, value string) STR {
+	return internV(name.string(), "____", value)
 }
 
 func (body *confMacroBody) addLine(line string) {
@@ -2952,14 +2983,16 @@ func (body *confMacroBody) addLine(line string) {
 	}
 }
 
-func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignature, specialized bool) {
+func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignature, specialization string) {
 	split := splitConfMacroParams(params, s.params[:0])
 
 	defer func() { s.params = split[:0] }()
 
 	for _, param := range split {
 		if strings.HasPrefix(param, `"`) {
-			specialized = true
+			if specialization == "" {
+				specialization = param
+			}
 
 			continue
 		}
@@ -3032,7 +3065,7 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 		}
 	}
 
-	return sig, specialized
+	return sig, specialization
 }
 
 func splitConfMacroParams(params string, out []string) []string {
@@ -3291,7 +3324,9 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		return
 	}
 
-	if handled && !macro.dirs && !macro.peerPolicy {
+	cythonSource := platform.conf.cythonSrcBody
+
+	if handled && !macro.dirs && !macro.peerPolicy && (cythonSource == nil || v.Name != tokSrc) {
 		d.deferBodyGuards(platform, macro, 0)
 
 		return
@@ -3309,6 +3344,12 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		}
 
 		if handled && !baseMacro(name) && !dirStatement(name) {
+			if cythonSource != nil && name == cythonSourceDispatch && len(args) != 0 && args[0] == cythonSourceExtension.any() {
+				d.bodyDirCall(ctx, modulePath, kind, language, name, cythonSource, args, env, onWarn, platform)
+
+				return
+			}
+
 			d.deferGuard(platform, name)
 			expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, true, env, d, onWarn, platform)
 

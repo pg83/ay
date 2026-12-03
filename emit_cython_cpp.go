@@ -6,6 +6,10 @@ import (
 )
 
 var (
+	cythonSourceDispatch       = internStr("_SRC")
+	cythonSourceExtension      = internStr("pyx")
+	cythonSourceSpecialization = confSpecializationName(cythonSourceDispatch, cythonSourceExtension.string())
+
 	cythonCppKV          = KV{P: pkCY, PC: pcYellow}
 	cythonPy2SysIncludes = []VFS{contribToolsCythonPy2CythonIncludes}
 	cythonPy3SysIncludes = []VFS{contribToolsCythonCythonIncludes}
@@ -152,7 +156,7 @@ type CythonToolCommand struct {
 	suffix string
 }
 
-func bindCythonTool(env Environment, platform *Platform, run string) *CythonToolCommand {
+func bindCythonTool(env Environment, run string) *CythonToolCommand {
 	command := strings.TrimSpace(env.expandVariable(run))
 
 	if !strings.HasPrefix(command, "${") {
@@ -165,23 +169,33 @@ func bindCythonTool(env Environment, platform *Platform, run string) *CythonTool
 		return nil
 	}
 
-	args := command[tool.end:]
-
-	if !env.hasBindingID(internEnv("TARGET_PLATFORM")) {
-		target := strings.ToUpper(string(platform.OS))
-
-		if platform.windows() {
-			target = "WINDOWS"
-		}
-
-		args = env.subst(args, []confMacroBinding{{name: internStr("TARGET_PLATFORM"), values: []ANY{internAny(target)}, bound: true}}, nil)
-	}
-
 	return &CythonToolCommand{
 		dir:    internArg(env.expandVariable(tool.name)),
-		args:   configuredCompilerFlags(args+" $CYTHON_OPTIONS", env),
+		args:   configuredCompilerFlags(command[tool.end:]+" $CYTHON_OPTIONS", env),
 		suffix: env.string(internEnv("CYTHON_SUFFIX")),
 	}
+}
+
+func (pm *IncludeParserManager) cythonSourceSpecialization(root *ConfFile, program *confProgram) *ConfMacro {
+	body := program.macros[cythonSourceSpecialization]
+
+	if body == nil || !body.dirs {
+		return nil
+	}
+
+	first := pm.confFirstMacroArg(root, cythonSourceDispatch)
+
+	if first == 0 {
+		return nil
+	}
+
+	// SRC calls the specialized body with the extension as the first argument
+	// of the generic signature. SRCS only reaches the specialized command.
+	macro := *body
+
+	macro.sig.positional = append([]STR{first}, body.sig.positional...)
+
+	return &macro
 }
 
 func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {
@@ -204,7 +218,7 @@ func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, en
 				run = "$RUN_CYTHON_SCRIPT_H"
 			}
 
-			tools[variant] = bindCythonTool(env, platform, run)
+			tools[variant] = bindCythonTool(env, run)
 			bound[variant] = true
 		}
 
