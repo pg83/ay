@@ -23,14 +23,48 @@ class TypescriptTest(MakeTest):
         self.package("TS_PACKAGE")
 
     def test_package_source_exclusions(self):
-        self.package("TS_PACKAGE", prepare_only=True)
-        self.write("a.yaml", "service: e2e\n")
-        self.write("src/cache.tsbuildinfo", "{}\n")
-        self.write(".npmrc", "ignore-scripts=true\n")
-        node = self.node(self.graph(), "output.tar")
-        self.assertNotIn(f"$(S)/{PROJECT}/a.yaml", node["inputs"])
-        self.assertIn(f"$(S)/{PROJECT}/src/cache.tsbuildinfo", node["inputs"])
-        self.assertNotIn(f"$(S)/{PROJECT}/.npmrc", node["inputs"])
+        self.package("TS_PACKAGE", "\n".join((
+            "TS_BUILD_OUTPUTS(dist)",
+            "TS_EXCLUDE_FILES_GLOB(**/ignored.ts)",
+            "TS_EXCLUDE_FILES_GLOB(**/ya.make)",
+        )), prepare_only=True)
+        files = {
+            ".npmrc": "ignore-scripts=true\n",
+            "src/.npmrc": "ignore-scripts=true\n",
+            "a.yaml": "service: e2e\n",
+            "src/a.yaml": "service: e2e\n",
+            "cache.tsbuildinfo": "{}\n",
+            "src/nested/cache.tsbuildinfo": "{}\n",
+            "src/package.json": "{}\n",
+            "src/pnpm-lock.yaml": "{}\n",
+            "dist/nested/stale.js": "",
+            "src/dist/ordinary.js": "",
+            "ignored.ts": "",
+            "src/nested/ignored.ts": "",
+            "src/nested/ya.make": "",
+        }
+        for name, content in files.items():
+            self.write(name, content)
+
+        # Upstream ya at r22471117 includes root a.yaml and excludes incremental
+        # state at every depth. The configuration at d02375f8 did the reverse
+        # for root a.yaml and incremental state, and kept nested a.yaml.
+        conf = (self.root / "build/conf/ts/ts_library.conf").read_text()
+        base_excludes = conf.split("_SET_TS_INPUTS_BASE_EXCLUDES=", 1)[1].replace("\\\n", " ").splitlines()[0].split()
+        expected = {"src/.npmrc", "src/a.yaml", "src/package.json", "src/pnpm-lock.yaml", "src/dist/ordinary.js"}
+        if "a.yaml" not in base_excludes:
+            expected.add("a.yaml")
+        if "**/*.tsbuildinfo" not in base_excludes:
+            expected.update(("cache.tsbuildinfo", "src/nested/cache.tsbuildinfo"))
+
+        graph = self.graph()
+        prefix = f"$(S)/{PROJECT}/"
+        build_inputs = set(self.node(graph, "output.tar")["inputs"])
+        self.assertEqual({name for name in files if prefix + name in build_inputs}, expected)
+        self.assertTrue({prefix + "src/answer.ts", prefix + "ya.make", prefix + "package.json"} <= build_inputs)
+        self.assertNotIn(prefix + "pnpm-lock.yaml", build_inputs)
+        prepare_inputs = self.node(graph, "package.json")["inputs"]
+        self.assertTrue({prefix + "package.json", prefix + "pnpm-lock.yaml"} <= set(prepare_inputs))
 
     def test_typescript_compiler(self):
         command = "tsc --project tsconfig.json"
