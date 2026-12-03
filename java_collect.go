@@ -769,9 +769,18 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 			return true
 		}
 
-		value := strings.Join(args[1:], " ")
 		nameID := javaArgSTR(ids, 0, args[0])
 		nameEnv := internEnvSTR(nameID)
+		rawText := strings.Join(anyStrs(raw[1:]), " ")
+
+		var value string
+
+		if jm.unit.proto && nameEnv == envJavaProtoArgs {
+			// Expand the makefile escapes and defer command modifiers until peer resources are bound.
+			value = substMacroDeeply(rawText, nil, Environment{}, nil, &substPolicy{makefile: true})
+		} else {
+			value = strings.Join(args[1:], " ")
+		}
 
 		if prev, ok := env.lookupENV(nameEnv); ok && prev != "" {
 			value = prev + " " + value
@@ -781,7 +790,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.setVars.set(nameID, internStr(value))
 		jm.instance.Platform.conf.set(env, nameEnv, &d.setVars)
 
-		rawValue := d.rawExpand(strings.Join(anyStrs(raw[1:]), " "))
+		rawValue := d.rawExpand(rawText)
 
 		if prev := d.rawVars[nameID].text; prev != "" {
 			rawValue = prev + " " + rawValue

@@ -267,6 +267,7 @@ type GenCtx struct {
 	testWalkEpoch       uint32
 	canonicalResources  map[STR][]string
 	javaSetVars         SetVars
+	javaProtoEnv        EnvStore
 	frameSerial         uint32
 	scannerTargetPIC    *IncludeScanner
 	roots               map[ModuleInstance]bool

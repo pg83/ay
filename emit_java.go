@@ -141,7 +141,9 @@ func (b *javaNodeBuilder) emitTo(ref NodeRef) {
 	na := b.ctx.na
 	env := envVarsVCS
 
-	if len(b.env) > 0 {
+	if len(b.cmds) == 1 {
+		env = b.cmds[0].Env
+	} else if len(b.env) > 0 {
 		env = append(append(EnvVars{}, envVarsVCS...), b.env...)
 	}
 
@@ -835,6 +837,31 @@ func (ctx *GenCtx) javaEmitEvProto(jm *JavaModule, scanCtx *ScanContext, ev VFS)
 	return out
 }
 
+type javaProtoEnvironment struct {
+	vars      EnvVars
+	resources []STR
+}
+
+func (ctx *GenCtx) javaProtoCommandEnv(jm *JavaModule, env Environment) *javaProtoEnvironment {
+	command := jm.instance.Platform.conf.program.commands["_JAVA_PROTO_CMD"]
+
+	if command == nil {
+		return nil
+	}
+
+	commandEnv := env.cloneInto(&ctx.javaProtoEnv)
+
+	for _, decl := range ctx.javaResourceGlobals(jm) {
+		commandEnv.setResource(decl)
+	}
+
+	out := new(javaProtoEnvironment)
+	commandEnv.resourceUses = &out.resources
+	out.vars = configuredCommandEnv(command.cmd, "JAVA_PROTOC", commandEnv, ctx.na)
+
+	return out
+}
+
 func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx *ScanContext, protoVFS VFS) VFS {
 	d := jm.data
 	protoRel := protoVFS.relString()
@@ -861,16 +888,9 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 	args = append(args, internAnys(d.protocFlags)...)
 	args = append(args, protoVFS.rel().any())
 
-	var extraEnv []EnvVar
-
 	for _, plugin := range d.javaProtoArgs {
 		if plugin.kotlinGrpc {
 			kgrpc := b.resourcePath(globals, "KOTLIN_GRPC", "/grpc_kotlin")
-
-			extraEnv = append(extraEnv,
-				EnvVar{Name: envJavaHome, Value: b.resourcePath(globals, javaJDKResource(d.jdkReal), "")},
-				EnvVar{Name: envKotlinGrpcJar, Value: internV(kgrpc.string(), "/protoc-gen-grpc-kotlin-", javaKotlinGrpcVersion, ".jar").any()},
-			)
 
 			args = append(args, internV("--plugin=protoc-gen-kotlin_grpc=", kgrpc.string(), "/grpc_kotlin").any(), strKotlinGrpcOutBJavaOut.any())
 
@@ -884,10 +904,17 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 		args = append(args, internV("--plugin=protoc-gen-", plugin.name, "=", bin.string()).any(), internV("--", plugin.name, "_out=$(B)/java_out").any())
 	}
 
+	cwd := srcRootDirVFS
+
 	if protoVFS.isBuild() {
-		b.cmd(args, bldRootDirVFS, extraEnv...)
-	} else {
-		b.cmd(args, srcRootDirVFS, extraEnv...)
+		cwd = bldRootDirVFS
+	}
+
+	b.cmd(args, cwd)
+
+	if env := d.protoEnv; env != nil {
+		b.cmds[0].Env = env.vars
+		b.cmds[0].Resources = env.resources
 	}
 
 	b.input(protoVFS)

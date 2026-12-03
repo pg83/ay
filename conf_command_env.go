@@ -3,35 +3,56 @@ package main
 import "strings"
 
 func docsRenderEnv(env Environment, na *NodeArenas) EnvVars {
-	text := env.string(envDocsYfmCmdline)
-	start, end := 0, len(text)
-	render := false
+	return configuredCommandEnv(env.string(envDocsYfmCmdline), "YFM_TOOL_RESOURCE_GLOBAL", env, na)
+}
+
+func commandWithRef(text, name string) string {
+	start := 0
+	matched := false
 
 	for ref, separator := range commandRefs(text) {
 		if separator {
-			if render {
-				end = ref.start
-
-				break
+			if matched {
+				return text[start:ref.start]
 			}
 
 			start = ref.end
-		} else if !ref.raw && ref.name == "YFM_TOOL_RESOURCE_GLOBAL" {
-			render = true
+		} else if !ref.raw && ref.name == name {
+			matched = true
 		}
 	}
 
-	if !render {
-		return envVarsVCS
+	if matched {
+		return text[start:]
 	}
 
+	return ""
+}
+
+func configuredCommandEnv(text, commandVar string, env Environment, na *NodeArenas) EnvVars {
+	command := commandWithRef(text, commandVar)
+
+	if command != "" {
+		text = command
+	}
+
+	// Record resource use only while expanding environment assignments.
 	scope := env
 	scope.resourceUses = nil
-	command := substMacroDeeply(text[start:end], nil, scope, nil, &substPolicy{command: true, keepModifiers: true})
+	expanded := substMacroDeeply(text, nil, scope, nil, &substPolicy{
+		command:       true,
+		keepModifiers: true,
+		literal:       func(name string) bool { return name == commandVar },
+	})
+
+	// An expanded alias can supply the executable reference or a command separator.
+	if command == "" || strings.Contains(expanded, "&&") {
+		expanded = commandWithRef(expanded, commandVar)
+	}
 
 	var values map[string]string
 
-	for ref := range commandRefs(command) {
+	for ref := range commandRefs(expanded) {
 		if ref.flags&modEnv == 0 {
 			continue
 		}

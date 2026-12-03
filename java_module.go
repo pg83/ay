@@ -312,6 +312,7 @@ type JavaData struct {
 	kotlinProto            bool
 	javaProtoCommonVersion string
 	javaProtoArgs          []JavaProtoPlugin
+	protoEnv               *javaProtoEnvironment
 	protocFlags            []string
 	protoNamespace         string
 	protoAddIncl           []javaAddIncl
@@ -577,6 +578,10 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	jm.closureReady = true
 	jm.globals = javaOwnGlobals(jm.unmanageable)
+
+	if unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
+		jm.data.protoEnv = ctx.javaProtoCommandEnv(jm, env)
+	}
 
 	jm.setupIncDirs()
 
