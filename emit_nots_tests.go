@@ -117,10 +117,12 @@ func (e *EmitContext) notsSuiteDependencies(target string) []NodeRef {
 	return dedupRefs(refs)
 }
 
-func notsRecipeArgs(args []string, globals []ResourceDecl) string {
-	out := slices.Clone(args)
+func notsRecipeArgs(args []ANY, globals []ResourceDecl) string {
+	out := make([]string, len(args))
 
-	for i, arg := range out {
+	for i, word := range args {
+		arg := word.string()
+
 		for _, decl := range globals {
 			arg = strings.ReplaceAll(arg, decl.Value.string(), "$"+decl.GlobalVar.string())
 		}
@@ -132,7 +134,7 @@ func notsRecipeArgs(args []string, globals []ResourceDecl) string {
 	return strings.Join(out, " ")
 }
 
-func (e *EmitContext) notsRecipes(target string, head []string, globals []ResourceDecl, extract, output, epilogue bool) string {
+func (e *EmitContext) notsRecipes(target string, head []ANY, globals []ResourceDecl, extract, output, epilogue bool) string {
 	var recipes []string
 
 	if epilogue {
@@ -169,7 +171,7 @@ func (e *EmitContext) notsRecipes(target string, head []string, globals []Resour
 	return testRecipes(recipes)
 }
 
-func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, files []VFS, head []string, node string) []*TestSuite {
+func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, files []VFS, head []ANY, node string) []*TestSuite {
 	if !e.ctx.testMode || len(files) == 0 || len(e.d.nots.Checks) == 0 {
 		return nil
 	}
@@ -190,8 +192,8 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 
 	var ldEnv []string
 
-	if i := slices.Index(head, "--ld-library-path"); i >= 0 {
-		ldEnv = []string{"LD_LIBRARY_PATH=" + head[i+1]}
+	if i := slices.Index(head, internStr("--ld-library-path").any()); i >= 0 && i+1 < len(head) {
+		ldEnv = []string{"LD_LIBRARY_PATH=" + head[i+1].string()}
 	}
 
 	for _, check := range e.d.nots.Checks {
@@ -258,7 +260,7 @@ func (e *EmitContext) notsBuildSuites(dir string, state *NotsPrepared, files []V
 		return nil
 	}
 
-	head := state.Head[1:]
+	head := state.BaseArgs
 	suites := e.notsCheckSuites(dir, state.Globals, files, head, state.Nodejs)
 
 	if !isNotsLegacyModule(e.d.nots.Kind) {
@@ -281,13 +283,14 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 		config.Hermetic = false
 	}
 
-	head, ownGlobals, node := e.notsBaseArgsFor(pj, &config, e.notsMetadata())
+	ownGlobals, ok := e.bindNotsRuntime(pj, &config, e.notsMetadata())
 
-	if head == nil {
+	if !ok {
 		return nil
 	}
 
-	globals = e.notsTestGlobals(append(slices.Clone(ownGlobals), globals...))
+	globals = e.notsTestGlobals(append(ownGlobals, globals...))
+	head, _, node := e.notsBaseArgs(globals)
 
 	if c.Kind == tokTsTestFor {
 		return e.notsCheckSuites(target, globals, e.notsFiles(target, nil, c.Excludes), head, node)
@@ -349,7 +352,7 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 	return []*TestSuite{s}
 }
 
-func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []string, sourceFiles []VFS) []*TestSuite {
+func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []ANY, sourceFiles []VFS) []*TestSuite {
 	c := e.d.nots
 	excludes := append([]string{"(build|dist|bundle|.next)/**/*"}, c.Excludes...)
 	all := notsFilterFiles(e.notsAllFiles(dir), dir, excludes)
