@@ -45,6 +45,10 @@ def nodejs_version():
     return nodejs_catalog(Path(os.environ["AY_E2E_ARCADIA"]))["default"]
 
 
+def plain_stderr(result):
+    return re.sub(r"\x1b\[[0-9;]*m", "", result.stderr)
+
+
 class MakeTest(unittest.TestCase):
     project_name = PROJECT
     # Tests that drive the source-tree index themselves turn the suite-wide comparison off.
@@ -284,7 +288,17 @@ class MakeTest(unittest.TestCase):
         self.assertEqual(output, canon[key])
 
     def graph(self, *flags, env=None):
-        result = self.make(*flags, env=env)
+        return self.read_graph(self.make(*flags, env=env))
+
+    def require_configured_module(self, module, result):
+        if result.returncode and f"unexpected command {module} outside of a module" in plain_stderr(result):
+            self.skipTest(f"{module} is absent from the active configuration")
+        return result
+
+    def legacy_module_graph(self, module, *flags):
+        return self.read_graph(self.require_configured_module(module, self.make(*flags)))
+
+    def read_graph(self, result):
         self.assertEqual(result.returncode, 0, f"{result.args!r}\n{result.stderr}")
         graph = json.loads(result.stdout)
         # The two CLIs spell source/build root placeholders differently.

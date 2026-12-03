@@ -1,7 +1,6 @@
 import json
-import re
 
-from tst.make.lib import MakeTest, nodejs_version
+from tst.make.lib import MakeTest, nodejs_version, plain_stderr
 
 
 class TypescriptModuleDeclarationsTest(MakeTest):
@@ -32,8 +31,8 @@ class TypescriptModuleDeclarationsTest(MakeTest):
 
     def assert_rejected(self, module, *flags):
         result = self.make(*flags)
-        diagnostic = re.sub(r"\x1b\[[0-9;]*m", "", result.stderr)
-        self.assertIn(f"unexpected command {module} outside of a module", diagnostic)
+        diagnostic = plain_stderr(result)
+        self.assertIn(f"unexpected command {module} outside of a module", diagnostic, f"make exited {result.returncode}\n{diagnostic}")
         self.assertNotEqual(result.returncode, 0, diagnostic)
 
     def test_removed_modules_are_rejected(self):

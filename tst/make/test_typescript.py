@@ -4,9 +4,9 @@ from tst.make.lib import MakeTest, PROJECT, nodejs_version
 
 
 class TypescriptTest(MakeTest):
-    def package(self, module, macros="", flags=(), prepare_only=False):
+    def package(self, module, macros="", flags=(), prepare_only=False, files=("src", "dist"), legacy=False):
         self.write("ya.make", f"{module}()\n{macros}\nEND()\n")
-        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc"}}))
+        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": files, "scripts": {"nots:build": "tsc"}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n")
         self.write("tsconfig.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist", "target": "ES2022"}, "include": ["src/**/*.ts"]}))
         self.write(".eslintrc.js", "module.exports = {};\n")
@@ -14,7 +14,7 @@ class TypescriptTest(MakeTest):
         self.write("src/answer.ts", "export const answer = 42;\n")
         if prepare_only:
             return
-        graph = self.graph(*flags)
+        graph = self.legacy_module_graph(module, *flags) if legacy else self.graph(*flags)
         if not flags:
             self.assertIn(self.node(graph, "output.tar")["uid"], graph["result"])
         return graph
@@ -33,10 +33,15 @@ class TypescriptTest(MakeTest):
         self.assertNotIn(f"$(S)/{PROJECT}/.npmrc", node["inputs"])
 
     def test_typescript_compiler(self):
-        self.package("TS_TSC", "TS_BUILD_OUTPUTS(dist)")
+        command = "tsc --project tsconfig.json"
+        graph = self.package("TS_LIBRARY", f"TS_BUILD_SCRIPT(nots:build {command})\nTS_BUILD_OUTPUTS(dist)")
+        self.assert_build_command(graph, command, ["dist"])
 
     def test_custom_build(self):
-        self.package("TS_LIBRARY", "TS_BUILD_SCRIPT(nots:build node build.js)\nTS_BUILD_OUTPUTS(dist)")
+        command = "node build.js --mode=strict"
+        graph = self.package("TS_LIBRARY", f"TS_BUILD_SCRIPT(nots:build {command})\nTS_BUILD_OUTPUTS(dist)")
+        self.assert_build_command(graph, command, ["dist"])
+        self.assertIn(f"$(S)/{PROJECT}/build.js", self.node(graph, "output.tar")["inputs"])
 
     def test_build_env(self):
         # Explicitly listed TS_BUILD_ENV names come first and override the
@@ -47,8 +52,13 @@ class TypescriptTest(MakeTest):
         self.assertEqual(args[start:args.index("--outputs")], ["--env", "MODE=explicit", "--env", "SKIP_TRANSLATIONS_LOADING=1"])
 
     def test_typecheck_and_lint_graph(self):
-        graph = self.package("TS_TSC", "TS_BUILD_OUTPUTS(dist)", ("-t",))
-        self.assertTrue(any("eslint" in json.dumps(node.get("cmds", [])) for node in graph["graph"]))
+        checks = {"typecheck": "tsc --noEmit --project tsconfig.json", "lint": "eslint src/answer.ts"}
+        graph = self.package("TS_PACKAGE", "\n".join(f"TS_LINT({name} {command})" for name, command in checks.items()), ("-t",))
+        for name, command in checks.items():
+            with self.subTest(check=name):
+                check = self.node(graph, f"test-results/ts_lint_{name}/meta.json")
+                args = next(cmd["cmd_args"] for cmd in check["cmds"] if "run_ts_check" in cmd["cmd_args"])
+                self.assertEqual(args[args.index("--command") + 1], command)
 
     def test_custom_checks(self):
         graph = self.package("TS_PACKAGE", "TS_LINT(check node --check src/answer.ts)", ("-t",))
@@ -61,29 +71,53 @@ class TypescriptTest(MakeTest):
         graph = self.graph("-t")
         self.assertTrue(any("run_ts_check" in json.dumps(node.get("cmds", [])) for node in graph["graph"]))
 
+    def assert_build_command(self, graph, command, outputs):
+        built = self.node(graph, "output.tar")
+        args = next(cmd["cmd_args"] for cmd in built["cmds"] if "--build-command" in cmd["cmd_args"])
+        start = args.index("--build-command") + 1
+        self.assertEqual(" ".join(args[start:]), command)
+        self.assertEqual(args[args.index("--outputs") + 1:args.index("--exclude-globs")], outputs)
+
     def test_build_variants(self):
         self.write("vite.config.ts", "export default {};\n")
         self.write("next.config.js", "module.exports = {};\n")
-        for module, macros in (
-            ("TS_VITE", "TS_VITE_CONFIG(vite.config.ts)\nTS_VITE_OUTPUT(dist)"),
-            ("TS_NEXT", "TS_NEXT_CONFIG(next.config.js)\nTS_NEXT_BUILD_OPTIONS(--no-lint)\nTS_NEXT_OUTPUT(.next)"),
-            ("TS_TSC", "TS_BUILD_OUTPUTS(dist)\nRUN_JAVASCRIPT_AFTER_BUILD(build.js IN src/answer.ts OUTDIR extra)\nVCS_INFO_FILE(FILE version.json)\nTS_OUTPUT_PREFIX(generated)\nTS_EXCLUDE_FILES_GLOB(**/ignored.ts)"),
+        self.write("rspack.config.js", "module.exports = {};\n")
+        self.write("rspack.config.ts", "export default {};\n")
+        for command, outputs in (
+            ("vite build --config vite.config.ts", ["dist"]),
+            ("next build --no-lint", [".next"]),
+            ("rspack --config rspack.config.js", ["bundle"]),
+            ("rspack --config rspack.config.ts", ["build", "extra"]),
+        ):
+            with self.subTest(command=command):
+                graph = self.package("TS_LIBRARY", f"TS_BUILD_SCRIPT(nots:build {command})\nTS_BUILD_OUTPUTS({' '.join(outputs)})", files=("src", *outputs))
+                self.assert_build_command(graph, command, outputs)
+
+    def test_legacy_build_variants(self):
+        self.write("vite.config.ts", "export default {};\n")
+        self.write("next.config.js", "module.exports = {};\n")
+        for module, macros, command, outputs in (
+            ("TS_VITE", "TS_VITE_CONFIG(vite.config.ts)\nTS_VITE_OUTPUT(dist)", "vite build --config vite.config.ts", ["dist"]),
+            ("TS_NEXT", "TS_NEXT_CONFIG(next.config.js)\nTS_NEXT_BUILD_OPTIONS(--no-lint)\nTS_NEXT_OUTPUT(.next)", "next build --no-lint", [".next"]),
+            ("TS_TSC", "TS_BUILD_OUTPUTS(dist)\nRUN_JAVASCRIPT_AFTER_BUILD(build.js IN src/answer.ts OUTDIR extra)\nVCS_INFO_FILE(FILE version.json)\nTS_OUTPUT_PREFIX(generated)\nTS_EXCLUDE_FILES_GLOB(**/ignored.ts)",
+             "tsc --project tsconfig.json --incremental false --composite false --pretty && node build.js", ["dist", "extra"]),
         ):
             with self.subTest(module=module):
-                self.package(module, macros)
+                graph = self.package(module, macros, files=("src", *outputs), legacy=True)
+                self.assert_build_command(graph, command, outputs)
 
-    def test_rspack(self):
+    def test_legacy_rspack(self):
         # TS_RSPACK defaults to rspack.config.js and the bundle output dir;
         # TS_RSPACK_CONFIG/TS_RSPACK_OUTPUT override them.
+        self.write("rspack.config.js", "module.exports = {};\n")
         self.write("rspack.config.ts", "export default {};\n")
         for macros, build_command, outputs in (
             ("", "rspack --config rspack.config.js", ["bundle"]),
             ("TS_RSPACK_CONFIG(rspack.config.ts)\nTS_RSPACK_OUTPUT(build extra)", "rspack --config rspack.config.ts", ["build", "extra"]),
         ):
             with self.subTest(macros=macros):
-                args = [arg for command in self.node(self.package("TS_RSPACK", macros), "output.tar")["cmds"] for arg in command["cmd_args"]]
-                self.assertEqual(args[args.index("--build-command") + 1], build_command)
-                self.assertEqual(args[args.index("--outputs") + 1:args.index("--exclude-globs")], outputs)
+                graph = self.package("TS_RSPACK", macros, files=("src", *outputs), legacy=True)
+                self.assert_build_command(graph, build_command, outputs)
 
     def test_node_modules_bundle(self):
         self.package("TS_PACKAGE", "WITH_NODE_MODULES(PROD)", prepare_only=True)

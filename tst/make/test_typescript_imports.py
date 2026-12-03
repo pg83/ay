@@ -13,6 +13,10 @@ class TypescriptImportsTest(MakeTest):
         self.write("vitest.config.ts", "export default {};\n")
         self.write("tests/ya.make", f"TS_TEST_VITEST_FOR({PROJECT})\nTS_TEST_SRCS(../src)\nTS_TEST_CONFIG(../vitest.config.ts)\nEND()\n")
 
+    def make(self, *flags, **options):
+        # Script-based TS_TEST_FOR checks do not use the legacy import scanner.
+        return self.require_configured_module("TS_TEST_VITEST_FOR", super().make(*flags, **options))
+
     def test_missing_relative_modules_are_configuration_errors(self):
         self.write("src/missing.spec.ts", 'import "./absent";\nimport "./absent.js";\n')
         result = self.make("-t")

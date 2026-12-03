@@ -55,10 +55,13 @@ class TypescriptContextsTest(MakeTest):
         self.node(self.graph(), "output.tar")
 
     def test_test_depends_on_build(self):
-        self.write("ya.make", "TS_TSC()\nNO_LINT()\nTS_BUILD_OUTPUTS(dist)\nEND()\nRECURSE_FOR_TESTS(tests)\n")
-        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "scripts": {"nots:build": "tsc"}}))
+        self.write("ya.make", "TS_LIBRARY()\nTS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\nEND()\nRECURSE_FOR_TESTS(tests)\n")
+        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc"}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
         self.write("tsconfig.json", '{"compilerOptions":{"rootDir":"src","outDir":"dist"},"include":["src/**/*.ts"]}\n')
         self.write("src/answer.ts", "export const answer = 42;\n")
         self.write("tests/ya.make", f"TS_TEST_FOR({PROJECT})\nTS_TEST(test node --test)\nTS_TEST_DEPENDS_ON_BUILD()\nEND()\n")
-        self.node(self.graph("-t"), "output.tar")
+        graph = self.graph("-t")
+        built = self.node(graph, "output.tar")
+        check = self.node(graph, "tests/test-results/ts_test_test/meta.json")
+        self.assertIn(built["uid"], check["deps"])

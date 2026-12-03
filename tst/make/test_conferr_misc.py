@@ -136,17 +136,21 @@ class MiscConfigureErrorsTest(MakeTest):
         self.write("tests/ya.make", f"TS_TEST_VITEST_FOR({PROJECT})\nTS_TEST_SRCS(../src)\nTS_TEST_CONFIG(../vitest.config.ts)\nEND()\n")
         self.write("src/answer.spec.ts", source)
 
+    def assert_legacy_ts_configure_error(self, module):
+        self.require_configured_module(module, self.make("-t"))
+        self.assertConfigureLikeYa()
+
     def test_typescript_import_of_a_missing_module(self):
         self.ts_imports('import "./absent";\n')
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TEST_VITEST_FOR")
 
     def test_typescript_import_without_a_string(self):
         self.ts_imports("import value from answer;\n")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TEST_VITEST_FOR")
 
     def test_typescript_quote_after_a_failed_import(self):
         self.ts_imports("let stdout = '';\nlet stderr = '';\nconst kinds = ['import'];\nconst code = 'import(no-cycle)';\n")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TEST_VITEST_FOR")
 
     def test_partitioned_recurse_of_a_missing_directory(self):
         self.write("ya.make", "PARTITIONED_RECURSE(missing)\n")
@@ -448,30 +452,30 @@ class MiscConfigureErrorsTest(MakeTest):
 
     def test_stylelint_config_that_is_missing(self):
         self.ts_tsc("TS_STYLELINT(missing.config.js)")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def test_biome_config_that_is_missing(self):
         self.ts_tsc("TS_BIOME(missing.json)")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def test_eslint_config_that_is_missing(self):
-        self.ts_tsc("TS_STYLELINT(missing.config.js)")
+        self.ts_tsc()
         (self.project / ".eslintrc.js").unlink()
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def test_typecheck_with_several_configs(self):
         self.ts_tsc("TS_TYPECHECK(tsconfig.json other.json)")
         self.write("other.json", "{}\n")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def test_typecheck_config_that_is_missing(self):
         self.ts_tsc("TS_TYPECHECK(missing.json)")
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def test_typecheck_of_a_module_with_several_configs(self):
         self.ts_tsc("TS_CONFIG(tsconfig.json other.json)", "TS_TYPECHECK()")
         self.write("other.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist"}, "include": ["src/**/*.ts"]}))
-        self.assertConfigureLikeYa()
+        self.assert_legacy_ts_configure_error("TS_TSC")
 
     def ts_tests(self, *statements):
         self.write("lib/ya.make", "TS_LIBRARY()\nTS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\n" + "".join(s + "\n" for s in statements) + "END()\n")
