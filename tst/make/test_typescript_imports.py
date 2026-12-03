@@ -6,16 +6,13 @@ from tst.make.lib import MakeTest, PROJECT, nodejs_version
 class TypescriptImportsTest(MakeTest):
     def setUp(self):
         super().setUp()
+        self.require_legacy_ts_module("TS_TEST_VITEST_FOR")
         self.write("ya.make", "TS_PACKAGE()\nEND()\nRECURSE_FOR_TESTS(tests)\n")
-        self.write("package.json", json.dumps({"name": "@e2e/imports", "version": "1.0.0", "engines": {"node": nodejs_version()}}))
+        self.write("package.json", json.dumps({"name": "@e2e/imports", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
         self.write("tsconfig.json", '{"compilerOptions":{"target":"ES2022"},"include":["src/**/*.ts"]}\n')
         self.write("vitest.config.ts", "export default {};\n")
         self.write("tests/ya.make", f"TS_TEST_VITEST_FOR({PROJECT})\nTS_TEST_SRCS(../src)\nTS_TEST_CONFIG(../vitest.config.ts)\nEND()\n")
-
-    def make(self, *flags, **options):
-        # Script-based TS_TEST_FOR checks do not use the legacy import scanner.
-        return self.require_configured_module("TS_TEST_VITEST_FOR", super().make(*flags, **options))
 
     def test_missing_relative_modules_are_configuration_errors(self):
         self.write("src/missing.spec.ts", 'import "./absent";\nimport "./absent.js";\n')

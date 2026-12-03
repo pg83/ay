@@ -29,19 +29,21 @@ class TypescriptCheckOptionsTest(MakeTest):
                 self.assertNotEqual(self.make().returncode, 0)
 
     def test_after_build_javascript_requires_a_script(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "RUN_JAVASCRIPT_AFTER_BUILD()")
-        result = self.require_configured_module("TS_TSC", self.make())
+        result = self.make()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("RUN_JAVASCRIPT_AFTER_BUILD", plain_stderr(result))
 
     def test_after_build_javascript_keeps_options_and_input_dependencies(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "RUN_JAVASCRIPT_AFTER_BUILD(build.js --mode=strict IN input.txt OUTDIR extra)")
         package = json.loads((self.project / "package.json").read_text())
         package["files"].append("extra")
         self.write("package.json", json.dumps(package))
         self.write("build.js", "console.log(42);\n")
         self.write("input.txt", "42\n")
-        built = self.node(self.legacy_module_graph("TS_TSC"), "output.tar")
+        built = self.node(self.graph(), "output.tar")
         args = [arg for command in built["cmds"] for arg in command["cmd_args"]]
         self.assertTrue(any("node build.js --mode=strict" in arg for arg in args), args)
         self.assertIn(f"$(S)/{PROJECT}/input.txt", built["inputs"])
@@ -76,8 +78,9 @@ class TypescriptCheckOptionsTest(MakeTest):
         self.assertTrue(any(arg.endswith("/node_modules/@yatool/prebuilder") for arg in commands))
 
     def test_legacy_typechecking_can_be_disabled(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "TS_TYPECHECK()\nNO_TS_TYPECHECK()")
-        graph = self.legacy_module_graph("TS_TSC", "-t")
+        graph = self.graph("-t")
         self.node(graph, "test-results/eslint/meta.json")
         self.assertFalse(any(path.endswith("/tsc_typecheck/meta.json") for node in graph["graph"] for path in node["outputs"]))
 
@@ -113,9 +116,10 @@ class TypescriptCheckOptionsTest(MakeTest):
         self.write("src/answer.test.ts", "export const value = 42;\n")
         for module, config, content in (("TS_TEST_JEST_FOR", "jest.config.js", "module.exports = {};\n"), ("TS_TEST_VITEST_FOR", "vitest.config.ts", "export default {};\n")):
             with self.subTest(module=module):
+                self.require_legacy_ts_module(module)
                 self.write(config, content)
                 self.write("tests/ya.make", f"{module}(RELATIVE ..)\nTS_TEST_SRCS(../src)\nEND()\n")
-                graph = self.legacy_module_graph(module, "-t")
+                graph = self.graph("-t")
                 tests = [node for node in graph["graph"] if any(path.endswith(".ts_test.fake") for path in node["outputs"])]
                 self.assertEqual(len(tests), 1)
                 self.assertIn(f"$(S)/{PROJECT}/{config}", tests[0]["inputs"])
@@ -160,7 +164,7 @@ class TypescriptCheckOptionsTest(MakeTest):
 
     def package(self, module, macros=""):
         self.write("ya.make", f"{module}()\nTS_BUILD_OUTPUTS(dist)\n{macros}\nEND()\n")
-        self.write("package.json", json.dumps({"name": "@e2e/check-options", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc", "check:strict!": "true"}}))
+        self.write("package.json", json.dumps({"name": "@e2e/check-options", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc", "check:strict!": "true"}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
         self.write("tsconfig.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist"}, "include": ["src/**/*.ts"]}))
         self.write(".eslintrc.js", "module.exports = {};\n")
@@ -183,26 +187,29 @@ class TypescriptCheckOptionsTest(MakeTest):
         self.assertIn("node_modules.layer", recipes)
 
     def test_legacy_stylelint_and_biome_checks_are_generated(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "TS_STYLELINT(stylelint.config.js)\nTS_BIOME(biome.json)")
         self.write("stylelint.config.js", "module.exports = {};\n")
         self.write("biome.json", "{}\n")
         self.write("src/style.css", "body { color: blue; }\n")
-        graph = self.legacy_module_graph("TS_TSC", "-t")
+        graph = self.graph("-t")
         for suite, command in (("ts_stylelint", "run_stylelint"), ("ts_biome", "run_biome")):
             with self.subTest(suite=suite):
                 args = [arg for cmd in self.node(graph, f"test-results/{suite}/meta.json")["cmds"] for arg in cmd["cmd_args"]]
                 self.assertIn(command, args)
 
     def test_legacy_typecheck_uses_the_default_tsconfig(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "TS_TYPECHECK()")
-        checked = self.node(self.legacy_module_graph("TS_TSC", "-t"), "test-results/tsc_typecheck/meta.json")
+        checked = self.node(self.graph("-t"), "test-results/tsc_typecheck/meta.json")
         args = [arg for command in checked["cmds"] for arg in command["cmd_args"]]
         self.assertIn("run_tsc_typecheck", args)
         self.assertEqual(args[args.index("--ts-config-path") + 1], "tsconfig.json")
 
     def test_legacy_checks_without_matching_sources_have_no_suite(self):
+        self.require_legacy_ts_module("TS_TSC")
         self.package("TS_TSC", "TS_STYLELINT(stylelint.config.js)")
         self.write("stylelint.config.js", "module.exports = {};\n")
-        graph = self.legacy_module_graph("TS_TSC", "-t")
+        graph = self.graph("-t")
         self.node(graph, "test-results/eslint/meta.json")
         self.assertFalse(any(path.endswith("/ts_stylelint/meta.json") for node in graph["graph"] for path in node["outputs"]))

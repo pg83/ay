@@ -15,6 +15,16 @@ from tst.make import autocheck
 
 PROJECT = "__ay_e2e__"
 CANONDATA = Path(__file__).parent / "canondata"
+TS_CONFIG = "build/conf/ts/ts.conf"
+TS_CONFIG_IMPORT = re.compile(r'^[ \t]*@import[ \t]+"\$\{CONF_ROOT\}/conf/ts/([^"\n]+)"', re.MULTILINE)
+LEGACY_TS_IMPORTS = {
+    "TS_TSC": "ts_tsc.conf",
+    "TS_VITE": "ts_vite.conf",
+    "TS_NEXT": "ts_next.conf",
+    "TS_RSPACK": "ts_rspack.conf",
+    "TS_TEST_JEST_FOR": "ts_test.conf",
+    "TS_TEST_VITEST_FOR": "ts_test.conf",
+}
 
 
 def xfail_on_ay(reason):
@@ -28,7 +38,7 @@ def xfail_on_ay(reason):
 
 @functools.cache
 def ts_resource_paths(arcadia):
-    conf = (arcadia / "build/conf/ts/ts.conf").read_text(encoding="utf-8")
+    conf = (arcadia / TS_CONFIG).read_text(encoding="utf-8")
     return dict(re.findall(r"^[ \t]*(ERM_PACKAGES_PATH|NODEJS_CATALOG_PATH)[ \t]*=[ \t]*([^#\s]+)", conf, re.MULTILINE))
 
 
@@ -40,9 +50,9 @@ def nodejs_catalog(arcadia):
     return json.loads((arcadia / paths["ERM_PACKAGES_PATH"]).read_text(encoding="utf-8"))["nodejs"]
 
 
-def nodejs_version():
+def nodejs_version(arcadia=None):
     """The tree's default Node.js; fixtures must not pin a version the tree may drop."""
-    return nodejs_catalog(Path(os.environ["AY_E2E_ARCADIA"]))["default"]
+    return nodejs_catalog(arcadia or Path(os.environ["AY_E2E_ARCADIA"]))["default"]
 
 
 def plain_stderr(result):
@@ -290,13 +300,15 @@ class MakeTest(unittest.TestCase):
     def graph(self, *flags, env=None):
         return self.read_graph(self.make(*flags, env=env))
 
-    def require_configured_module(self, module, result):
-        if result.returncode and f"unexpected command {module} outside of a module" in plain_stderr(result):
-            self.skipTest(f"{module} is absent from the active configuration")
-        return result
-
-    def legacy_module_graph(self, module, *flags):
-        return self.read_graph(self.require_configured_module(module, self.make(*flags)))
+    def require_legacy_ts_module(self, module):
+        """Select tests that exercise the original TypeScript declarations."""
+        path = LEGACY_TS_IMPORTS[module]
+        config = self.root / TS_CONFIG
+        if path in TS_CONFIG_IMPORT.findall(config.read_text(encoding="utf-8")):
+            definitions = (config.parent / path).read_text(encoding="utf-8")
+            if re.search(rf"^[ \t]*(?:module|multimodule)[ \t]+{module}\b", definitions, re.MULTILINE):
+                return
+        self.skipTest(f"{module} requires its declaration in the configured {path}")
 
     def read_graph(self, result):
         self.assertEqual(result.returncode, 0, f"{result.args!r}\n{result.stderr}")

@@ -9,9 +9,9 @@ NOTS_TARGET = "default-win-x86_64"
 
 
 class TypescriptTest(MakeTest):
-    def package(self, module, macros="", flags=(), prepare_only=False, files=("src", "dist"), legacy=False):
+    def package(self, module, macros="", flags=(), prepare_only=False, files=("src", "dist")):
         self.write("ya.make", f"{module}()\n{macros}\nEND()\n")
-        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": files, "scripts": {"nots:build": "tsc"}}))
+        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)}, "files": files, "scripts": {"nots:build": "tsc"}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n")
         self.write("tsconfig.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist", "target": "ES2022"}, "include": ["src/**/*.ts"]}))
         self.write(".eslintrc.js", "module.exports = {};\n")
@@ -19,7 +19,7 @@ class TypescriptTest(MakeTest):
         self.write("src/answer.ts", "export const answer = 42;\n")
         if prepare_only:
             return
-        graph = self.legacy_module_graph(module, *flags) if legacy else self.graph(*flags)
+        graph = self.graph(*flags)
         if not flags:
             self.assertIn(self.node(graph, "output.tar")["uid"], graph["result"])
         return graph
@@ -209,10 +209,12 @@ class TypescriptTest(MakeTest):
              "tsc --project tsconfig.json --incremental false --composite false --pretty && node build.js", ["dist", "extra"]),
         ):
             with self.subTest(module=module):
-                graph = self.package(module, macros, files=("src", *outputs), legacy=True)
+                self.require_legacy_ts_module(module)
+                graph = self.package(module, macros, files=("src", *outputs))
                 self.assert_build_command(graph, command, outputs)
 
     def test_legacy_rspack(self):
+        self.require_legacy_ts_module("TS_RSPACK")
         # TS_RSPACK defaults to rspack.config.js and the bundle output dir;
         # TS_RSPACK_CONFIG/TS_RSPACK_OUTPUT override them.
         self.write("rspack.config.js", "module.exports = {};\n")
@@ -222,7 +224,7 @@ class TypescriptTest(MakeTest):
             ("TS_RSPACK_CONFIG(rspack.config.ts)\nTS_RSPACK_OUTPUT(build extra)", "rspack --config rspack.config.ts", ["build", "extra"]),
         ):
             with self.subTest(macros=macros):
-                graph = self.package("TS_RSPACK", macros, files=("src", *outputs), legacy=True)
+                graph = self.package("TS_RSPACK", macros, files=("src", *outputs))
                 self.assert_build_command(graph, build_command, outputs)
 
     def test_node_modules_bundle(self):
