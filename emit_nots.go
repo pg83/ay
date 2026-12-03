@@ -619,7 +619,7 @@ func (e *EmitContext) notsRequirements() *Requirements {
 	return req
 }
 
-func (e *EmitContext) emitNotsNode(n NodeSpec) NodeRef {
+func (e *EmitContext) emitNotsNode(n NodeSpec, toolInputs ...VFS) NodeRef {
 	env := Environment{s: &e.frame.ifEnv}
 	tool := env.string(envNotsTool)
 
@@ -640,7 +640,17 @@ func (e *EmitContext) emitNotsNode(n NodeSpec) NodeRef {
 		}
 	}
 
-	ref := e.emitNode(n)
+	e.resolveNodeCodegenDeps(&n)
+
+	if len(toolInputs) != 0 {
+		// The host producers are already in ForeignDepRefs. Resolve only the
+		// other inputs in this platform's registry before adding the tools.
+		na := e.ctx.na
+		n.setRegularInputs(len(n.regularInputs()) + 1)
+		n.Inputs = na.inputList(na.vfsList(toolInputs...), n.Inputs...)
+	}
+
+	ref := e.ctx.emit.emitNodePtr(&n.Node)
 
 	for _, out := range n.Outputs {
 		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: n.Outputs[0]})
@@ -698,7 +708,7 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 		return &ModuleEmitResult{}
 	}
 
-	prepRef := e.emitNotsNode(p.node)
+	prepRef := e.emitNotsNode(p.node, p.state.ToolPath)
 
 	p.state.Globals = e.notsTestGlobals(p.state.Globals)
 
@@ -802,9 +812,6 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	peerInputs = dedup(peerInputs)
 
 	toolRef, toolPath := e.tool(e.notsToolDir(Environment{s: &e.frame.ifEnv}))
-	prepToolIndex := len(prepInputs)
-
-	prepInputs = append(prepInputs, toolPath)
 
 	if c.Hermetic || c.AutoProto {
 		prepInputs = append(prepInputs, peerInputs...)
@@ -890,8 +897,8 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	base, resources, _ := e.notsBaseArgs(globals)
 	argv := na.chunkList(na.anyList(toolPath.any()), base, na.anyList(appendInternAnys(nil, prepArgs)...))
 	cmd := Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources}
-	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(prepInputs...)), Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: na.inputList(prepInputs[:prepToolIndex], prepInputs[prepToolIndex+1:])}}
-	prep.input.foreignTool = toolPath
+	inputs := na.rootInputList(na.vfsList(prepInputs...))
+	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
 
 	for i, uri := range uris {
 		prep.Extra.ResourceURIs[i] = internStr(uri)
@@ -963,11 +970,11 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	toolRef, hasDeps := state.ToolRef, state.HasDependencies
 	autotar := buildScriptsAutotarGendirsPy
 	cmds := []Cmd{{CmdArgs: na.chunkList(na.anyList(wrapccPython3STR.any(), autotar.any(), strUnpack.any(), strExt.any(), strGentar.any())), Env: envVarsVCS, Cwd: build(dir).cwd()}}
-	inputs := append([]VFS{autotar, state.ToolPath}, prepOutputs...)
+	inputs := append([]VFS{autotar}, prepOutputs...)
 
 	inputs = append(inputs, peerInputs...)
 
-	buildFrom := append([]VFS{autotar}, inputs[2:]...)
+	buildFrom := slices.Clone(inputs)
 	buildLeaves := append(slices.Clone(peerInputs), prepOutputs...)
 	outputs := []VFS{output}
 
@@ -1018,13 +1025,15 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	outputs = append(outputs, build(dir, "/output.tar.uuid"))
 
 	foreignRefs := []NodeRef{toolRef}
+	toolInputs := []VFS{state.ToolPath}
 
 	if c.Kind == tokProtoLibrary {
 		protoArgs, protoInputs, protoRefs, protoLeaves, protocRef, protoGlobals := e.notsProtoInputs()
 		globals = append(globals, protoGlobals...)
 		foreignRefs = append(foreignRefs, protocRef)
+		toolInputs = append(toolInputs, protoInputs[0])
 		args = append(args, protoArgs...)
-		inputs = append(inputs, protoInputs...)
+		inputs = append(inputs, protoInputs[1:]...)
 		buildFrom = append(buildFrom, protoInputs[1:]...)
 		peerRefs = append(slices.Clone(peerRefs), protoRefs...)
 		inputs = append(inputs, protoLeaves...)
@@ -1086,8 +1095,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	}
 
 	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: usesPython3}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
-	n.input.foreignTool = state.ToolPath
-	ref := e.emitNotsNode(n)
+	ref := e.emitNotsNode(n, toolInputs...)
 	info := e.codegen.lookup(output)
 
 	builtState := *state
