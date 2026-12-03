@@ -1,0 +1,213 @@
+import hashlib
+import json
+
+from tst.make.lib import MakeTest, PROJECT
+
+
+class PythonResfsTest(MakeTest):
+    def setUp(self):
+        super().setUp()
+        if "macro _PY3_RESFS_PACK_SELECTIVE(" not in (self.root / "build/ymake.core.conf").read_text():
+            self.skipTest("the build configuration predates static Python resource packs")
+        self.write("empty.policy", "")
+        self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/empty.policy\n")
+
+    def python_graph(self, *flags):
+        return self.graph("--target-platform=default-linux-x86_64", "-k", *flags)
+
+    def selective_graph(self, *flags):
+        # A separate target keeps the graph available even if a backend rejects the modifier.
+        self.write("control/ya.make", "LIBRARY(control)\nSRCS(control.cpp)\nEND()\n")
+        self.write("control/control.cpp", "int answer() { return 42; }\n")
+        return self.python_graph(f"{PROJECT}/control", *flags)
+
+    def packs(self, graph):
+        return {
+            output: node
+            for node in graph["graph"]
+            for output in node["outputs"]
+            if output.startswith(f"$(B)/{PROJECT}/") and output.endswith(".pyres")
+        }
+
+    def command_args(self, node):
+        return [
+            arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)")
+            for command in node["cmds"]
+            for arg in command["cmd_args"]
+        ]
+
+    def namespace_record(self, path, namespaces):
+        record = f"{path}={namespaces}"
+        return f"py/namespace/{hashlib.md5(record.encode()).hexdigest()}/{record}"
+
+    def pack_path(self, flags, items, records):
+        digest = hashlib.md5(json.dumps([flags, items, records]).encode()).hexdigest()[:16]
+        return f"$(B)/{PROJECT}/pyres_{digest}.pyres"
+
+    def assert_pack(self, node, output, flags, items, inputs, paths, records, selective=False):
+        self.assertEqual(node["outputs"], [output])
+        self.assertEqual(node["kv"], {"p": "PR", "pc": "yellow", **({"selective_inputs": "yes"} if selective else {})})
+        self.assertEqual(node["env"]["PYTHONHASHSEED"], "0")
+        self.assertTrue(set(inputs) <= set(node["inputs"]))
+        tool, *args = self.command_args(node)
+        self.assertTrue(tool.endswith("/tools/pyres_pack/pyres_pack"), tool)
+        self.assertEqual(args, [
+            "--output", output, "--ya-start-command-file", *flags,
+            "--srcx", *(item[0] for item in items),
+            "--dest", *(item[1] for item in items),
+            "--src", *inputs,
+            "--srcpath", *paths,
+            *("--kv=" + record for record in records), "--ya-end-command-file",
+        ])
+
+    def test_default_packs_use_resource_order_and_content_boundaries(self):
+        self.write("ya.make", f"""PY3_LIBRARY()
+SRCDIR({PROJECT}/src)
+PY_SRCS(NAMESPACE mixed gamma.py beta.py alpha.py alias.py=custom.tone TOP_LEVEL bare.py)
+PY_SRCS(TOP_LEVEL z.py y.py i.py hhh.py h.py ggg.py g.py e.py d.py aaa.py)
+END()
+""")
+        sources = {
+            "bare": ("bare.py", "bare.py"),
+            "custom/tone": ("alias.py", "alias.py"),
+            "mixed/alpha": ("alpha.py", "alpha.py"),
+            "mixed/beta": ("beta.py", "beta.py"),
+            "mixed/gamma": ("gamma.py", "src/gamma.py"),
+            **{name: (name + ".py", name + ".py") for name in "aaa d e g ggg h hhh i y z".split()},
+        }
+        for _, path in sources.values():
+            self.write(path, "VALUE = 42\n")
+        graph = self.python_graph("-DPY3_RESFS_PACK_GROUP=2")
+        packs = self.packs(graph)
+        # The second call hits the size cap after eight names and ends with a tail.
+        groups = [
+            (["bare"], [
+                self.namespace_record(PROJECT, ".:mixed."),
+                self.namespace_record(f"{PROJECT}/src", "mixed."),
+            ]),
+            (["custom/tone", "mixed/alpha"], []),
+            (["mixed/beta"], []),
+            (["mixed/gamma"], []),
+            ("aaa d e g ggg h hhh i".split(), [self.namespace_record(PROJECT, ".")]),
+            (["y", "z"], []),
+        ]
+        expected = {}
+        for names, records in groups:
+            paths = [f"{PROJECT}/{sources[name][1]}" for name in names]
+            items = [(path + "-", f"py/{name}.py", sources[name][0]) for name, path in zip(names, paths)]
+            output = self.pack_path([], items, records)
+            expected[output] = (items, paths, records)
+        self.assertEqual(packs.keys(), expected.keys(), "expected six content-named .pyres producers")
+        for output, (items, paths, records) in expected.items():
+            self.assert_pack(packs[output], output, [], items, ["$(S)/" + path for path in paths], paths, records)
+            self.assertIn(packs[output]["uid"], graph["result"])
+        self.assertFalse(any(path.endswith(".yapyc3") and path.startswith(f"$(B)/{PROJECT}/")
+                             for node in graph["graph"] for path in node["outputs"]))
+
+    def test_selective_packs_keep_generated_input_producers(self):
+        self.write("ya.make", f"""PY3_LIBRARY()
+RUN_PYTHON3(generate.py direct.py found/search.py rooted.py OUT_NOAUTO direct.py found/search.py rooted.py)
+SRCDIR(${{ARCADIA_BUILD_ROOT}}/{PROJECT}/found)
+PY_SRCS(${{BINDIR}}/direct.py=direct search.py=search ${{ARCADIA_BUILD_ROOT}}/{PROJECT}/rooted.py=rooted SELECTIVE_INPUTS)
+PY_SRCS(TOP_LEVEL plain.py)
+END()
+""")
+        self.write("generate.py", """from pathlib import Path
+import sys
+
+for filename in sys.argv[1:]:
+    output = Path(filename)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text('VALUE = 42\\n')
+""")
+        self.write("plain.py", "VALUE = 42\n")
+        graph = self.selective_graph("-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1", "-DPYBUILD_NO_PY=yes")
+        packs = self.packs(graph)
+        self.assertEqual(len(packs), 4, "expected one .pyres producer per source")
+        generated = self.node(graph, "direct.py")
+        flags = ["--no-py"]
+        for path, dest, token, source_name in [
+            ("direct.py", "direct", "${BINDIR}/direct.py", f"{PROJECT}/direct.py"),
+            ("rooted.py", "rooted", f"${{ARCADIA_BUILD_ROOT}}/{PROJECT}/rooted.py", f"{PROJECT}/rooted.py"),
+            ("found/search.py", "search", "search.py", "search.py"),
+        ]:
+            with self.subTest(path=path):
+                root_relative = f"{PROJECT}/{path}"
+                items = [(source_name + "-", f"py/{dest}.py", token)]
+                output = self.pack_path(flags, items, [])
+                self.assertIn(output, packs)
+                node = packs[output]
+                self.assertIn(generated["uid"], node["deps"])
+                self.assert_pack(node, output, flags, items, [f"$(B)/{root_relative}"], [root_relative], [], selective=True)
+                self.assertEqual({p for p in node["inputs"] if f"/{PROJECT}/" in p}, {
+                    f"$(B)/{root_relative}", f"$(B)/{PROJECT}/direct.py",
+                })
+        records = [self.namespace_record(PROJECT, ".")]
+        items = [(f"{PROJECT}/plain.py-", "py/plain.py", "plain.py")]
+        output = self.pack_path(flags, items, records)
+        self.assertIn(output, packs)
+        self.assert_pack(packs[output], output, flags, items, [f"$(S)/{PROJECT}/plain.py"], [f"{PROJECT}/plain.py"], records)
+
+    def test_external_sources_keep_metadata_and_generated_sources_pack_without_bytecode(self):
+        self.write("ya.make", """PY3_LIBRARY()
+COPY_FILE(template.py generated.py)
+PY_SRCS(NAMESPACE external source.py generated.py)
+END()
+""")
+        for name in ("source.py", "template.py"):
+            self.write(name, "VALUE = 42\n")
+        graph = self.python_graph("-DEXTERNAL_PY_FILES=yes", "-DPYBUILD_NO_PYC=yes")
+        flags = ["--no-pyc"]
+        items = [("generated.py-", "py/external/generated.py", "generated.py")]
+        records = [self.namespace_record(PROJECT, "external.")]
+        output = self.pack_path(flags, items, records)
+        packs = self.packs(graph)
+        self.assertEqual(packs.keys(), {output})
+        self.assert_pack(packs[output], output, flags, items, [f"$(B)/{PROJECT}/generated.py"], [f"{PROJECT}/generated.py"], records)
+        self.assertIn(packs[output]["uid"], graph["result"])
+        self.assertNotIn(f"$(S)/{PROJECT}/source.py", packs[output]["inputs"])
+        self.assertIn(self.node(graph, "generated.py")["uid"], packs[output]["deps"])
+        arguments = [arg for node in graph["graph"] for arg in self.command_args(node)]
+        self.assertIn(f"resfs/src/resfs/file/py/external/source.py={PROJECT}/source.py", arguments)
+
+    def test_proto_and_swig_generated_sources_follow_their_own_py_srcs_calls(self):
+        self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(TOP_LEVEL answer.proto second.proto SWIG_CPP api.swg)\nEND()\n")
+        for name in ("answer", "second"):
+            self.write(name + ".proto", f'syntax = "proto3"; message {name.title()} {{ int32 value = 1; }}\n')
+        self.write("api.swg", '%module api\n%inline %{ int answer(void) { return 42; } %}\n')
+        graph = self.python_graph("-DPY3_RESFS_PACK_GROUP=1024")
+        packs = self.packs(graph)
+        self.assertEqual(len(packs), 2, "expected separate .pyres producers for SWIG and the proto batch")
+        for sources in [[("api.py", "api.py")], [
+            ("answer__intpy3___pb2.py", "answer_pb2.py"), ("second__intpy3___pb2.py", "second_pb2.py"),
+        ]]:
+            paths = [f"{PROJECT}/{path}" for path, _ in sources]
+            items = [(path + "-", "py/" + dest, "${ARCADIA_BUILD_ROOT}/" + path) for path, (_, dest) in zip(paths, sources)]
+            output = self.pack_path([], items, [])
+            self.assertIn(output, packs)
+            node = packs[output]
+            self.assert_pack(node, output, [], items, ["$(B)/" + path for path in paths], paths, [])
+            self.assertIn(node["uid"], graph["result"])
+            for path, _ in sources:
+                self.assertIn(self.node(graph, path)["uid"], node["deps"])
+
+    def test_selective_bytecode_is_scoped_to_its_call_when_static_packs_are_off(self):
+        self.write("ya.make", """PY3_LIBRARY()
+COPY_FILE(template.py generated.py)
+PY_SRCS(marked.py generated.py SELECTIVE_INPUTS)
+PY_SRCS(plain.py)
+END()
+""")
+        for name in ("marked.py", "plain.py", "template.py"):
+            self.write(name, "VALUE = 42\n")
+        graph = self.selective_graph("-DPY3_RESFS_STATIC=no")
+        self.assertFalse(self.packs(graph))
+        for name in ("marked", "generated", "plain"):
+            with self.subTest(name=name):
+                compiled = self.node(graph, name + ".py.yapyc3")
+                expected = None if name == "plain" else "yes"
+                self.assertEqual(compiled["kv"].get("selective_inputs"), expected)
+                path = f"$(B)/{PROJECT}/generated.py" if name == "generated" else f"$(S)/{PROJECT}/{name}.py"
+                self.assertIn(path, compiled["inputs"])
+                if name == "generated":
+                    self.assertIn(self.node(graph, "generated.py")["uid"], compiled["deps"])
