@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 
 from tst.make.lib import MakeTest, PROJECT
 
@@ -255,6 +256,69 @@ END()
         link = self.node(graph, "answer")
         self.assertIn(pack["uid"], link["deps"])
         self.assertEqual(set(graph["result"]), {link["uid"]})
+
+    def test_program_uses_only_configured_variants(self):
+        path = "build/conf/python.conf"
+        conf, replaced = re.subn(
+            r"(?ms)^multimodule PY3_PROGRAM \{.*?^\}",
+            "multimodule PY3_PROGRAM {\n    module PY3_BIN: PY3_PROGRAM_BIN {\n    }\n}",
+            (self.root / path).read_text(),
+        )
+        self.assertEqual(replaced, 1)
+        self.write_tree(path, conf)
+        self.write("ya.make", "PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nSRCS(native.cpp)\nEND()\n")
+        self.write("main.py", "def main():\n    return 0\n")
+        self.write("native.cpp", "int value() { return 42; }\n")
+        graph = self.python_graph()
+        self.assertEqual(
+            [output for node in graph["graph"] if node["uid"] in graph["result"] for output in node["outputs"]],
+            [f"$(B)/{PROJECT}/answer"],
+        )
+
+    def test_program_respects_configured_submodule_exclusion(self):
+        self.write("ya.make", "PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nEND()\n")
+        self.write("main.py", "def main():\n    return 0\n")
+        graph = self.python_graph("-DEXCLUDE_SUBMODULES=PY3_BIN_LIB")
+        self.assertFalse(self.packs(graph))
+        self.assertEqual(set(graph["result"]), {self.node(graph, "answer")["uid"]})
+
+    def test_program_respects_the_library_variants_default_tag_selection(self):
+        path = "build/conf/python.conf"
+        conf = (self.root / path).read_text()
+        library = "module PY3_BIN_LIB: PY3_LIBRARY {"
+        self.assertIn(library, conf)
+        self.write_tree(path, conf.replace(library, library + "\n        .INCLUDE_TAG=no", 1))
+        self.write("main.py", "def main():\n    return 0\n")
+        for tags in ("", "ONLY_TAGS(PY3_BIN PY3_BIN_LIB)"):
+            with self.subTest(tags=tags):
+                self.write("ya.make", f"PY3_PROGRAM(answer)\n{tags}\nPY_SRCS(MAIN main.py)\nEND()\n")
+                graph = self.python_graph()
+                link = self.node(graph, "answer")
+                packs = self.packs(graph)
+                expected = {link["uid"]}
+                if tags:
+                    pack, = packs.values()
+                    self.assertIn(pack["uid"], link["deps"])
+                    expected.add(pack["uid"])
+                else:
+                    self.assertFalse(packs)
+                self.assertEqual(set(graph["result"]), expected)
+
+    def test_only_tags_keeps_just_the_selected_python_program_variant(self):
+        self.write("main.py", "def main():\n    return 0\n")
+        self.write("native.cpp", "int value() { return 42; }\n")
+        for tag in ("PY3_BIN", "PY3_BIN_LIB"):
+            with self.subTest(tag=tag):
+                self.write("ya.make", f"PY3_PROGRAM(answer)\nONLY_TAGS({tag})\nPY_SRCS(MAIN main.py)\nSRCS(native.cpp)\nEND()\n")
+                graph = self.python_graph()
+                packs = self.packs(graph)
+                if tag == "PY3_BIN":
+                    self.assertFalse(packs)
+                    expected = {self.node(graph, "answer")["uid"]}
+                else:
+                    pack, = packs.values()
+                    expected = {self.node(graph, "libpy3answer.a")["uid"], pack["uid"]}
+                self.assertEqual(set(graph["result"]), expected)
 
     def test_program_library_variant_exports_legacy_global_archive(self):
         self.write("ya.make", "PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nEND()\n")
