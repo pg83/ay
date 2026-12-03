@@ -97,7 +97,7 @@ var pluginMacroNames = map[STR]bool{
 	internStr("_CHECK_RUN_JAVA_PROG_CLASSPATH"):             true,
 	internStr("_CONTRIB_MODULE_HOOKS"):                      true,
 	internStr("_DEPENDS_ON_MOD"):                            true,
-	internStr("_ESCAPE_SPACES"):                             true,
+	strEscapeSpaces:                                         true,
 	internStr("_FILL_JAR_COPY_RESOURCES_CMD"):               true,
 	internStr("_FILL_JAR_GEN_SRCS"):                         true,
 	internStr("_FILTER_PY_COVERAGE"):                        true,

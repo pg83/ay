@@ -21,14 +21,13 @@ const (
 )
 
 type NotsModule struct {
-	PackageSources      []VFS
 	Checks              []NotsCheck
 	TestDirs            []string
 	TestConfig          string
 	DependsOnBuild      bool
 	Kind                TOK
 	Prepare             bool
-	UsePackageGlob      bool
+	ConfiguredInputs    bool
 	AfterBuildCommand   string
 	Hermetic            bool
 	LocalCLI            bool
@@ -90,8 +89,11 @@ func isNotsLegacyModule(name TOK) bool {
 func newNotsModule(kind TOK, language Language, env Environment, conf *Conf) *NotsModule {
 	c := &NotsModule{Kind: kind, Configs: []string{"tsconfig.json"}, Prepare: language == LangTSPrepare}
 
-	c.UsePackageGlob = kind == tokTsPackage && !c.Prepare && conf.alias(strSetTsInputs) != nil
-	c.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
+	c.ConfiguredInputs = (kind == tokTsPackage || kind == tokTsLibrary) && !c.Prepare && conf.alias(strTsLibraryEpilogue) != nil
+
+	if !c.ConfiguredInputs {
+		c.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
+	}
 
 	switch kind {
 	case tokProtoLibrary:
@@ -275,12 +277,25 @@ func applyNotsStmt(v UnknownStmt, c *NotsModule, env Environment) bool {
 	case "TS_BUILD_OUTPUTS", "TS_NEXT_OUTPUT", "TS_VITE_OUTPUT", "VITE_OUTPUT", "TS_RSPACK_OUTPUT":
 		c.Outputs = args
 
-		// The package glob reads the variables set by the configured macro.
-		return !c.UsePackageGlob || name != "TS_BUILD_OUTPUTS"
+		// The library epilogue reads the variables set by the configured macro.
+		return !c.ConfiguredInputs || name != "TS_BUILD_OUTPUTS"
 	case "TS_EXCLUDE_FILES_GLOB":
-		c.Excludes = append(c.Excludes, args...)
+		if c.ConfiguredInputs {
+			return false
+		}
 
-		return !c.UsePackageGlob
+		c.Excludes = append(c.Excludes, args...)
+	case "_ESCAPE_SPACES":
+		if !c.ConfiguredInputs || len(args) != 1 {
+			return false
+		}
+
+		id := internEnvSTR(v.Args[0].str())
+		raw := env.string(id)
+
+		if value := notsEscapeSpaces(raw); value != raw {
+			env.setString(id, value)
+		}
 	case "TS_CONFIG":
 		c.Configs = args
 		c.ConfigChanged = true
@@ -1024,7 +1039,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		args = append(args, "--exclude-globs")
 		args = append(args, c.BaseExcludes...)
 
-		if c.PackageSources == nil {
+		if !c.ConfiguredInputs {
 			args = append(args, c.Excludes...)
 		}
 
@@ -1089,14 +1104,101 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	return result
 }
 
+func notsEscapeSpaces(value string) string {
+	const root = "${ARCADIA_ROOT}/"
+
+	var escaped strings.Builder
+
+	if !strings.HasPrefix(value, root) {
+		escaped.WriteString(root)
+	}
+
+	start := 0
+
+	for i := 0; i < len(value); i++ {
+		// The root prefix after a space starts the next entry.
+		if value[i] == ' ' && !strings.HasPrefix(value[i+1:], root) {
+			escaped.WriteString(value[start:i])
+			escaped.WriteString(`\ `)
+			start = i + 1
+		}
+	}
+
+	if escaped.Len() == 0 {
+		return value
+	}
+
+	escaped.WriteString(value[start:])
+
+	return escaped.String()
+}
+
 func (e *EmitContext) notsBuildFiles(dir string) []VFS {
 	c := e.d.nots
 
-	if c.PackageSources != nil {
-		return c.PackageSources
+	if !c.ConfiguredInputs {
+		return e.notsFiles(dir, c.Outputs, c.Excludes)
 	}
 
-	return e.notsFiles(dir, c.Outputs, c.Excludes)
+	env := Environment{s: &e.frame.ifEnv}
+	value := env.expandVariable(env.string(envTsGlobFiles))
+
+	if value == "" {
+		return nil
+	}
+
+	files := make([]VFS, 0, strings.Count(value, " ")+1)
+
+	producersDeclared := false
+	declareProducers := func() {
+		if !producersDeclared {
+			producersDeclared = true
+			e.emitDeclaredProducers(nil)
+		}
+	}
+
+	add := func(word string) {
+		file, rooted := moduleRootedVFS(dir, word)
+
+		if !rooted {
+			resolved := resolveSource(e.ctx, e.instance, word, e.d.srcDirs)
+			file = resolved.withGenerated(e.codegen, word, e.d.srcDirs)
+
+			if file.isSource() && !resolved.Existing {
+				declareProducers()
+				file = resolved.withGenerated(e.codegen, word, e.d.srcDirs)
+			}
+		} else if file.isBuild() && e.codegen.lookup(file) == nil {
+			declareProducers()
+
+			if e.codegen.lookup(file) == nil {
+				e.ctx.onWarn(Warn{Kind: WarnMissingProducer, Where: makeFileWhere(dir), Error: "cannot find source file: " + ymakeVFS(file)})
+			}
+		}
+
+		if file.isSource() && (file == srcRootDirVFS || file.relString() == ".") {
+			e.ctx.onWarn(Warn{
+				Kind: WarnMisconfiguration, Where: makeFileWhere(dir),
+				Error: "input dependency in [unspecified macro] $L/TEXT/$S points to a directory and cannot be processed. Please provide a file path instead.",
+			})
+
+			return
+		}
+
+		files = append(files, file)
+	}
+
+	if strings.ContainsAny(value, `\'"`) {
+		eachQuotedWord(value, 0, func(word STR) { add(word.string()) })
+	} else {
+		for word := range strings.FieldsFuncSeq(value, func(r rune) bool {
+			return r == ' ' || r == '\t' || r == '\r' || r == '\n'
+		}) {
+			add(word)
+		}
+	}
+
+	return files
 }
 
 func (e *EmitContext) emitNotsTest() *ModuleEmitResult {

@@ -1572,6 +1572,11 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+
+	if d.nots != nil && d.nots.ConfiguredInputs {
+		d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strTsLibraryEpilogue}, env, onWarn, platform)
+	}
+
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	d.pythonLint.bind(env)
 	d.finishResourcePeerPolicy()
@@ -1581,16 +1586,12 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
 		}
 
+		if d.nots.ConfiguredInputs {
+			d.nots.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
+		}
+
 		d.nots.finish(env, report)
 		d.nots.configureErrors(ctx, modulePath, d.moduleStmt, env, report)
-
-		if d.nots.UsePackageGlob {
-			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strSetTsInputs}, env, onWarn, platform)
-
-			if d.nots.PackageSources != nil {
-				d.nots.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
-			}
-		}
 	}
 
 	d.unit.HashTag = env.str(envMODULE_TAG)
@@ -1828,6 +1829,13 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 }
 
 func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
+	if call.Raw == strEscapeSpaces && d.nots != nil && d.nots.ConfiguredInputs {
+		// The plugin sees all the assignments made while configuring the module.
+		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
+
+		return
+	}
+
 	if macro := platform.conf.alias(platform.conf.moduleAlias(d.confModule, call.Raw)); macro != nil {
 		platform.conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if !baseMacro(callee) && !dirStatement(callee) {
@@ -3871,17 +3879,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokGolaunchSrcs, tokGolaunchSrcdir, tokRuntimePeerdir, tokResourcePeerdir, tokGolaunchFunction, tokGolaunchOverride, tokNoGolaunchSrcs, tokGenerateGolaunchCallbacks, tokGolaunchCompositeComps:
 		applyMlaunchStmt(modulePath, v, env, d)
 	case tokGlob, tokLateGlob:
-		files := applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
-
-		if c := d.nots; c != nil && c.UsePackageGlob && len(v.Args) != 0 && v.Args[0].str() == strTsGlobFiles {
-			c.PackageSources = make([]VFS, len(files))
-
-			for i, file := range files {
-				c.PackageSources[i] = source(strings.TrimPrefix(file, "${ARCADIA_ROOT}/"))
-			}
-
-			slices.SortFunc(c.PackageSources, func(a, b VFS) int { return strings.Compare(a.relString(), b.relString()) })
-		}
+		applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
 	case tokAddCustomExplicitLinterCheck:
 		d.collectCustomStyle(modulePath, v.Args, env)
 	case tokSdcDiagsSplitGeneratorV3:

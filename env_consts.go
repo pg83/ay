@@ -404,6 +404,7 @@ var (
 	envTsBuildEnvDefaultsListSep              = internEnv("TS_BUILD_ENV_DEFAULTS_LIST_SEP")
 	envTsBuildEnvFor                          = internEnv("TS_BUILD_ENV_FOR")
 	envTsDisableHermeticNodeModules           = internEnv("TS_DISABLE_HERMETIC_NODE_MODULES")
+	envTsGlobFiles                            = internEnv("_TS_GLOB_FILES")
 	envTsHermeticNodeModules                  = internEnv("TS_HERMETIC_NODE_MODULES")
 	envTsLegacyFacade                         = internEnv("_TS_LEGACY_FACADE")
 	envTsLocalCli                             = internEnv("TS_LOCAL_CLI")
