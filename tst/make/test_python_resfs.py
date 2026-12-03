@@ -320,6 +320,22 @@ END()
                     expected = {self.node(graph, "libpy3answer.a")["uid"], pack["uid"]}
                 self.assertEqual(set(graph["result"]), expected)
 
+    def test_only_tags_uses_the_first_configured_variant(self):
+        self.write("ya.make", """PY3_PROGRAM(answer)
+IF (MODULE_TAG == PY3_BIN_LIB)
+    ONLY_TAGS(PY3_BIN_LIB)
+ENDIF()
+PY_SRCS(MAIN main.py)
+SRCS(native.cpp)
+END()
+""")
+        self.write("main.py", "def main():\n    return 0\n")
+        self.write("native.cpp", "int value() { return 42; }\n")
+        graph = self.python_graph()
+        pack, = self.packs(graph).values()
+        archive = self.node(graph, "libpy3answer.a")
+        self.assertEqual(set(graph["result"]), {pack["uid"], archive["uid"]})
+
     def test_program_library_variant_exports_legacy_global_archive(self):
         self.write("ya.make", "PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nEND()\n")
         self.write("main.py", "def main():\n    return 0\n")
