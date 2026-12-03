@@ -5291,7 +5291,7 @@ func moduleAssignsLang(name TOK) bool {
 }
 
 func pythonSourceModuleType(name TOK) STR {
-	if name == tokGoDll || isDllModuleType(name) {
+	if name == tokGoDll || name != tokSoProgram && isDllModuleType(name) {
 		return kwDLL
 	}
 

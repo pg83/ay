@@ -943,11 +943,11 @@ func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
 }
 
 func picTransition(name TOK) bool {
-	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || name == tokYqlPythonUdf || name == tokYqlPython3Udf || name == tokDynamicLibrary
+	return name == tokDll || name == tokSoProgram || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || name == tokYqlPythonUdf || name == tokYqlPython3Udf || name == tokDynamicLibrary
 }
 
 func isDllModuleType(name TOK) bool {
-	return name == tokDll || name == tokDllTool || isPythonDllModule(name)
+	return name == tokDll || name == tokDllTool || name == tokSoProgram || isPythonDllModule(name)
 }
 
 func isLinkingModuleType(name TOK) bool {
@@ -2989,7 +2989,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		if isDllModuleType(d.moduleStmt.Name) {
 			binaryName = dllOutputName(instance, d.moduleStmt)
-			dyn = &DynLibLink{soname: binaryName}
+			dyn = &DynLibLink{soname: binaryName, executable: d.moduleStmt.Name == tokSoProgram}
 
 			if version := dllModuleVersion(d.moduleStmt); version != "" {
 				dyn.soname += version

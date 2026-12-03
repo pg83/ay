@@ -161,8 +161,22 @@ func (e *EmitContext) collectPeerModuleGlobals() {
 	e.moduleGlobalInputs = e.ctx.na.dedupClosure(nil, inputs)
 }
 
-func (e *EmitContext) collectModuleGlobalSource(src ANY) bool {
+func (e *EmitContext) collectModuleGlobalSource(meta SrcMeta) bool {
+	src := meta.Source
+
 	switch path.Ext(src.string()) {
+	case ".pyres":
+		input := meta.Resolved.Path
+
+		if input.isSource() && !meta.Resolved.Existing {
+			return false
+		}
+
+		e.requireProducedInput("GLOBAL_SRCS", src.string(), input)
+		e.moduleGlobals = append(e.moduleGlobals, input)
+		e.moduleGlobalInputs = append(e.moduleGlobalInputs, input)
+
+		return true
 	case ".a", ".lib", ".mf", ".supp", ".sbom", ".ld", ".sdcmeta", ".pyplugin":
 	default:
 		return false
@@ -283,16 +297,19 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, includes, globals, e.moduleGlobalInputs, cythonIncludes, passPeers)
 }
 
-func (e *EmitContext) globalPlugins() []VFS {
-	var plugins []VFS
-
+func (e *EmitContext) linkerPluginPaths(includeInputs bool) (plugins, inputs []VFS) {
 	for _, input := range e.moduleGlobals {
-		if path.Ext(input.relString()) == ".pyplugin" {
+		switch path.Ext(input.relString()) {
+		case ".pyplugin":
 			plugins = append(plugins, input)
+		case ".pyres":
+			if includeInputs {
+				inputs = append(inputs, input)
+			}
 		}
 	}
 
-	return plugins
+	return plugins, inputs
 }
 
 func (e *EmitContext) emitLDPlugins() {

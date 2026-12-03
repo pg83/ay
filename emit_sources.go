@@ -176,7 +176,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			return
 		}
 
-		if meta.Global && e.collectModuleGlobalSource(src) {
+		if meta.Global && e.collectModuleGlobalSource(meta) {
 			return
 		}
 
