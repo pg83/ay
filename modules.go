@@ -1034,7 +1034,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	d.test.validateData = resourceValidationEnabled(env)
 
 	if len(d.cythonCpp) > 0 {
-		d.cythonOptions = internAnys(strings.Fields(env.string(envCythonOptions)))
+		d.bindCythonCommands(ctx, instance, env, onWarn)
 	}
 
 	d.collectPythonStyleChecks(env)

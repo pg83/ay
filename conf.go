@@ -2799,6 +2799,14 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		f.lintersOK = append(f.lintersOK, key)
 	}
 
+	if specialized {
+		for _, call := range calls {
+			if call.name == kwPEERDIR {
+				body.peerdir += " " + call.args.string()
+			}
+		}
+	}
+
 	if body.cmd != "" || body.peerdir != "" || body.addincl != "" {
 		command := key.string()
 

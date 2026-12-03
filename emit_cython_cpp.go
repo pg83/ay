@@ -1,8 +1,9 @@
 package main
 
-import ()
-
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var (
 	cythonCppKV          = KV{P: pkCY, PC: pcYellow}
@@ -142,6 +143,116 @@ type CythonStmt struct {
 	ApiHeader   bool
 	Pxd         string
 	Seq         int
+	Tool        *CythonToolCommand
+}
+
+type CythonToolCommand struct {
+	dir    ARG
+	args   []ANY
+	suffix string
+}
+
+func bindCythonTool(env Environment, platform *Platform, run string) *CythonToolCommand {
+	command := strings.TrimSpace(env.expandVariable(run))
+
+	if !strings.HasPrefix(command, "${") {
+		return nil
+	}
+
+	tool, ok := scanMacroRef(command, 0, true)
+
+	if !ok || tool.flags&modTool == 0 {
+		return nil
+	}
+
+	args := command[tool.end:]
+
+	if !env.hasBindingID(internEnv("TARGET_PLATFORM")) {
+		target := strings.ToUpper(string(platform.OS))
+
+		if platform.windows() {
+			target = "WINDOWS"
+		}
+
+		args = env.subst(args, []confMacroBinding{{name: internStr("TARGET_PLATFORM"), values: []ANY{internAny(target)}, bound: true}}, nil)
+	}
+
+	return &CythonToolCommand{
+		dir:    internArg(env.expandVariable(tool.name)),
+		args:   configuredCompilerFlags(args+" $CYTHON_OPTIONS", env),
+		suffix: env.string(internEnv("CYTHON_SUFFIX")),
+	}
+}
+
+func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {
+	d.cythonOptions = internAnys(strings.Fields(env.string(envCythonOptions)))
+
+	var bound [2]bool
+	var tools [2]*CythonToolCommand
+	var seen []STR
+
+	modulePath := instance.Path.relString()
+	platform := instance.Platform
+
+	for _, stmt := range d.cythonCpp {
+		variant := btoi(stmt.Header)
+
+		if !bound[variant] {
+			run := "$RUN_CYTHON_SCRIPT"
+
+			if stmt.Header {
+				run = "$RUN_CYTHON_SCRIPT_H"
+			}
+
+			tools[variant] = bindCythonTool(env, platform, run)
+			bound[variant] = true
+		}
+
+		stmt.Tool = tools[variant]
+
+		// Explicit BUILDWITH_CYTHON calls already contribute their directories
+		// through ordinary macro expansion. Model the calls made by SRCS and PY_SRCS.
+		if stmt.Tool == nil || stmt.Native == nil && !stmt.InitialPath {
+			continue
+		}
+
+		name := stmt.configuredMacro()
+
+		if slices.Contains(seen, name) {
+			continue
+		}
+
+		seen = append(seen, name)
+
+		if macro := platform.conf.alias(name); macro != nil {
+			src := internAny(stmt.Src)
+
+			d.bodyDirCall(ctx, modulePath, instance.Kind, instance.Language, name, macro, []ANY{src, src}, env, onWarn, platform)
+		}
+
+		d.statementCommandDirs(ctx, modulePath, instance.Kind, instance.Language, &UnknownStmt{Raw: name}, env, onWarn, platform)
+	}
+}
+
+func (stmt *CythonStmt) configuredMacro() STR {
+	if stmt.Native != nil {
+		return internStr("_SRC:pyx")
+	}
+
+	name := "_BUILDWITH_CYTHON_CPP"
+
+	if stmt.CMode {
+		name = "_BUILDWITH_CYTHON_C"
+	}
+
+	switch {
+	case stmt.ApiHeader:
+		return internV(name, "_API_H")
+	case stmt.Header:
+		return internV(name, "_H")
+	default:
+		return internV(name, "_DEP")
+	}
 }
 
 type CythonStmtPlan struct {
@@ -152,6 +263,7 @@ type CythonStmtPlan struct {
 	headerVFS         []VFS
 	cyRef             NodeRef
 	toolInputs        []VFS
+	toolRefs          []NodeRef
 	emittedInputs     []VFS
 	infos             []*GeneratedFileInfo
 }
@@ -167,20 +279,24 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 
 	for _, stmt := range d.cythonCpp {
 		generatedExplicit := stmt.Generated != nil
+		legacyPy2Suffix := d.usePython2
+
+		if stmt.Native != nil {
+			legacyPy2Suffix = !d.usePython3 && !stmt.Python3
+		}
+
 		cythonSuffix := ""
 
-		if d.usePython2 {
+		if stmt.Tool != nil {
+			cythonSuffix = stmt.Tool.suffix
+		} else if legacyPy2Suffix {
 			cythonSuffix = ".py2"
 		}
 
 		generated := stmt.Src + d.cc.objSufDot() + cythonSuffix + cythonOutExt(stmt.CMode)
 
 		if stmt.Native != nil {
-			generated = e.moduleSourceRel(stmt.Native.Source) + d.cc.objSufDot() + ".cpp"
-
-			if !d.usePython3 && !stmt.Python3 {
-				generated = e.moduleSourceRel(stmt.Native.Source) + d.cc.objSufDot() + ".py2.cpp"
-			}
+			generated = e.moduleSourceRel(stmt.Native.Source) + d.cc.objSufDot() + cythonSuffix + ".cpp"
 		}
 
 		if stmt.Header {
@@ -211,8 +327,18 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 			}
 		}
 
-		usePy2 := d.usePython2 || stmt.Native != nil && !d.usePython3 && !stmt.Python3
-		toolInputs, emittedInputs := cythonCppInducedInputs(stmt.CMode, usePy2)
+		var toolInputs, emittedInputs []VFS
+		var toolRefs []NodeRef
+
+		if stmt.Tool != nil {
+			ref, bin := e.tool(stmt.Tool.dir)
+
+			toolInputs = ctx.na.vfsList(bin)
+			toolRefs = ctx.na.refList(ref)
+		} else {
+			toolInputs, emittedInputs = cythonCppInducedInputs(stmt.CMode, stmt.usesPython2(d))
+		}
+
 		cyRef := ctx.emit.reserve()
 
 		var infos []*GeneratedFileInfo
@@ -232,6 +358,7 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 				infos = append(infos, e.register(GeneratedFileSpec{
 					OutputPath:      h,
 					ProducerRef:     cyRef,
+					GeneratorRefs:   toolRefs,
 					ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: headerParsed},
 					ProducerMainOut: generatedVFS,
 				}))
@@ -245,6 +372,7 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 			headerVFS:         headerVFS,
 			cyRef:             cyRef,
 			toolInputs:        toolInputs,
+			toolRefs:          toolRefs,
 			emittedInputs:     emittedInputs,
 			infos:             infos,
 		})
@@ -311,17 +439,28 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			sourceFlags = stmt.Native.Compile.CFlags
 		}
 
-		cmdArgs := na.anys.alloc(11 + len(d.cythonOptions) + len(stmt.Options) + len(stmt.Directives) + len(d.cythonAddIncl) + len(e.peers.CythonInclude) + len(sourceFlags))[:0]
+		options := d.cythonOptions
 
-		cmdArgs = append(cmdArgs, d.tc.Python3)
-
-		if d.usePython2 || stmt.Native != nil && !d.usePython3 && !stmt.Python3 {
-			cmdArgs = append(cmdArgs, argSContribToolsCythonPy2CythonPy.any())
-		} else {
-			cmdArgs = append(cmdArgs, argSContribToolsCythonCythonPy.any())
+		if stmt.Tool != nil {
+			options = stmt.Tool.args
 		}
 
-		cmdArgs = append(cmdArgs, d.cythonOptions...)
+		cmdArgs := na.anys.alloc(11 + len(options) + len(stmt.Options) + len(stmt.Directives) + len(d.cythonAddIncl) + len(e.peers.CythonInclude) + len(sourceFlags))[:0]
+		legacyTool := stmt.Tool == nil
+
+		if legacyTool {
+			cmdArgs = append(cmdArgs, d.tc.Python3)
+
+			if stmt.usesPython2(d) {
+				cmdArgs = append(cmdArgs, argSContribToolsCythonPy2CythonPy.any())
+			} else {
+				cmdArgs = append(cmdArgs, argSContribToolsCythonCythonPy.any())
+			}
+		} else {
+			cmdArgs = append(cmdArgs, p.toolInputs[0].any())
+		}
+
+		cmdArgs = append(cmdArgs, options...)
 		cmdArgs = appendInternAnys(cmdArgs, stmt.Options)
 
 		if stmt.InitialPath {
@@ -339,13 +478,19 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			argIS.any(),
 		)
 
-		cythonIncludes := contribToolsCythonCythonIncludes
+		includes := d.cythonAddIncl
 
-		if d.usePython2 || stmt.Native != nil && !d.usePython3 && !stmt.Python3 {
-			cythonIncludes = contribToolsCythonPy2CythonIncludes
+		if legacyTool {
+			cythonIncludes := contribToolsCythonCythonIncludes
+
+			if stmt.usesPython2(d) {
+				cythonIncludes = contribToolsCythonPy2CythonIncludes
+			}
+
+			includes = dedup(includes, []VFS{cythonIncludes})
 		}
 
-		cmdArgs = appendCythonAddIncl(cmdArgs, dedup(d.cythonAddIncl, []VFS{cythonIncludes}), ctx.inclArgs)
+		cmdArgs = appendCythonAddIncl(cmdArgs, includes, ctx.inclArgs)
 		cmdArgs = appendCythonAddIncl(cmdArgs, e.peers.CythonInclude, ctx.inclArgs)
 
 		cmdArgs = append(cmdArgs,
@@ -368,15 +513,22 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			buildInputs = na.dedupClosure(buildInputs, [][]VFS{pxdInputs})
 		}
 
-		textInputs := e.textInputSources(concat(sourceInputs, pxdInputs, toolInputs), len(sourceInputs)+len(pxdInputs))
+		var textInputs []VFS
+		var resources []STR
+
+		if legacyTool {
+			textInputs = e.textInputSources(concat(sourceInputs, pxdInputs, toolInputs), len(sourceInputs)+len(pxdInputs))
+			resources = usesPython3
+		}
 
 		pe := func() {
 			e.emitReservedNode(NodeSpec{Node: Node{Platform: instance.Platform,
 				Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(cmdArgs),
 					Env: env}),
 				Env: env, Inputs: na.rootInputList(buildInputs), Outputs: outputs,
-				KV:        &cythonCppKV,
-				Resources: usesPython3}, input: InputSpec{text: textInputs},
+				KV:             &cythonCppKV,
+				Resources:      resources,
+				ForeignDepRefs: p.toolRefs}, input: InputSpec{text: textInputs},
 			}, cyRef)
 		}
 
@@ -390,7 +542,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			OutputPath:     generatedVFS,
 			BuildInputs:    buildInputs,
 			ProducerRef:    cyRef,
-			GeneratorRefs:  nil,
+			GeneratorRefs:  p.toolRefs,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 			OnUse:          pending,
 		})
@@ -535,32 +687,46 @@ func (e *EmitContext) cythonAdjustModuleCCBlocks() []VFS {
 		return d.cc.AddIncl
 	}
 
+	d.cc.MainOutInducedInputs = true
+
+	sysIncludes := cythonSysIncludes(d)
+
+	if len(sysIncludes) == 0 {
+		return d.cc.AddIncl
+	}
+
 	cy := d.cc
 
 	cy.AddIncl = appendCythonCCAddIncl(ctx.na, d.cc.AddIncl)
-
-	d.cc.MainOutInducedInputs = true
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &cy)
 
-	return appendCythonScanAddIncl(cy.AddIncl, d.cythonAddIncl, cythonSysIncludes(d), nil)
+	return appendCythonScanAddIncl(cy.AddIncl, d.cythonAddIncl, sysIncludes, nil)
 }
 
 func cythonSysIncludes(d *ModuleData) []VFS {
-	if len(d.cythonCpp) == 0 {
-		return nil
-	}
+	var legacy bool
 
 	for _, stmt := range d.cythonCpp {
-		if stmt.Native != nil && !d.usePython3 && !stmt.Python3 {
+		if stmt.Tool != nil {
+			continue
+		}
+
+		legacy = true
+
+		if stmt.usesPython2(d) {
 			return cythonPy2SysIncludes
 		}
 	}
 
-	if d.usePython2 {
-		return cythonPy2SysIncludes
+	if legacy {
+		return cythonPy3SysIncludes
 	}
 
-	return cythonPy3SysIncludes
+	return nil
+}
+
+func (stmt *CythonStmt) usesPython2(d *ModuleData) bool {
+	return d.usePython2 || stmt.Native != nil && !d.usePython3 && !stmt.Python3
 }
 
 func cythonOutExt(cMode bool) string {
