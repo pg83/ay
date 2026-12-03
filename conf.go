@@ -1140,7 +1140,7 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		}
 	}
 
-	p.markDirBodies()
+	p.markMacroBodies()
 	p.markCommandVars()
 
 	f.program = p
@@ -1208,13 +1208,14 @@ func scanCommandRefs(text string, visit func(ident string, call bool)) {
 	}
 }
 
-func (p *confProgram) markDirBodies() {
+func (p *confProgram) markMacroBodies() {
 	for _, macro := range p.macros {
 		if macro == nil {
 			continue
 		}
 
 		macro.dirs = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return dirStatement(call.name) })
+		macro.peerPolicy = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return call.name == strPeerPolicy })
 
 		for i := range macro.calls {
 			macro.calls[i].macro = p.macros[macro.calls[i].name]
@@ -1225,15 +1226,19 @@ func (p *confProgram) markDirBodies() {
 		grown = false
 
 		for _, macro := range p.macros {
-			if macro == nil || macro.dirs {
+			if macro == nil || macro.dirs && macro.peerPolicy {
 				continue
 			}
 
 			for _, call := range macro.calls {
-				if nested := call.macro; nested != nil && nested.dirs {
-					macro.dirs, grown = true, true
+				if nested := call.macro; nested != nil {
+					if nested.dirs && !macro.dirs {
+						macro.dirs, grown = true, true
+					}
 
-					break
+					if nested.peerPolicy && !macro.peerPolicy {
+						macro.peerPolicy, grown = true, true
+					}
 				}
 			}
 		}
@@ -1791,6 +1796,7 @@ func (t *confTables) varSteps(name STR, depth int) bool {
 
 	for _, call := range macro.calls {
 		switch call.name {
+		case strPeerPolicy:
 		case tokEnable.str(), tokDisable.str(), kwSET, kwDEFAULT, tokSetAppend.str():
 			if strings.IndexByte(call.args.string(), '"') >= 0 || strings.HasPrefix(call.args.string(), "$") {
 				return false
@@ -1809,6 +1815,14 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 	words := strings.Fields(args)
 
 	switch name {
+	case strPeerPolicy:
+		variable, value := peerPolicyMacroValue(t.state.macroArgs(internStr(args)))
+
+		if value == 0 {
+			throwFmt("%s", peerPolicyMacroError(variable))
+		}
+
+		return append(out, confInitStep{variable: variable, value: value, appended: true, original: true, expand: strHasDollar(value.any())}), true
 	case tokEnable.str(), tokDisable.str():
 		if len(words) != 1 || strings.IndexByte(words[0], '$') >= 0 {
 			return out, false
@@ -2083,7 +2097,7 @@ func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
 func baseMacro(name STR) bool {
 	switch name {
 	case kwSET, kwDEFAULT, strSetAppend, strSetAppendWithGlobal, strEnable, strDisable,
-		strGlob, strLateGlob, strMessage, strNevercache:
+		strGlob, strLateGlob, strMessage, strNevercache, strPeerPolicy:
 		return true
 	}
 
@@ -2740,6 +2754,7 @@ type ConfMacro struct {
 	calls      []ConfMacroCall
 	conditions bool
 	dirs       bool
+	peerPolicy bool
 	command    bool
 	foreach    bool
 	guard      ENV
@@ -3206,13 +3221,19 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		return
 	}
 
-	if handled && !macro.dirs {
+	if handled && !macro.dirs && !macro.peerPolicy {
 		d.deferBodyGuards(platform, macro, 0)
 
 		return
 	}
 
 	platform.conf.macroCalls(macro, v, env, &d.confMacroDepth, onWarn, modulePath, func(name STR, args []ANY) {
+		if name == strPeerPolicy && handled && !d.interpreting {
+			appendPeerPolicyMacro(args, env, &d.setVars, modulePath, onWarn)
+
+			return
+		}
+
 		if baseMacro(name) && (handled || d.interpreting) || dirStatement(name) && d.interpreting {
 			return
 		}

@@ -9,6 +9,15 @@ import (
 	"strings"
 )
 
+const (
+	peerPolicyNoMatch PeerPolicyDecision = iota
+	peerPolicyAllow
+	peerPolicyDeny
+
+	peerPolicyPriority PeerPolicyTier = 0
+	peerPolicyFallback PeerPolicyTier = 1
+)
+
 type PeerPolicyPattern struct {
 	prefix   string
 	prefixes []string
@@ -16,11 +25,16 @@ type PeerPolicyPattern struct {
 	re       *regexp.Regexp
 	exact    bool
 	suffix   bool
+	invalid  bool
 }
 
 func literalPrefixes(re *syntax.Regexp) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase != 0 {
+			return nil
+		}
+
 		return []string{string(re.Rune)}
 	case syntax.OpCapture:
 		return literalPrefixes(re.Sub[0])
@@ -77,8 +91,6 @@ func peerPolicyLiteral(value string, exact bool) (string, bool) {
 }
 
 func peerPolicyPattern(pattern string) PeerPolicyPattern {
-	pattern = strings.TrimPrefix(pattern, "^")
-
 	if pattern == ".*" {
 		return PeerPolicyPattern{}
 	}
@@ -90,21 +102,28 @@ func peerPolicyPattern(pattern string) PeerPolicyPattern {
 	}
 
 	if head, ok := strings.CutSuffix(value, ".*"); ok {
-		if literal, ok := peerPolicyLiteral(head, false); ok {
+		if literal, ok := peerPolicyLiteral(head, true); ok {
 			return PeerPolicyPattern{prefix: literal}
 		}
 	}
 
 	if tail, ok := strings.CutPrefix(value, ".*"); ok {
-		if literal, ok := peerPolicyLiteral(tail, exact); ok && literal != "" {
+		if literal, ok := peerPolicyLiteral(tail, true); ok && literal != "" {
 			return PeerPolicyPattern{contains: literal, suffix: exact}
 		}
 	}
 
-	compiled := PeerPolicyPattern{re: regexp.MustCompile("^" + pattern)}
+	anchored := "^" + pattern
+	re, err := regexp.Compile(anchored)
 
-	if parsed, err := syntax.Parse(pattern, syntax.Perl); err == nil {
-		for _, prefix := range literalPrefixes(parsed.Simplify()) {
+	if err != nil {
+		return PeerPolicyPattern{invalid: true}
+	}
+
+	compiled := PeerPolicyPattern{re: re}
+
+	if parsed, err := syntax.Parse(anchored, syntax.Perl); err == nil && parsed.Op == syntax.OpConcat && parsed.Sub[0].Op == syntax.OpBeginText {
+		for _, prefix := range literalPrefixes(&syntax.Regexp{Op: syntax.OpConcat, Sub: parsed.Sub[1:]}) {
 			if prefix != "" {
 				compiled.prefixes = append(compiled.prefixes, prefix)
 			}
@@ -116,6 +135,10 @@ func peerPolicyPattern(pattern string) PeerPolicyPattern {
 
 func (p PeerPolicyPattern) matches(dir string) bool {
 	switch {
+	case p.invalid:
+		return false
+	case p.exact:
+		return dir == p.prefix
 	case p.suffix:
 		return strings.HasSuffix(dir, p.contains)
 	case p.contains != "":
@@ -125,10 +148,15 @@ func (p PeerPolicyPattern) matches(dir string) bool {
 	return strings.HasPrefix(dir, p.prefix) && (p.re == nil || p.re.MatchString(dir))
 }
 
+type PeerPolicyDecision uint8
+
+type PeerPolicyTier uint8
+
 type PeerPolicyRule struct {
-	from  PeerPolicyPattern
-	to    PeerPolicyPattern
-	allow bool
+	from     PeerPolicyPattern
+	to       PeerPolicyPattern
+	decision PeerPolicyDecision
+	tier     PeerPolicyTier
 }
 
 type peerPolicySide struct {
@@ -136,7 +164,6 @@ type peerPolicySide struct {
 	prefix  [][]int
 	exact   [][]int
 	loose   []int
-	any     []int
 	anySet  BitSet
 	matches Vec[uint64]
 	scratch []int
@@ -169,7 +196,8 @@ func (b *peerPolicySideBuilder) key(prefix string) int {
 
 func (b *peerPolicySideBuilder) place(index int, pattern PeerPolicyPattern) {
 	switch {
-	case pattern.contains != "":
+	case pattern.invalid:
+	case pattern.contains != "" || pattern.exact && pattern.prefix == "":
 		b.loose = append(b.loose, index)
 	case pattern.exact:
 		k := b.key(pattern.prefix)
@@ -193,7 +221,7 @@ func (b *peerPolicySideBuilder) place(index int, pattern PeerPolicyPattern) {
 }
 
 func (b *peerPolicySideBuilder) side() peerPolicySide {
-	side := peerPolicySide{darts: newDarts(b.keys), prefix: b.prefix, exact: b.exact, loose: b.loose, any: b.any}
+	side := peerPolicySide{darts: newDarts(b.keys), prefix: b.prefix, exact: b.exact, loose: b.loose}
 
 	for _, index := range b.any {
 		side.anySet.add(uint32(index))
@@ -203,10 +231,12 @@ func (b *peerPolicySideBuilder) side() peerPolicySide {
 }
 
 type PeerPolicies struct {
-	rules  []PeerPolicyRule
-	from   peerPolicySide
-	to     peerPolicySide
-	errors []string
+	rules         []PeerPolicyRule
+	priorityCount int
+	matchAll      [2]int
+	from          peerPolicySide
+	to            peerPolicySide
+	errors        []string
 }
 
 func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
@@ -224,10 +254,12 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 
 	policies := &PeerPolicies{}
 	patterns := map[string]PeerPolicyPattern{}
-	from := peerPolicySideBuilder{index: map[string]int{}}
-	to := peerPolicySideBuilder{index: map[string]int{}}
+
+	var fallback []PeerPolicyRule
 
 	compile := func(pattern string) PeerPolicyPattern {
+		pattern = strings.TrimPrefix(pattern, "^")
+
 		if compiled, ok := patterns[pattern]; ok {
 			return compiled
 		}
@@ -258,13 +290,28 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 				policy, fields = fields[0], fields[1:]
 			}
 
-			if len(fields) != 3 || fields[1] != "->" || (policy != "ALLOW" && policy != "DENY" && policy != "DEFAULT") {
+			tier := peerPolicyPriority
+			decision := peerPolicyDeny
+
+			switch policy {
+			case "ALLOW":
+				decision = peerPolicyAllow
+			case "FALLBACK_ALLOW":
+				tier, decision = peerPolicyFallback, peerPolicyAllow
+			case "FALLBACK_DENY":
+				tier = peerPolicyFallback
+			case "DENY", "DEFAULT":
+			default:
+				decision = peerPolicyNoMatch
+			}
+
+			if len(fields) != 3 || fields[1] != "->" || decision == peerPolicyNoMatch {
 				bad = "Syntax error at line " + strconv.Itoa(line+1) + " in " + pm.fs.root() + "/" + file + ": " + strings.TrimRight(raw, "\r")
 
 				break
 			}
 
-			rules = append(rules, PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), allow: policy == "ALLOW"})
+			rules = append(rules, PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), decision: decision, tier: tier})
 		}
 
 		if bad != "" {
@@ -274,14 +321,35 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 		}
 
 		for _, rule := range rules {
-			from.place(len(policies.rules), rule.from)
-			to.place(len(policies.rules), rule.to)
-			policies.rules = append(policies.rules, rule)
+			if rule.tier == peerPolicyFallback {
+				fallback = append(fallback, rule)
+			} else {
+				policies.rules = append(policies.rules, rule)
+			}
 		}
+	}
+
+	policies.priorityCount = len(policies.rules)
+	policies.rules = append(policies.rules, fallback...)
+
+	from := peerPolicySideBuilder{index: map[string]int{}}
+	to := peerPolicySideBuilder{index: map[string]int{}}
+
+	for i, rule := range policies.rules {
+		from.place(i, rule.from)
+		to.place(i, rule.to)
 	}
 
 	policies.from = from.side()
 	policies.to = to.side()
+	policies.matchAll = [2]int{policies.priorityCount, len(policies.rules)}
+
+	for _, i := range to.any {
+		if tier := policies.rules[i].tier; i < policies.matchAll[tier] && policies.from.anySet.has(uint32(i)) {
+			policies.matchAll[tier] = i
+		}
+	}
+
 	pm.cache.peerPolicies.put(key, policies)
 
 	return policies
@@ -343,42 +411,319 @@ func ruleTo(rule PeerPolicyRule) PeerPolicyPattern {
 	return rule.to
 }
 
-func (p *PeerPolicies) allows(from, to STR) bool {
+func (p *PeerPolicies) match(from, to STR, tier PeerPolicyTier) PeerPolicyDecision {
 	if p == nil {
-		return true
+		return peerPolicyNoMatch
+	}
+
+	start, end := 0, p.priorityCount
+
+	if tier == peerPolicyFallback {
+		start, end = p.priorityCount, len(p.rules)
+	}
+
+	if start == end {
+		return peerPolicyNoMatch
 	}
 
 	froms := p.from.matching(p.rules, from, ruleFrom)
 	tos := p.to.matching(p.rules, to, ruleTo)
-	anyTo := p.to.any
+	limit := p.matchAll[tier]
 
-	for len(tos) > 0 || len(anyTo) > 0 {
-		var index int
+	if start != 0 {
+		fromStart, _ := slices.BinarySearch(froms, start)
+		toStart, _ := slices.BinarySearch(tos, start)
 
-		if len(anyTo) == 0 || len(tos) > 0 && tos[0] < anyTo[0] {
-			index, tos = tos[0], tos[1:]
-		} else {
-			index, anyTo = anyTo[0], anyTo[1:]
+		froms, tos = froms[fromStart:], tos[toStart:]
+	}
+
+	// An earlier rule can match either both directory lists or one list and a wildcard.
+	for len(froms) > 0 || len(tos) > 0 {
+		fromIndex, toIndex := limit, limit
+
+		if len(froms) > 0 {
+			fromIndex = froms[0]
 		}
 
-		if p.from.anySet.has(uint32(index)) {
-			return p.rules[index].allow
+		if len(tos) > 0 {
+			toIndex = tos[0]
 		}
 
-		if _, ok := slices.BinarySearch(froms, index); ok {
-			return p.rules[index].allow
+		index := min(fromIndex, toIndex)
+
+		if index >= limit {
+			break
+		}
+
+		switch {
+		case fromIndex == toIndex:
+			return p.rules[index].decision
+		case fromIndex < toIndex:
+			if p.to.anySet.has(uint32(index)) {
+				return p.rules[index].decision
+			}
+
+			froms = froms[1:]
+		default:
+			if p.from.anySet.has(uint32(index)) {
+				return p.rules[index].decision
+			}
+
+			tos = tos[1:]
 		}
 	}
 
-	return true
+	if limit < end {
+		return p.rules[limit].decision
+	}
+
+	return peerPolicyNoMatch
 }
 
 func (p *Platform) allowPeer(from, to STR, onWarn func(Warn)) bool {
-	if p.peerPolicies.allows(from, to) {
+	if p.peerPolicies.match(from, to, peerPolicyPriority) != peerPolicyDeny {
 		return true
 	}
 
 	onWarn(Warn{Kind: WarnModuleFailed, Message: fmt.Sprintf("PEERDIR from %s to %s is prohibited by peerdir policy and skipped", from.string(), to.string())})
 
 	return false
+}
+
+type LocalPeerPolicyRule struct {
+	pattern  *PeerPolicyPattern
+	decision PeerPolicyDecision
+}
+
+type ModulePeerPolicies struct {
+	from []LocalPeerPolicyRule
+	to   []LocalPeerPolicyRule
+}
+
+func peerPolicyMacroValue(args []ANY) (ENV, STR) {
+	if len(args) == 0 {
+		return 0, 0
+	}
+
+	var variable ENV
+
+	switch args[0].string() {
+	case "FROM":
+		variable = envPeerFromPolicy
+	case "TO":
+		variable = envPeerToPolicyOverride
+	default:
+		return 0, 0
+	}
+
+	if len(args) < 3 {
+		return variable, 0
+	}
+
+	mode := args[1].string()
+
+	if mode != "ALLOW" && mode != "DENY" {
+		return variable, 0
+	}
+
+	var value strings.Builder
+
+	for i, arg := range args[2:] {
+		pattern := arg.string()
+
+		if pattern == "ALLOW" || pattern == "DENY" || pattern == "" {
+			return variable, 0
+		}
+
+		if i != 0 {
+			value.WriteByte(' ')
+		}
+
+		value.WriteString(mode)
+		value.WriteByte(' ')
+		value.WriteString(pattern)
+	}
+
+	return variable, internStr(value.String())
+}
+
+func peerPolicyMacroError(variable ENV) string {
+	name := strPeerPolicy.string()
+
+	if variable != 0 {
+		name = variable.string()
+	}
+
+	return name + " requires exactly one ALLOW or DENY mode and at least one pattern per invocation"
+}
+
+func appendPeerPolicyMacro(args []ANY, env Environment, originals *SetVars, dir string, onWarn func(Warn)) {
+	variable, value := peerPolicyMacroValue(args)
+
+	if value == 0 {
+		onWarn(Warn{Kind: WarnBadMacroArgs, Where: makeFileWhere(dir), Error: peerPolicyMacroError(variable)})
+
+		return
+	}
+
+	values := []ANY{value.any()}
+
+	env.appendANYs(variable, values)
+	originals.append(variable.str(), values)
+}
+
+func (ctx *GenCtx) rejectPeerPolicyWrite(platform *Platform, macro, variable STR, depth int, dir string, line int, onWarn func(Warn)) bool {
+	if variable != envPeerToPolicyOverride.str() || depth != 0 || !platform.ifEnv.hasBindingID(envPeerToPolicyOverride) {
+		return false
+	}
+
+	unprivate := platform.ifEnv.expandVariableView(platform.ifEnv.string(envUnprivateVars))
+
+	for name := range strings.FieldsSeq(unprivate) {
+		if name == variable.string() {
+			return false
+		}
+	}
+
+	row, col := ctx.statementEnd(dir, line, macro.string())
+
+	onWarn(Warn{Kind: WarnSyntax, Where: makeFileWhere(dir), Error: macro.string() + " cannot write private variable [[alt1]]" + variable.string() + "[[rst]] in a makefile", Row: row, Column: col})
+
+	return true
+}
+
+func peerPolicySetter(name STR) bool {
+	switch name {
+	case strSetAppend, strSetAppendWithGlobal, strEnable, strDisable:
+		return true
+	}
+
+	return false
+}
+
+func (pm *IncludeParserManager) modulePeerPolicies(env Environment, dir string) *ModulePeerPolicies {
+	from, to := env.stringID(envPeerFromPolicy), env.stringID(envPeerToPolicyOverride)
+
+	if from.isEmpty() && to.isEmpty() || env.bool(envOPENSOURCE) {
+		return nil
+	}
+
+	if strHasDollar(from.any()) {
+		from = env.expandVariableSTR(from.string())
+	}
+
+	if strHasDollar(to.any()) {
+		to = env.expandVariableSTR(to.string())
+	}
+
+	key := [2]STR{from, to}
+
+	if rules, ok := pm.cache.localPeerPolicies[key]; ok {
+		return rules
+	}
+
+	if pm.cache.localPeerPolicies == nil {
+		pm.cache.localPeerPolicies = map[[2]STR]*ModulePeerPolicies{}
+		pm.cache.localPeerPatterns = map[string]*PeerPolicyPattern{}
+	}
+
+	rules := &ModulePeerPolicies{
+		from: pm.localPeerRules(from.string(), envPeerFromPolicy, dir),
+		to:   pm.localPeerRules(to.string(), envPeerToPolicyOverride, dir),
+	}
+
+	pm.cache.localPeerPolicies[key] = rules
+
+	return rules
+}
+
+func (pm *IncludeParserManager) localPeerRules(value string, variable ENV, dir string) []LocalPeerPolicyRule {
+	words := strings.Fields(value)
+
+	var rules []LocalPeerPolicyRule
+
+	for i := 0; i+1 < len(words); i += 2 {
+		decision := peerPolicyDeny
+
+		switch words[i] {
+		case "ALLOW":
+			decision = peerPolicyAllow
+		case "DENY", "DEFAULT":
+		default:
+			throwFmt("%s: unknown %s policy %q", dir, variable.string(), words[i])
+		}
+
+		pattern := strings.TrimPrefix(words[i+1], "^")
+		matcher := pm.cache.localPeerPatterns[pattern]
+
+		if matcher == nil {
+			compiled := peerPolicyPattern(pattern)
+
+			matcher = &compiled
+			pm.cache.localPeerPatterns[pattern] = matcher
+		}
+
+		rules = append(rules, LocalPeerPolicyRule{matcher, decision})
+	}
+
+	return rules
+}
+
+func matchLocalPeerPolicy(rules []LocalPeerPolicyRule, dir STR) PeerPolicyDecision {
+	path := dir.string()
+
+	for _, rule := range rules {
+		if rule.pattern.matches(path) {
+			return rule.decision
+		}
+	}
+
+	return peerPolicyNoMatch
+}
+
+func (p *Platform) checkDirectPeer(from, to STR, consumer, provider *ModulePeerPolicies, onWarn func(Warn)) {
+	if from == to {
+		return
+	}
+
+	var overrides, fromRules []LocalPeerPolicyRule
+
+	if consumer != nil {
+		overrides = consumer.to
+	}
+
+	if provider != nil {
+		fromRules = provider.from
+	}
+
+	global := p.peerPolicies
+
+	if len(overrides) == 0 && len(fromRules) == 0 && (global == nil || global.priorityCount == len(global.rules)) {
+		return
+	}
+
+	// Priority matches keep the verdict of earlier validation, including its implicit-peer exemptions.
+	if global.match(from, to, peerPolicyPriority) != peerPolicyNoMatch {
+		return
+	}
+
+	decision := matchLocalPeerPolicy(overrides, to)
+
+	if decision == peerPolicyNoMatch {
+		decision = matchLocalPeerPolicy(fromRules, from)
+	}
+
+	if decision == peerPolicyNoMatch {
+		decision = global.match(from, to, peerPolicyFallback)
+	}
+
+	if decision == peerPolicyDeny {
+		onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(from.string()), Error: "[[alt1]]PEERDIR[[rst]] from [[imp]]$S/" + from.string() + "[[rst]] to [[imp]]$S/" + to.string() + "[[rst]] is prohibited by peerdir policy."})
+	}
+}
+
+func (p *Platform) checkTransitivePeer(from, to STR, onWarn func(Warn)) {
+	if p.peerPolicies.match(from, to, peerPolicyPriority) == peerPolicyDeny {
+		onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(from.string()), Error: "Transitive [[alt1]]PEERDIR[[rst]] from [[imp]]$S/" + from.string() + "[[rst]] to [[imp]]$S/" + to.string() + "[[rst]] is prohibited by peerdir policy. Use EXCLUDE or DEPENDENCY_MANAGEMENT to avoid this dependency."})
+	}
 }

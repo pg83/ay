@@ -164,6 +164,7 @@ type ModuleEmitResult struct {
 	ResourceGlobalClosure           []ResourceDecl
 	privateResourceGlobals          []ResourceDecl
 	java                            *JavaModule
+	peerPolicies                    *ModulePeerPolicies
 	TestSuites                      []*TestSuite
 	testProject                     VFS
 	testPeers                       []*ModuleEmitResult
@@ -1663,6 +1664,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	defer func() {
 		if result != nil && frame.entry.redirect == moduleEntered {
+			if result.java == nil {
+				result.peerPolicies = frame.d.peerPolicies
+			}
+
 			result.testProject = instance.Path
 			result.testPeers = ctx.appendPeerList(result.testPeers, frame.testPeers)
 			result.variantOrder = variantOrder
@@ -2037,6 +2042,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			parent := JavaModule{dir: instance.Path.relString(), instance: instance, owned: frame.owned, unit: javaUnitFbs, data: &JavaData{peerdirTags: javaTags(instance.Platform.conf, env, envPeerdirTags), moduleTag: internStr(javaUnitFbs.confTag(instance.Platform.conf, tokFbsLibrary))}}
 
 			if result := ctx.javaPeerResult(&parent, p, slices.Contains(d.explicitPeers, p.any())); result != nil {
+				e.checkDirectPeer(result)
 				resolved = append(resolved, ResolvedPeer{path: p, result: result, kind: kind})
 			}
 
@@ -2122,6 +2128,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			continue
 		}
 
+		e.checkDirectPeer(peerResult)
 		e.recordPeerModule(peerResult)
 		resolved = append(resolved, ResolvedPeer{path: p, result: peerResult, kind: kind})
 	}

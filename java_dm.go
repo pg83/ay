@@ -908,8 +908,50 @@ func (ctx *GenCtx) javaManagedOf(jm *JavaModule) javaManaged {
 	}
 
 	jm.managed = javaManaged{mods: mods, foreign: foreign}
+	ctx.checkJavaPeerPolicies(jm, lv, jm.managed)
 
 	return jm.managed
+}
+
+func (ctx *GenCtx) checkJavaPeerPolicies(jm *JavaModule, lv *javaResolveLevel, managed javaManaged) {
+	platform := jm.instance.Platform
+	from := jm.path.rel()
+	local := jm.result.peerPolicies
+
+	// Resolve direct edges through the same dependency management slots as the closure.
+	for _, edge := range jm.direct {
+		peer := edge.m
+
+		if jm.manageable {
+			if resolved := lv.peer(peer.id); resolved.acc == lv.epoch {
+				peer = ctx.jc.byID[resolved.target]
+			} else {
+				continue
+			}
+
+			if javaTagIn(peer.data.moduleTag, jm.data.dmTagsExclude) {
+				continue
+			}
+		}
+
+		platform.checkDirectPeer(from, peer.path.rel(), local, peer.result.peerPolicies, ctx.onWarn)
+	}
+
+	for _, peer := range jm.unmanageable {
+		if peer.res.testProject != 0 && peer.res.ModuleStmtName != 0 && !peer.res.excluded {
+			platform.checkDirectPeer(from, peer.res.testProject.rel(), local, peer.res.peerPolicies, ctx.onWarn)
+		}
+	}
+
+	if global := platform.peerPolicies; jm.manageable && !jm.unit.transparent && global != nil && global.priorityCount != 0 {
+		for _, id := range managed.mods {
+			platform.checkTransitivePeer(from, ctx.jc.byID[id].path.rel(), ctx.onWarn)
+		}
+
+		for _, peer := range managed.foreign {
+			platform.checkTransitivePeer(from, peer.foreign.testProject.rel(), ctx.onWarn)
+		}
+	}
 }
 
 type javaIncludedState uint8

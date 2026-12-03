@@ -215,6 +215,7 @@ type ModuleData struct {
 	enumSrcs                []*GenerateEnumSerializationStmt
 	peerdirs                []ANY
 	explicitPeers           []ANY
+	peerPolicies            *ModulePeerPolicies
 	unitTestPeerExplicit    bool
 	resourcePeerDeferred    bool
 	protoCmdPeers           []ANY
@@ -935,6 +936,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.finishResourcePeerPolicy()
+	d.peerPolicies = pm.modulePeerPolicies(env, modulePath)
 
 	if pd := unittestForPeer(d.moduleStmt); pd != 0 {
 		if pd == str4 {
@@ -2717,6 +2719,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *SetStmt:
+			if ctx.rejectPeerPolicyWrite(platform, kwSET, v.NameEnv.str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
+				continue
+			}
 
 			var valueID STR
 			var textInputs []SourceTextRange
@@ -2903,6 +2908,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			expandedEN.DeclSeq = d.nextDeclSeq()
 			d.enumSrcs = append(d.enumSrcs, expandedEN)
 		case *DefaultVarStmt:
+			if ctx.rejectPeerPolicyWrite(platform, kwDEFAULT, v.NameEnv.str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
+				continue
+			}
+
 			value := expandSourceScalarVarRef(v.Value, env)
 			valueID := v.ValueID
 
@@ -3187,6 +3196,16 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					Where: makeFileWhere(modulePath), Error: "internal command [[alt1]]" + v.Raw.string() + "[[rst]] is not allowed to appear in ya.make", Row: row, Column: col,
 				})
 
+				continue
+			}
+
+			if v.Raw == strPeerPolicy {
+				appendPeerPolicyMacro(v.Args, env, &d.setVars, modulePath, onWarn)
+
+				continue
+			}
+
+			if len(v.Args) != 0 && peerPolicySetter(v.Raw) && ctx.rejectPeerPolicyWrite(platform, v.Raw, v.Args[0].str(), d.confMacroDepth, modulePath, v.Line, onWarn) {
 				continue
 			}
 

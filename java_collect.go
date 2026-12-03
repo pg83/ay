@@ -308,6 +308,10 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: peerdirModulePath(p), explicit: !v.Implicit})
 			}
 		case *SetStmt:
+			if ctx.rejectPeerPolicyWrite(jm.instance.Platform, kwSET, v.NameEnv.str(), d.confMacroDepth, jm.dir, v.Line, ctx.onWarn) {
+				continue
+			}
+
 			valueID := v.Value
 
 			if !v.Plain {
@@ -329,6 +333,10 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 			d.setRawVarID(v.NameEnv.str(), raw, rawID)
 		case *DefaultVarStmt:
+			if ctx.rejectPeerPolicyWrite(jm.instance.Platform, kwDEFAULT, v.NameEnv.str(), d.confMacroDepth, jm.dir, v.Line, ctx.onWarn) {
+				continue
+			}
+
 			value := expandSourceScalarVarRef(v.Value, env)
 			valueID := v.ValueID
 
@@ -425,6 +433,20 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				}
 			}
 		case *UnknownStmt:
+			if v.Raw == strPeerPolicy || v.Raw == envPeerToPolicyOverride.str() && v.Internal {
+				if v.Internal {
+					ctx.onWarn(Warn{Kind: WarnSyntax, Where: makeFileWhere(jm.dir), Error: "internal command [[alt1]]" + v.Raw.string() + "[[rst]] is not allowed to appear in ya.make"})
+				} else {
+					appendPeerPolicyMacro(v.Args, env, &d.setVars, jm.dir, ctx.onWarn)
+				}
+
+				continue
+			}
+
+			if len(v.Args) != 0 && peerPolicySetter(v.Raw) && ctx.rejectPeerPolicyWrite(jm.instance.Platform, v.Raw, v.Args[0].str(), d.confMacroDepth, jm.dir, v.Line, ctx.onWarn) {
+				continue
+			}
+
 			if d.confModule != nil {
 				verdict := d.confModule.verdicts[v.macroName()]
 

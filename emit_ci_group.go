@@ -68,7 +68,10 @@ func (e *EmitContext) completePackagePeer(instance ModuleInstance) (*ModuleEmitR
 					peer.Demand = demandSelf
 				}
 
-				visit(e.genPeerModule(peer))
+				dependency := genModule(e.ctx, peer)
+
+				e.recordPeerModule(dependency)
+				visit(dependency)
 			}
 		}
 	}
@@ -93,7 +96,10 @@ func (e *EmitContext) appendPackagePeer(out []VFS, res *ModuleEmitResult, seen m
 				peer.Demand = demandSelf
 			}
 
-			out = e.appendPackagePeer(out, e.genPeerModule(peer), seen, globalOuts)
+			dependency := genModule(e.ctx, peer)
+
+			e.recordPeerModule(dependency)
+			out = e.appendPackagePeer(out, dependency, seen, globalOuts)
 		}
 	}
 

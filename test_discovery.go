@@ -8,9 +8,16 @@ import (
 func (e *EmitContext) genPeerModule(instance ModuleInstance) *ModuleEmitResult {
 	result := genModule(e.ctx, instance)
 
+	e.checkDirectPeer(result)
 	e.recordPeerModule(result)
 
 	return result
+}
+
+func (e *EmitContext) checkDirectPeer(result *ModuleEmitResult) {
+	if result != nil && result.testProject != 0 && result.ModuleStmtName != 0 && !result.excluded && !result.missingMakefile {
+		e.instance.Platform.checkDirectPeer(e.instance.Path.rel(), result.testProject.rel(), e.d.peerPolicies, result.peerPolicies, e.ctx.onWarn)
+	}
 }
 
 func (e *EmitContext) recordPeerModule(result *ModuleEmitResult) {

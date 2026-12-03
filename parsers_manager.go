@@ -88,14 +88,16 @@ func (p ParsedSource) walkable(cache *SharedParseCache) []IncludeDirective {
 }
 
 type SharedParseCache struct {
-	notsLocks    SparseMap[STR, *NotsLockfile]
-	directives   *BumpAllocator[IncludeDirective]
-	parsed       DenseMap[STR, ParsedSource]
-	parsedExtras Vec[ParsedIncludeSet]
-	conf         *ConfState
-	confFiles    SparseMap[STR, *ConfFile]
-	sysinclYAMLs SparseMap[STR, []SysIncl]
-	peerPolicies SparseMap[STR, *PeerPolicies]
+	notsLocks         SparseMap[STR, *NotsLockfile]
+	directives        *BumpAllocator[IncludeDirective]
+	parsed            DenseMap[STR, ParsedSource]
+	parsedExtras      Vec[ParsedIncludeSet]
+	conf              *ConfState
+	confFiles         SparseMap[STR, *ConfFile]
+	sysinclYAMLs      SparseMap[STR, []SysIncl]
+	peerPolicies      SparseMap[STR, *PeerPolicies]
+	localPeerPolicies map[[2]STR]*ModulePeerPolicies
+	localPeerPatterns map[string]*PeerPolicyPattern
 }
 
 func newSharedParseCache() *SharedParseCache {

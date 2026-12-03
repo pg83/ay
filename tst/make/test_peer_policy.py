@@ -145,3 +145,29 @@ macro E2E_IMPLICIT_PEER() {{
                     denied = self.make()
                     self.assertNotEqual(denied.returncode, 0, denied.stderr)
                     self.assertIn("prohibited by peerdir policy. Use EXCLUDE or DEPENDENCY_MANAGEMENT", denied.stderr)
+
+    def test_managed_direct_policy_checks_the_selected_version(self):
+        proxy = "contrib/java/org/apache/commons/commons-lang3"
+        selected = f"{proxy}/3.12.0"
+        self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({proxy})\n"
+                   f"DEPENDENCY_MANAGEMENT({selected})\nEND()\n")
+        self.write("Main.java", "public class Main {}\n")
+
+        for path in (proxy, selected):
+            with self.subTest(path=path):
+                self.write_policies(f"FALLBACK_DENY {PROJECT}$ -> {path}$\n")
+                result = self.make("-k")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Syntax error", result.stderr)
+                self.assertEqual("prohibited by peerdir policy" in result.stderr, path == selected, result.stderr)
+                outputs = {out for node in json.loads(result.stdout)["graph"] for out in node.get("outputs", [])}
+                self.assertTrue(any(out.endswith(f"/{selected}/commons-lang3-3.12.0.jar") for out in outputs))
+
+    def test_makefile_cannot_set_the_private_consumer_override(self):
+        self.policy_fixture("ALLOW unrelated -> .*")
+        self.write("peer/ya.make", "LIBRARY(value)\nSRCS(value.cpp)\nPEERDIR_FROM_POLICY(DENY .*)\nEND()\n")
+        self.write("ya.make", f"PROGRAM(answer)\nSRCS(answer.cpp)\nPEERDIR({PROJECT}/peer)\n"
+                   f"SET(_PEERDIR_TO_POLICY_OVERRIDE ALLOW {PROJECT}/peer$)\nEND()\n")
+        result = self.make("-k")
+        self.assertIn("cannot write private variable", result.stderr)
+        self.assertIn("prohibited by peerdir policy", result.stderr)

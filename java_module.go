@@ -403,6 +403,7 @@ type JavaModule struct {
 	target              VFS
 	data                *JavaData
 	contribWithVer      bool
+	manageable          bool
 	passPeers           bool
 	proxyFor            *JavaModule
 	implPeers           map[string]bool
@@ -507,6 +508,7 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 	ctx.jc.register(jm)
 
 	jm.data = collectJavaData(ctx, jm, stmts, env)
+	jm.manageable = env.bool(envHasManageablePeers)
 
 	ctx.javaCheckManageableRoots(jm, env)
 
@@ -547,7 +549,7 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 		jm.passPeers = false
 	}
 
-	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm}
+	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm, peerPolicies: ctx.parsers.modulePeerPolicies(env, dir)}
 
 	jm.result = result
 
