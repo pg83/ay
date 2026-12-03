@@ -469,6 +469,7 @@ var (
 	strDlink                                                                                 = internStr("-dlink")
 	strDlopenCallback                                                                        = internStr("--dlopen-callback")
 	strDocsOutput                                                                            = internStr("--docs-output")
+	strDocsYfmUsePlantuml                                                                    = internStr("_DOCS_YFM_USE_PLANTUML")
 	strDoctestModules                                                                        = internStr("--doctest-modules")
 	strDontRequireLicense                                                                    = internStr("_DONT_REQUIRE_LICENSE")
 	strDsdcAlwayslinkOptionIsSet                                                             = internStr("-DSDC_ALWAYSLINK_OPTION_IS_SET")

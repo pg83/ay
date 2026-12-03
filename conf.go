@@ -56,6 +56,9 @@ type ConfState struct {
 	bindings   *BumpAllocator[confMacroBinding]
 	expansions *BumpAllocator[confMacroExpansion]
 	calls      *BumpAllocator[confMacroCallExpansion]
+
+	docsRenderEnvRefs DenseMap[STR, []macroRef]
+	commandEnvRefs    DenseMap[STR, []macroRef]
 }
 
 func newConfState() *ConfState {

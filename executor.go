@@ -528,8 +528,11 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 
 		env := os.Environ()
 
-		for _, e := range n.Env {
-			env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
+		// DOCS records the aggregate command environment on the node for graph consumers.
+		if n.KV.P != pkDO || len(c.Env) == 0 {
+			for _, e := range n.Env {
+				env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
+			}
 		}
 
 		for _, e := range c.Env {

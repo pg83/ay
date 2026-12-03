@@ -238,24 +238,24 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 
 	render.Cwd = bld.cwd()
 
-	env := envVarsVCS
+	conf := e.instance.Platform.conf
+	env := Environment{s: &e.frame.ifEnv}
 	resources := append([]STR{}, usesPython3...)
 
 	resources = append(resources, strYfmTool)
 
 	if docs.plantuml && !book {
-		env = e.ctx.na.envList(
-			envVarsVCS[0],
-			EnvVar{Name: envJavaPath, Value: strBResourcesJdk21BinJava.any()},
-			EnvVar{Name: envLang, Value: strEnUsUtf8.any()},
-			EnvVar{Name: envLcAll, Value: strCUtf8.any()},
-			EnvVar{Name: envPlantumlPath, Value: strContribToolsPlantumlPlantumlRunCpJar.any()},
-			EnvVar{Name: envJavaOptions, Value: strDsunAwtFontconfigContribJavaOpenjdkFontconfigFontconfigPropertiesDjavaAwtHeadlessTrue.any()},
-		)
-
-		render.Env = env
+		// PROCESS_DOCS calls this macro for USE_PLANTUML.
+		conf.setGuard(env, conf.alias(strDocsYfmUsePlantuml), &e.d.setVars)
 		resources = append(resources, strJdk21)
 	}
+
+	for _, decl := range e.peers.ResourceGlobals {
+		env.setResource(decl)
+	}
+
+	env.resourceUses = &render.Resources
+	render.Env = conf.state.docsRenderEnv(env, e.ctx.na)
 
 	cmds := []Cmd{extract, render, e.pythonScriptCmd("tar_sources.py", "--output", out.string(), "--input", bindir+"/__docsbuild")}
 	inputs := scriptInputs("extract_docs.py", "process_command_files.py", "stdout2stderr.py")
@@ -289,5 +289,5 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 		foreign = append(foreign, toolRef)
 	}
 
-	return e.docsNode(cmds, inputs, buildFrom, outputs, peers, true, true, env, resources, foreign...)
+	return e.docsNode(cmds, inputs, buildFrom, outputs, peers, true, true, render.Env, resources, foreign...)
 }
