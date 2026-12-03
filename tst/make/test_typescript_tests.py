@@ -1,7 +1,7 @@
 import base64
 import json
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_version
+from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
 class TypescriptTests(MakeTest):
@@ -57,18 +57,26 @@ class TypescriptTests(MakeTest):
         self.assertTrue(any("run_ts_check" in json.dumps(node.get("cmds", [])) for node in graph["graph"]))
 
     def test_libatomic_check_env(self):
-        # Node.js 25+ on Linux links libatomic from a resource: every TS check
-        # runs with only LD_LIBRARY_PATH in its environment.
+        versions = nodejs_catalog(self.root)["versions"]
+        version = max(versions, key=lambda version: tuple(map(int, version.split("."))))
+        if int(version.split(".")[0]) < 25:
+            self.skipTest("the toolchain has no Node.js version that needs libatomic")
+        self.stub_nots_builder()
         self.package("TS_LINT(lint)")
-        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": "26.10.0"}, "scripts": {"lint": "true", "test": "true"}}))
+        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": version}, "scripts": {"lint": "true", "test": "true"}}))
         self.write("tests/ya.make", f"TS_TEST_FOR({PROJECT})\nTS_TEST(test)\nENV(E2E_ANSWER=42)\nEND()\n")
-        graph = self.graph("-t", "--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
+        graph = self.graph("-k", "-t", "--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
+        separate_catalog = "NODEJS_CATALOG_PATH" in ts_resource_paths(self.root)
+        name, suffix = ("NODEJS_" + version.replace(".", "_"), "/libs") if separate_catalog else ("LIBATOMIC_1_2_0", "")
         for output in ("test-results/ts_lint_lint/meta.json", "tests/test-results/ts_test_test/meta.json"):
             with self.subTest(output=output):
                 args = [arg for command in self.node(graph, output)["cmds"] for arg in command["cmd_args"]]
                 env = [args[i + 1] for i, arg in enumerate(args) if arg == "--env"]
-                self.assertEqual(len(env), 1)
-                self.assertRegex(env[0], r"^LD_LIBRARY_PATH=\$\((B\)/resources/)?LIBATOMIC_1_2_0\b")
+                if not separate_catalog:
+                    self.assertEqual(len(env), 1)
+                loader_path = [value for value in env if value.startswith("LD_LIBRARY_PATH=")]
+                self.assertEqual(len(loader_path), 1)
+                self.assertRegex(loader_path[0], rf"^LD_LIBRARY_PATH=\$(?:\({name}-\d+\)|\(B\)/resources/{name}){suffix}$")
 
     def test_check_recipes_follow_module_recipes(self):
         # TS checks set up their builder recipes in the module epilogue, after

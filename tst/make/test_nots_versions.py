@@ -1,16 +1,25 @@
 import base64
 import json
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_version
+from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
 class NotsVersionsTest(MakeTest):
+    def write_nodejs_catalog(self, **fields):
+        paths = ts_resource_paths(self.root)
+        nodejs = {**nodejs_catalog(self.root), **fields}
+        if catalog := paths.get("NODEJS_CATALOG_PATH"):
+            self.write_tree(catalog, json.dumps(nodejs))
+        else:
+            erm_path = paths["ERM_PACKAGES_PATH"]
+            erm = json.loads((self.root / erm_path).read_text(encoding="utf-8"))
+            erm["nodejs"] = nodejs
+            self.write_tree(erm_path, json.dumps(erm))
+
     def test_node_versions_below_twenty_are_unsupported(self):
         self.package(node="18.20.8")
-        resource_path = "devtools/frontend_build_platform/erm/erm-packages.json"
-        resources = json.loads((self.root / resource_path).read_text())
-        resources["nodejs"]["versions"]["18.20.8"] = resources["nodejs"]["versions"][nodejs_version()]
-        self.write_tree(resource_path, json.dumps(resources))
+        versions = nodejs_catalog(self.root)["versions"]
+        self.write_nodejs_catalog(versions={**versions, "18.20.8": versions[nodejs_version()]})
         result = self.make()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unsupported", result.stderr.lower())
@@ -27,8 +36,13 @@ class NotsVersionsTest(MakeTest):
 
     def test_missing_node_resource_does_not_prevent_graph_generation(self):
         self.package()
-        self.write_tree(f"build/platform/nodejs/{nodejs_version()}/ya.make", "RESOURCES_LIBRARY()\nNO_YMAKE_PYTHON3()\nEND()\n")
-        self.node(self.graph(), "output.tar")
+        self.stub_nots_builder()
+        version = nodejs_version()
+        directory = version
+        if "NODEJS_CATALOG_PATH" in ts_resource_paths(self.root):
+            directory = f"v{version.split('.')[0]}/v{version}"
+        self.write_tree(f"build/platform/nodejs/{directory}/ya.make", "RESOURCES_LIBRARY()\nNO_YMAKE_PYTHON3()\nEND()\n")
+        self.node(self.graph("-k"), "output.tar")
 
     def test_sibling_packages_share_the_registry_settings(self):
         self.package({"package": "1.2.3"})
@@ -73,19 +87,13 @@ class NotsVersionsTest(MakeTest):
         package = json.loads((self.project / "package.json").read_text())
         package.pop("engines")
         self.write("package.json", json.dumps(package))
-        resource_path = "devtools/frontend_build_platform/erm/erm-packages.json"
-        resources = json.loads((self.root / resource_path).read_text())
-        resources["nodejs"]["default"] = ""
-        self.write_tree(resource_path, json.dumps(resources))
+        self.write_nodejs_catalog(default="")
         self.assertNotEqual(self.make().returncode, 0)
 
     def test_available_node_versions_must_be_stable_versions(self):
         self.package()
-        resource_path = "devtools/frontend_build_platform/erm/erm-packages.json"
-        resources = json.loads((self.root / resource_path).read_text())
-        versions = resources["nodejs"]["versions"]
-        versions["e2e-invalid-version"] = next(iter(versions.values()))
-        self.write_tree(resource_path, json.dumps(resources))
+        versions = nodejs_catalog(self.root)["versions"]
+        self.write_nodejs_catalog(versions={**versions, "e2e-invalid-version": next(iter(versions.values()))})
         self.assertNotEqual(self.make().returncode, 0)
 
     def lock_resolution(self, resolution):

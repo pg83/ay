@@ -121,6 +121,14 @@ class MakeTest(unittest.TestCase):
         target.write_text(text)
         self.addCleanup(restore)
 
+    def stub_nots_builder(self):
+        # These graph tests only need a tool path to generate nots commands.
+        self.write("builder.sh", "#!/bin/sh\nexit 1\n")
+        self.write_tree(
+            "devtools/frontend_build_platform/nots/builder/ya.make",
+            f"YQL_PREBUILT_TOOL(builder)\nPRIMARY_OUTPUT(${{ARCADIA_ROOT}}/{self.project_name}/builder.sh)\nEND()\n",
+        )
+
     def make(self, *flags, dump_graph=True, env=None, sandboxing=True):
         result = self.make_once(flags, dump_graph, env, sandboxing)
         self.calls += 1

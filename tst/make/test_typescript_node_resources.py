@@ -5,6 +5,7 @@ from tst.make.lib import MakeTest, nodejs_catalog, ts_resource_paths
 
 class TypescriptNodeResourcesTest(MakeTest):
     def test_node_selection_and_builder_paths(self):
+        self.stub_nots_builder()
         catalog = nodejs_catalog(self.root)
         default = catalog["default"]
         supported = sorted(catalog["versions"], key=lambda version: tuple(map(int, version.split("."))))
