@@ -1,4 +1,5 @@
 import sys
+import unittest
 
 from tst.make.lib import MakeTest
 
@@ -44,7 +45,30 @@ class LinkPluginInputsTest(MakeTest):
 
         self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
 
+    def test_native_link_ignores_marker_substrings_in_quoted_flags(self):
+        ld = self.linker_conf("ld.conf")
+        block = f"{START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
+        assignment = f"REAL_LINK_EXE_CMDLINE+={block}"
+        if assignment not in ld.splitlines():
+            self.skipTest("linker configuration has no GNU plugin-input assignment")
+        replacement = (
+            f"AY_E2E_LINK_INPUTS={block}\n"
+            "REAL_LINK_EXE_CMDLINE+=$AY_E2E_LINK_INPUTS\n"
+            f'REAL_LINK_EXE_CMDLINE+=--linker-output "fixture {START} {END}.txt"'
+        )
+        self.write_tree("build/conf/linkers/ld.conf", ld.replace(assignment, replacement, 1))
+        self.write_fixture((("exe", "PROGRAM", "answer", "EXE"),), {"EXE": True})
+
+        self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
+
     def test_windows_link_uses_command_files_for_plugin_inputs(self):
+        self.check_windows_link()
+
+    @unittest.skipUnless(sys.platform == "linux", "the fixture uses the Linux Wine toolchain")
+    def test_windows_wine_link_uses_active_wrappers(self):
+        self.check_windows_link(wine=True)
+
+    def check_windows_link(self, *, wine=False):
         enabled = self.has_plugin_inputs(self.linker_conf("msvc_linker.conf"), "_MSVC_SRCS_GLOBALS")
         targets = (
             ("empty", "PROGRAM", "answer.exe", "EXE"),
@@ -53,11 +77,25 @@ class LinkPluginInputsTest(MakeTest):
         )
         self.write_fixture(targets, {"EXE": enabled, "DYN_LIB": enabled})
 
-        graph = self.graph("-k", "--target-platform=default-win-x86_64")
+        flags = ["-DUSE_MSVC_LINKER=yes"] if wine else []
+        graph = self.graph("-k", "--target-platform=default-win-x86_64", *flags)
+        link_wrapper = "run_msvc_wine.py" if wine else "fix_msvc_output.py"
+        dynamic_wrapper = "link_dyn_lib.py"
+        wrappers = {"run_msvc_wine.py", "fix_msvc_output.py", dynamic_wrapper}
         for directory, _, output, kind in targets:
             with self.subTest(directory=directory):
-                wrapper = "fix_msvc_output.py" if kind == "EXE" else "link_dyn_lib.py"
-                self.assert_link_inputs(graph, directory, output, wrapper, enabled, windows=True)
+                args = self.assert_link_inputs(graph, directory, output, link_wrapper, enabled, windows=True)
+                active = [arg.rsplit("/", 1)[-1] for arg in args if "/build/scripts/" in arg]
+                expected = [link_wrapper]
+                if kind == "DYN_LIB":
+                    expected.insert(0 if wine else 1, dynamic_wrapper)
+                    arch = args.index("--arch")
+                    self.assertEqual(args[arch + 1], "WINDOWS")
+                self.assertEqual([wrapper for wrapper in active if wrapper in wrappers], expected)
+                self.assertEqual("/DLL" in args, kind == "DYN_LIB")
+                self.assertIn(f"/OUT:{self.project_name}/{directory}/{output}", args)
+                self.assertIn(f"{self.project_name}/{directory}/main.cpp.obj", args)
+                self.assertTrue(any(arg.endswith("/link.exe" if wine else ("/lld-link", "/lld-link.exe")) for arg in args))
 
     def linker_conf(self, filename):
         return (self.root / "build/conf/linkers" / filename).read_text()
@@ -90,7 +128,7 @@ class LinkPluginInputsTest(MakeTest):
         if not enabled:
             self.assertNotIn(START, args)
             self.assertNotIn(END, args)
-            return
+            return args
 
         pack = f"{self.project_name}/peer/peer.pyres"
         pack_input = f"$(S)/{pack}"
@@ -105,3 +143,4 @@ class LinkPluginInputsTest(MakeTest):
         if directory != "empty":
             self.assertEqual(linked["inputs"].count(pack_input), 1)
             self.assertEqual(args.count(pack if windows else pack_input), 1)
+        return args
