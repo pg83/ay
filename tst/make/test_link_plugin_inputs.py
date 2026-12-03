@@ -61,6 +61,36 @@ class LinkPluginInputsTest(MakeTest):
 
         self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
 
+    def test_native_link_applies_configured_plugin_input_modifiers(self):
+        ld = self.linker_conf("ld.conf")
+        assignment = f"REAL_LINK_EXE_CMDLINE+={START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
+        if assignment not in ld.splitlines():
+            self.skipTest("linker configuration has no GNU plugin-input assignment")
+        replacement = (
+            f"REAL_LINK_EXE_CMDLINE+={START} ${{rootrel;ext=.linkdata.pyplugin:SRCS_GLOBAL}} "
+            f"${{ext=.linkdata.pyplugin;pre=--data=:SRCS_GLOBAL}} {END}"
+        )
+        self.write_tree("build/conf/linkers/ld.conf", ld.replace(assignment, replacement, 1))
+        self.write("ya.make", f"PROGRAM(answer)\nSRCS(main.cpp)\nLD_PLUGIN(own.linkdata)\nPEERDIR({self.project_name}/peer)\nEND()\n")
+        self.write("main.cpp", "int main() { return 0; }\n")
+        self.write("peer/ya.make", "LIBRARY()\nLD_PLUGIN(generated.linkdata)\nLD_PLUGIN(omitted)\nEND()\n")
+        for name in ("own.linkdata", "peer/generated.linkdata", "peer/omitted"):
+            self.write(name, "def on_link(args): return args\n")
+
+        graph = self.graph("-k")
+        linked = self.node(graph, "answer")
+        self.assertIn(linked["uid"], graph["result"])
+        args, = [cmd["cmd_args"] for cmd in linked["cmds"] if START in cmd["cmd_args"]]
+        args = [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in args]
+        own = f"{self.project_name}/own.linkdata.pyplugin"
+        generated = f"{self.project_name}/peer/generated.linkdata.pyplugin"
+        self.assertEqual(args[args.index(START):args.index(END) + 1], [
+            START, generated, own, f"--data=$(B)/{generated}", f"--data=$(B)/{own}", END,
+        ])
+        for relative in ("own.linkdata.pyplugin", "peer/generated.linkdata.pyplugin", "peer/omitted.pyplugin"):
+            self.assertEqual(linked["inputs"].count(f"$(B)/{self.project_name}/{relative}"), 1)
+            self.assertIn(self.node(graph, relative)["uid"], linked["deps"])
+
     def test_windows_link_uses_command_files_for_plugin_inputs(self):
         self.check_windows_link()
 
