@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var linkerConfNames = []string{
 	"_START_GROUP", "_END_GROUP", "BEFORE_PEERS", "AFTER_PEERS",
@@ -28,6 +31,19 @@ const (
 	linkCommandCount
 )
 
+var (
+	nativeLinkCommandVars   = [...]string{"LINK_EXE", "LINK_EXEC_DYN_LIB", "LINK_DYN_LIB"}
+	linkerPluginInput       = internStr("\x00plugin-input").any()
+	linkerPluginInputRel    = internStr("\x00plugin-input-rootrel").any()
+	linkerPython            = internStr("\x00link-python").any()
+	linkerTarget            = internStr("\x00link-target").any()
+	msvcLinkTool            = internStr("\x00msvc-link").any()
+	linkerStartPluginInputs = internStr("--start-plugin-inputs").any()
+	linkerEndPluginInputs   = internStr("--end-plugin-inputs").any()
+)
+
+const linkerEnvPrefix = "\x00link-env:"
+
 type LinkerConf struct {
 	*ConfFile
 }
@@ -41,7 +57,12 @@ type LinkerFlags struct {
 	Script                                        []ANY
 	SystemLibs, Intercept, Strip, DCE, ICF, NoPie []ANY
 	ArgCount                                      int
-	PluginInputs                                  [linkCommandCount][]ANY
+	PluginInputs                                  [linkCommandCount]LinkPluginArgs
+}
+
+type LinkPluginArgs struct {
+	args  []ANY
+	slots int
 }
 
 func readLinkerConf(pm *IncludeParserManager) *LinkerConf {
@@ -126,54 +147,138 @@ func (c *LinkerConf) flags(p *Platform) LinkerFlags {
 	return result
 }
 
-func (c *Conf) linkerPluginInputs(name string) []ANY {
-	const start, end = "--start-plugin-inputs", "--end-plugin-inputs"
-
-	env := c.platformEnv
-	seen := map[string]bool{}
-
+func (c *Conf) nativeLinkCommands(name string, visit func([]ANY)) bool {
+	// Expand the platform portion once. The existing emitters supply the
+	// module-specific arguments represented by the placeholders.
+	policy := substPolicy{command: true, emptyUnknown: true, reserved: keepDeferredVar, rewrite: c.nativeLinkRef}
+	text := substMacroDeeply(c.platformEnv.string(internEnv(name)), nil, c.platformEnv, nil, &policy)
 	var args []ANY
-	var walk func(string)
 
-	walk = func(text string) {
-		if _, tail, found := strings.Cut(text, start); found {
-			if body, _, closed := strings.Cut(tail, end); closed {
-				args = shellWordANYs(start + env.expandVariable(body) + end)
-
-				return
-			}
+	valid := eachShellToken(text, 1, true, func(word STR) {
+		if word == 0 {
+			visit(args)
+			args = args[:0]
+		} else {
+			args = append(args, pathAny(word))
 		}
+	})
 
-		scanCommandRefs(text, func(name string, call bool) {
-			if args != nil || seen[name] {
-				return
-			}
-
-			seen[name] = true
-
-			if call {
-				if command := c.program.commands[name]; command != nil {
-					walk(command.cmd)
-				}
-			} else {
-				walk(env.string(internEnv(name)))
-			}
-		})
+	if valid {
+		visit(args)
 	}
 
-	walk(env.string(internEnv(name)))
-
-	return args
+	return valid
 }
 
-func appendLinkPluginInputs(args, template []ANY, inputs []VFS) []ANY {
-	for _, arg := range template {
+func (p *Platform) loadNativeLinkCommands() {
+	for kind, name := range nativeLinkCommandVars {
+		var pluginArgs LinkPluginArgs
+		var msvc msvcLinkCommand
+		valid := p.conf.nativeLinkCommands(name, func(args []ANY) {
+			if p.MSVC {
+				msvc.vfs = msvc.vfs || slices.Contains(args, buildScriptsGenerateWinVfsPy.any())
+
+				if tool := slices.Index(args, msvcLinkTool); tool >= 0 {
+					msvc.read(args, tool, p.MSVCTools.Link)
+					pluginArgs = linkPluginArgs(args)
+				}
+			} else if pluginArgs.args == nil && slices.Contains(args, argEndPlugins.any()) {
+				pluginArgs = linkPluginArgs(args)
+			}
+		})
+
+		if !valid {
+			msvc = msvcLinkCommand{invalid: true}
+		} else {
+			p.Linker.PluginInputs[kind] = pluginArgs
+		}
+
+		if p.MSVC {
+			p.MSVCTools.Commands[kind] = msvc
+		}
+	}
+}
+
+func (c *Conf) nativeLinkRef(text string, ref macroRef) (string, int) {
+	if ref.flags&(modHide|modKeyValue|modRequirements|modCwd|modStdout) != 0 {
+		return "", ref.end
+	}
+
+	if ref.raw {
+		switch {
+		case ref.flags&modEnv != 0:
+			return "\"" + linkerEnvPrefix + ref.name + "\"", ref.end
+		case ref.flags&modInput != 0:
+			return "\"$(S)/" + ref.name + "\"", ref.end
+		default:
+			return "\"" + strings.ReplaceAll(ref.name, "$", "\\$") + "\"", ref.end
+		}
+	}
+
+	switch ref.name {
+	case "SRCS_GLOBAL":
+		if ref.ext == ".pyres" {
+			if ref.flags&modRootRel != 0 {
+				return linkerPluginInputRel.string(), ref.end
+			}
+
+			return linkerPluginInput.string(), ref.end
+		}
+
+		return "", ref.end
+	case "YMAKE_PYTHON3":
+		return linkerPython.string(), ref.end
+	case "TARGET":
+		if ref.flags == 0 {
+			return linkerTarget.string(), ref.end
+		}
+	case "_MSVC_LINK":
+		return msvcLinkTool.string(), ref.end
+	case "LDFLAGS", "LDFLAGS_GLOBAL", "WHOLE_ARCHIVE_PEERS":
+		// These are supplied by each module and are outside the plugin-input block.
+		return "", ref.end
+	}
+
+	// The native link macros pass a whole-archive list to their .CMD. Its
+	// arguments are rendered by the link emitter along with the other module values.
+	if ref.flags == 0 && ref.end < len(text) && text[ref.end] == '(' {
+		if command := c.program.commands[ref.name]; command != nil {
+			if end := strings.IndexByte(text[ref.end+1:], ')'); end >= 0 {
+				return command.cmd, ref.end + 2 + end
+			}
+		}
+	}
+
+	return "", 0
+}
+
+func linkPluginArgs(argv []ANY) LinkPluginArgs {
+	start, end := slices.Index(argv, linkerStartPluginInputs), slices.Index(argv, linkerEndPluginInputs)
+
+	if start < 0 || end <= start {
+		return LinkPluginArgs{}
+	}
+
+	args := slices.Clone(argv[start : end+1])
+	slots := 0
+
+	for _, arg := range args {
+		if arg == linkerPluginInput || arg == linkerPluginInputRel {
+			slots++
+		}
+	}
+
+	return LinkPluginArgs{args: args, slots: slots}
+}
+
+func (t LinkPluginArgs) append(args []ANY, inputs []VFS) []ANY {
+	for _, arg := range t.args {
 		switch arg {
-		case strExtPyresSRCSGLOBAL.any():
+		case linkerPluginInput:
 			for _, input := range inputs {
 				args = append(args, input.any())
 			}
-		case strQeRootrelExtPyresSRCSGLOBAL.any():
+		case linkerPluginInputRel:
 			for _, input := range inputs {
 				args = append(args, input.rel().any())
 			}
@@ -243,6 +348,6 @@ func (f LinkerFlags) registerOwned() {
 	}
 
 	for _, args := range f.PluginInputs {
-		registerOwnedSlice(args)
+		registerOwnedSlice(args.args)
 	}
 }

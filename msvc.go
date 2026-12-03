@@ -1,11 +1,16 @@
 package main
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 var (
-	msvcARKV = KV{P: pkAR, PC: pcLightRed, Soe: true}
-	msvcCCKV = KV{P: pkCC, PC: pcYellow, Soe: true}
-	msvcLDKV = KV{P: pkLD, PC: pcBlue, Soe: true}
+	msvcARKV   = KV{P: pkAR, PC: pcLightRed, Soe: true}
+	msvcCCKV   = KV{P: pkCC, PC: pcYellow, Soe: true}
+	msvcLDKV   = KV{P: pkLD, PC: pcBlue, Soe: true}
+	msvcDLLArg = internStr("/DLL").any()
 )
 
 type MSVCTools struct {
@@ -14,6 +19,62 @@ type MSVCTools struct {
 	Lib      ANY
 	Link     ANY
 	LibFlags []ANY
+	Commands [linkCommandCount]msvcLinkCommand
+}
+
+type msvcLinkCommand struct {
+	head      []ANY
+	scripts   []VFS
+	resources []STR
+	env       EnvVars
+	vfs       bool
+	dll       bool
+	invalid   bool
+}
+
+func (c *msvcLinkCommand) read(argv []ANY, tool int, link ANY) {
+	c.dll = slices.Contains(argv, msvcDLLArg)
+	c.head = make([]ANY, 0, tool+1)
+
+	for _, arg := range argv[:tool] {
+		if setting, ok := strings.CutPrefix(arg.string(), linkerEnvPrefix); ok {
+			if key, value, ok := strings.Cut(setting, "="); ok {
+				c.env = append(c.env, EnvVar{Name: internEnv(key), Value: internAny(value)})
+			}
+
+			continue
+		}
+
+		if script := arg.vfs(); script != 0 && script.isSource() && script != srcRootDirVFS {
+			c.scripts = append(c.scripts, script)
+		}
+
+		c.head = append(c.head, c.resourceArg(arg))
+	}
+
+	c.head = append(c.head, c.resourceArg(link))
+
+	if len(c.env) == 0 {
+		c.env = envVarsVCS
+	} else {
+		c.env = concat(envVarsVCS, c.env)
+	}
+}
+
+func (c *msvcLinkCommand) resourceArg(arg ANY) ANY {
+	text := arg.string()
+
+	if strings.HasPrefix(text, "$") {
+		if ref, ok := scanMacroRef(text, 0, true); ok {
+			if name, ok := strings.CutSuffix(ref.name, resourceGlobalSuffix); ok {
+				c.resources = append(c.resources, internStr(name))
+
+				return build("resources/", name, text[ref.end:]).any()
+			}
+		}
+	}
+
+	return arg
 }
 
 func newMSVCTools(env Environment) *MSVCTools {
@@ -25,7 +86,7 @@ func newMSVCTools(env Environment) *MSVCTools {
 		CXX:      tool("CXX_COMPILER_UNQUOTED"),
 		C:        tool("C_COMPILER_UNQUOTED"),
 		Lib:      tool("_MSVC_LIB"),
-		Link:     tool("_MSVC_LINK"),
+		Link:     internAny(strings.Trim(strings.TrimSpace(env.expandVariable("$_MSVC_LINK")), `"`)),
 		LibFlags: msvcConfWords(env, "$LINK_LIB_FLAGS"),
 	}
 }
@@ -152,12 +213,26 @@ func msvcConfWords(env Environment, text string, locals ...confMacroBinding) []A
 	return out
 }
 
-func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, ccRefs []NodeRef, ccPaths []VFS, peerLDRefs []NodeRef, peerLibPaths, peerLinkCmdPaths []VFS, globalRefs []NodeRef, globalPaths, wholeArchiveCmdPaths []VFS, ldFlags []ANY, tc ModuleToolchain, emit *StreamingEmitter, vcsRef NodeRef) NodeRef {
+func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, ccRefs []NodeRef, ccPaths []VFS, peerLDRefs []NodeRef, peerLibPaths, peerLinkCmdPaths []VFS, globalRefs []NodeRef, globalPaths, wholeArchiveCmdPaths []VFS, ldFlags []ANY, exportsScript VFS, kind NativeLinkCommand, tc ModuleToolchain, emit *StreamingEmitter, vcsRef NodeRef) NodeRef {
 	na := emit.nodeArenas()
 	tools := instance.Platform.MSVCTools
 	env := Environment{s: &e.frame.ifEnv}
 	binDir := instance.Path.relString()
 	output := build(binDir, "/", binaryName)
+	command := &tools.Commands[kind]
+
+	if len(command.head) == 0 {
+		message := "could not expand " + nativeLinkCommandVars[kind]
+
+		if command.invalid {
+			message += ": unclosed quote"
+		}
+
+		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(binDir), Error: message})
+
+		return e.emitModuleNode(NodeSpec{Node: Node{Platform: instance.Platform, Outputs: na.vfsList(output), KV: &msvcLDKV}}, false)
+	}
+
 	vcsC := build(binDir, "/__vcs_version__.c")
 	vcsO := build(binDir, "/__vcs_version__.c", instance.Platform.objectSuffix())
 
@@ -169,22 +244,50 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 
 	cFlags, cFlagUses := msvcModuleFlags(&e.d.cc, "$CFLAGS")
 	vcsCompile := na.anyConcat([]ANY{tools.C, strSlashC.any(), internV("/Fo", vcsO.string()).any(), vcsC.any()}, compilerExtraCFlags(vcsEnv), []ANY{strSlashI.any(), srcRootDirVFS.any()}, cFlags)
-	vfsCmd := na.anyConcat([]ANY{tc.Python3, buildScriptsGenerateWinVfsPy.any(), build(binDir).any()}, msvcConfWords(env, "$_FLAGS_COMMON_LIBPATHS"))
-	pluginInputTemplate := instance.Platform.Linker.PluginInputs[linkExe]
-	plugins, pluginInputs := e.linkerPluginPaths(len(pluginInputTemplate) > 0)
+	pluginInputTemplate := instance.Platform.Linker.PluginInputs[kind]
+	plugins, pluginInputs := e.linkerPluginPaths(pluginInputTemplate.slots > 0)
 	localLD := e.localLinkerFlagValue(nil)
+	stem := strings.TrimSuffix(binaryName, path.Ext(binaryName))
 	outputs := []VFS{output}
-	link := []ANY{tc.Python3, buildScriptsFixMsvcOutputPy.any(), strLink.any(), tools.Link, internV("/OUT:", output.relString()).any()}
+	link := make([]ANY, 0, len(command.head)+20+len(plugins)+len(pluginInputs)+len(ccPaths)+len(peerLinkCmdPaths))
+
+	for _, arg := range command.head {
+		switch arg {
+		case linkerPython:
+			arg = tc.Python3
+		case linkerTarget:
+			arg = output.any()
+		}
+
+		link = append(link, arg)
+	}
+
+	if command.dll {
+		if exportsScript != 0 {
+			implib := build(binDir, "/", stem, ".lib")
+
+			outputs = append(outputs, implib)
+			link = append(link, internV("/IMPLIB:", implib.relString()).any())
+		}
+
+		link = append(link, msvcDLLArg)
+	}
+
+	link = append(link, internV("/OUT:", output.relString()).any())
 
 	for _, p := range wholeArchiveCmdPaths {
 		link = append(link, argWholeArchiveLibs.any(), p.rel().any())
 	}
 
 	if !stringIsTruthy(env.string(envNO_DEBUGINFO)) {
-		pdb := build(binDir, "/", strings.TrimSuffix(binaryName, instance.Platform.programSuffix()), ".pdb")
+		pdb := build(binDir, "/", stem, ".pdb")
 
 		outputs = append(outputs, pdb)
 		link = append(link, internV("/PDB:", pdb.relString()).any())
+	}
+
+	if exportsScript != 0 && kind != linkExe {
+		link = append(link, internV("/DEF:", exportsScript.string()).any())
 	}
 
 	link = append(link, argStartPlugins.any())
@@ -194,7 +297,7 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 	}
 
 	link = append(link, argEndPlugins.any())
-	link = appendLinkPluginInputs(link, pluginInputTemplate, pluginInputs)
+	link = pluginInputTemplate.append(link, pluginInputs)
 	link = append(link, strStartWa.any(), argYaStartCommandFile.any())
 
 	for _, p := range globalPaths {
@@ -227,20 +330,47 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 
 	link = append(link, strYaEndCommandFile.any())
 
-	cmds := na.cmdList(
-		Cmd{CmdArgs: na.chunkList(composeLDCmdVcsInfo(na, tc, vcsC)), Env: envVarsVCS},
-		Cmd{CmdArgs: na.chunkList(vcsCompile), Env: envVarsVCS, Resources: resourceKeyUnion(vcsResources, cFlagUses)},
-		Cmd{CmdArgs: na.chunkList(vfsCmd), Env: envVarsVCS},
-		Cmd{CmdArgs: na.chunkList(na.anyList(link...)), Cwd: bldRootDirVFS.cwd(), Env: envVarsVCS, Resources: localLD.Resources},
-	)
+	cmds := []Cmd{
+		{CmdArgs: na.chunkList(composeLDCmdVcsInfo(na, tc, vcsC)), Env: envVarsVCS},
+		{CmdArgs: na.chunkList(vcsCompile), Env: envVarsVCS, Resources: resourceKeyUnion(vcsResources, cFlagUses)},
+	}
+	scripts := []VFS{ldSvnInterfaceVFS, ldSvnversionHVFS, ldVcsInfoVFS}
 
-	scripts := na.vfsList(ldSvnInterfaceVFS, ldSvnversionHVFS, ldVcsInfoVFS, buildScriptsFixMsvcOutputPy, buildScriptsGenerateWinVfsPy, buildScriptsProcessCommandFilesPy)
+	if command.vfs {
+		vfsCmd := na.anyConcat([]ANY{tc.Python3, buildScriptsGenerateWinVfsPy.any(), build(binDir).any()}, msvcConfWords(env, "$_FLAGS_COMMON_LIBPATHS"))
+
+		cmds = append(cmds, Cmd{CmdArgs: na.chunkList(vfsCmd), Env: envVarsVCS})
+		scripts = append(scripts, buildScriptsGenerateWinVfsPy)
+	}
+
+	linkResources := localLD.Resources
+
+	if len(command.resources) > 0 {
+		linkResources = resourceKeyUnion(linkResources, command.resources)
+	}
+
+	cmds = append(cmds, Cmd{CmdArgs: na.chunkList(na.anyList(link...)), Cwd: bldRootDirVFS.cwd(), Env: command.env, Resources: linkResources})
+
+	for _, script := range command.scripts {
+		if deps := e.ctx.scripts[script.rel()]; len(deps) != 0 {
+			scripts = append(scripts, deps...)
+		} else {
+			scripts = append(scripts, script)
+		}
+	}
+
+	var exports []VFS
+
+	if exportsScript != 0 && kind != linkExe {
+		exports = na.vfsList(exportsScript)
+	}
+
 	deps := na.refList(concat(na.objectBuildRefs(ccRefs, ccPaths), na.objectBuildRefs(globalRefs, globalPaths), peerLDRefs, []NodeRef{vcsRef})...)
 
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
-		Cmds:      cmds,
+		Cmds:      na.cmdList(cmds...),
 		Env:       envVarsVCS,
-		Inputs:    na.rootInputList(na.vfsList(concat(peerLibPaths, plugins, pluginInputs, globalPaths, ccPaths)...), scripts, localLD.Inputs),
+		Inputs:    na.rootInputList(na.vfsList(concat(peerLibPaths, plugins, pluginInputs, globalPaths, ccPaths)...), na.vfsList(scripts...), exports, localLD.Inputs),
 		Outputs:   na.vfsList(outputs...),
 		KV:        &msvcLDKV,
 		DepRefs:   deps,

@@ -244,9 +244,6 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.ifEnv = buildPlatformIfEnv(p)
 	p.Linker = pc.Linker.flags(p)
 	p.conf = loadConf(pc.Parsers, root, p.ifEnv)
-	p.Linker.PluginInputs[linkExe] = p.conf.linkerPluginInputs("LINK_EXE")
-	p.Linker.PluginInputs[linkExecDynLib] = p.conf.linkerPluginInputs("LINK_EXEC_DYN_LIB")
-	p.Linker.PluginInputs[linkDynLib] = p.conf.linkerPluginInputs("LINK_DYN_LIB")
 	p.Sysincl = p.conf.sysincl()
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
 	p.BuildTypeUpperSTR = p.ifEnv.str(envBUILD_TYPE)
@@ -267,6 +264,8 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 		p.MSVCTools = newMSVCTools(p.ifEnv)
 		p.ForceCppFlags = msvcConfWords(p.ifEnv, "$_FORCE_CPP_FLAGS")
 	}
+
+	p.loadNativeLinkCommands()
 
 	p.UseObjcopy = p.ifEnv.is(envYmakeUseObjcopy, strYes)
 	p.YasmDebugInfo = !p.ifEnv.is(envYasmDebugInfo, strEmpty) || !p.ifEnv.is(envYasmDebugInfoDisableCacheNoUid, strEmpty)
@@ -518,6 +517,12 @@ func registerPlatformOwned(p *Platform) {
 	registerOwnedSlice(p.DebugInfoFlags)
 	registerOwnedSlice(p.CompileCFlags)
 	p.Linker.registerOwned()
+	if p.MSVC {
+		for _, command := range p.MSVCTools.Commands {
+			registerOwnedSlice(command.env)
+		}
+	}
+
 	registerOwnedSlice(p.LinkPreludeExtra)
 	registerOwnedSlice(p.WrapccHead)
 	registerOwnedSlice(p.WrapccTail)

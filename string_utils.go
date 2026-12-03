@@ -118,6 +118,11 @@ func appendQuotedWords(out []ANY, s string, quotedEscapeSlashes int) []ANY {
 }
 
 func eachQuotedWord(s string, quotedEscapeSlashes int, emit func(STR)) {
+	eachShellToken(s, quotedEscapeSlashes, false, emit)
+}
+
+// eachShellToken reports an unquoted command separator as a zero token.
+func eachShellToken(s string, quotedEscapeSlashes int, script bool, emit func(STR)) bool {
 	start := 0
 
 	var block []byte
@@ -137,7 +142,7 @@ func eachQuotedWord(s string, quotedEscapeSlashes int, emit func(STR)) {
 
 	flush := func(end int) {
 		if block != nil {
-			if k > 0 {
+			if k > 0 || script {
 				emit(internBlock(block, k))
 			}
 		} else if end > start {
@@ -187,6 +192,16 @@ func eachQuotedWord(s string, quotedEscapeSlashes int, emit func(STR)) {
 		switch ch {
 		case '\t', '\n', '\r', ' ':
 			flush(i)
+		case '&':
+			if script && i+1 < len(s) && s[i+1] == '&' {
+				flush(i)
+				emit(0)
+				i++
+				start = i + 1
+			} else if block != nil {
+				block[k] = ch
+				k++
+			}
 		case '\'', '"':
 			materialize(i)
 			quote = ch
@@ -204,6 +219,8 @@ func eachQuotedWord(s string, quotedEscapeSlashes int, emit func(STR)) {
 	}
 
 	flush(len(s))
+
+	return quote == 0
 }
 
 func humanBytes(n int64) string {

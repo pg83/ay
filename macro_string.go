@@ -92,6 +92,7 @@ type substPolicy struct {
 	literal       func(name string) bool
 	reserved      func(name string) bool
 	track         *SourceTextTracker
+	rewrite       func(text string, ref macroRef) (value string, end int)
 }
 
 func rootVar(name string) bool {
@@ -565,6 +566,16 @@ func substMacroAppend(out []byte, text string, locals []confMacroBinding, env En
 		}
 
 		i = ref.end
+
+		if policy.rewrite != nil {
+			if value, end := policy.rewrite(text, ref); end != 0 {
+				out = append(out, text[copied:ref.start]...)
+				out = append(out, value...)
+				copied, i = end, end
+
+				continue
+			}
+		}
 
 		if ref.raw || policy.keepModifiers && ref.flags != 0 {
 			continue

@@ -3050,9 +3050,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		var ldRef NodeRef
 
-		if instance.Platform.MSVC && dyn == nil {
+		if instance.Platform.MSVC {
 			ldRef = e.emitMSVCLink(instance, binaryName, ldCCRefs, ldCCOutputs, ldPeerArchiveRefs, ldPeerArchivePaths, ldPeerLinkCmdPaths, peerGlobalRefs, peerGlobalPaths, peerWholeArchiveCmdPaths,
-				concat(resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv).Args, resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv).Args, peerObjAddLibsGlobal), d.tc, ctx.emit, ctx.vcsRef)
+				concat(resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv).Args, resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv).Args, peerObjAddLibsGlobal), exportsScript, dyn.command(), d.tc, ctx.emit, ctx.vcsRef)
 		} else {
 			ldRef = e.emitLD(
 				ldInstance,
