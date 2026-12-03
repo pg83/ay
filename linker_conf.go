@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,8 +34,6 @@ const (
 
 var (
 	nativeLinkCommandVars   = [...]string{"LINK_EXE", "LINK_EXEC_DYN_LIB", "LINK_DYN_LIB"}
-	linkerPluginInput       = internStr("\x00plugin-input").any()
-	linkerPluginInputRel    = internStr("\x00plugin-input-rootrel").any()
 	linkerPython            = internStr("\x00link-python").any()
 	linkerTarget            = internStr("\x00link-target").any()
 	msvcLinkTool            = internStr("\x00msvc-link").any()
@@ -42,7 +41,10 @@ var (
 	linkerEndPluginInputs   = internStr("--end-plugin-inputs").any()
 )
 
-const linkerEnvPrefix = "\x00link-env:"
+const (
+	linkerEnvPrefix    = "\x00link-env:"
+	linkerGlobalPrefix = "\x00link-global:"
+)
 
 type LinkerConf struct {
 	*ConfFile
@@ -61,8 +63,13 @@ type LinkerFlags struct {
 }
 
 type LinkPluginArgs struct {
-	args  []ANY
-	slots int
+	args    []ANY
+	globals []linkGlobalArg
+}
+
+type linkGlobalArg struct {
+	index int
+	ref   macroRef
 }
 
 func readLinkerConf(pm *IncludeParserManager) *LinkerConf {
@@ -147,16 +154,20 @@ func (c *LinkerConf) flags(p *Platform) LinkerFlags {
 	return result
 }
 
-func (c *Conf) nativeLinkCommands(name string, visit func([]ANY)) bool {
+func (c *Conf) nativeLinkCommands(name string, visit func([]ANY, []macroRef)) bool {
 	// Expand the platform portion once. The existing emitters supply the
 	// module-specific arguments represented by the placeholders.
-	policy := substPolicy{command: true, emptyUnknown: true, reserved: keepDeferredVar, rewrite: c.nativeLinkRef}
+	var refs [8]macroRef
+	globals := refs[:0]
+	policy := substPolicy{command: true, emptyUnknown: true, reserved: keepDeferredVar, rewrite: func(text string, ref macroRef) (string, int) {
+		return c.nativeLinkRef(text, ref, &globals)
+	}}
 	text := substMacroDeeply(c.platformEnv.string(internEnv(name)), nil, c.platformEnv, nil, &policy)
 	var args []ANY
 
 	valid := eachShellToken(text, 1, true, func(word STR) {
 		if word == 0 {
-			visit(args)
+			visit(args, globals)
 			args = args[:0]
 		} else {
 			args = append(args, pathAny(word))
@@ -164,7 +175,7 @@ func (c *Conf) nativeLinkCommands(name string, visit func([]ANY)) bool {
 	})
 
 	if valid {
-		visit(args)
+		visit(args, globals)
 	}
 
 	return valid
@@ -174,16 +185,16 @@ func (p *Platform) loadNativeLinkCommands() {
 	for kind, name := range nativeLinkCommandVars {
 		var pluginArgs LinkPluginArgs
 		var msvc msvcLinkCommand
-		valid := p.conf.nativeLinkCommands(name, func(args []ANY) {
+		valid := p.conf.nativeLinkCommands(name, func(args []ANY, globals []macroRef) {
 			if p.MSVC {
 				msvc.vfs = msvc.vfs || slices.Contains(args, buildScriptsGenerateWinVfsPy.any())
 
 				if tool := slices.Index(args, msvcLinkTool); tool >= 0 {
 					msvc.read(args, tool, p.MSVCTools.Link)
-					pluginArgs = linkPluginArgs(args)
+					pluginArgs = linkPluginArgs(args, globals)
 				}
 			} else if pluginArgs.args == nil && slices.Contains(args, argEndPlugins.any()) {
-				pluginArgs = linkPluginArgs(args)
+				pluginArgs = linkPluginArgs(args, globals)
 			}
 		})
 
@@ -199,7 +210,7 @@ func (p *Platform) loadNativeLinkCommands() {
 	}
 }
 
-func (c *Conf) nativeLinkRef(text string, ref macroRef) (string, int) {
+func (c *Conf) nativeLinkRef(text string, ref macroRef, globals *[]macroRef) (string, int) {
 	if ref.flags&(modHide|modKeyValue|modRequirements|modCwd|modStdout) != 0 {
 		return "", ref.end
 	}
@@ -217,15 +228,10 @@ func (c *Conf) nativeLinkRef(text string, ref macroRef) (string, int) {
 
 	switch ref.name {
 	case "SRCS_GLOBAL":
-		if ref.ext == ".pyres" {
-			if ref.flags&modRootRel != 0 {
-				return linkerPluginInputRel.string(), ref.end
-			}
+		index := len(*globals)
+		*globals = append(*globals, ref)
 
-			return linkerPluginInput.string(), ref.end
-		}
-
-		return "", ref.end
+		return linkerGlobalPrefix + strconv.Itoa(index), ref.end
 	case "YMAKE_PYTHON3":
 		return linkerPython.string(), ref.end
 	case "TARGET":
@@ -243,8 +249,8 @@ func (c *Conf) nativeLinkRef(text string, ref macroRef) (string, int) {
 	// arguments are rendered by the link emitter along with the other module values.
 	if ref.flags == 0 && ref.end < len(text) && text[ref.end] == '(' {
 		if command := c.program.commands[ref.name]; command != nil {
-			if end := strings.IndexByte(text[ref.end+1:], ')'); end >= 0 {
-				return command.cmd, ref.end + 2 + end
+			if end := macroArgsEnd(text[ref.end+1:]); end != 0 {
+				return command.cmd, ref.end + 1 + end
 			}
 		}
 	}
@@ -252,42 +258,69 @@ func (c *Conf) nativeLinkRef(text string, ref macroRef) (string, int) {
 	return "", 0
 }
 
-func linkPluginArgs(argv []ANY) LinkPluginArgs {
+func linkPluginArgs(argv []ANY, globals []macroRef) LinkPluginArgs {
 	start, end := slices.Index(argv, linkerStartPluginInputs), slices.Index(argv, linkerEndPluginInputs)
 
 	if start < 0 || end <= start {
 		return LinkPluginArgs{}
 	}
 
-	args := slices.Clone(argv[start : end+1])
-	slots := 0
+	block := LinkPluginArgs{args: slices.Clone(argv[start : end+1])}
 
-	for _, arg := range args {
-		if arg == linkerPluginInput || arg == linkerPluginInputRel {
-			slots++
+	for i, arg := range block.args {
+		if index, ok := strings.CutPrefix(arg.string(), linkerGlobalPrefix); ok {
+			if n, err := strconv.Atoi(index); err == nil && n >= 0 && n < len(globals) {
+				ref := globals[n]
+				// Keep the parsed modifiers without retaining the expanded command text.
+				block.globals = append(block.globals, linkGlobalArg{index: i, ref: macroRef{
+					flags: ref.flags, prefix: strings.Clone(ref.prefix), suffix: strings.Clone(ref.suffix),
+					join: strings.Clone(ref.join), ext: strings.Clone(ref.ext), skipExt: strings.Clone(ref.skipExt),
+				}})
+			}
 		}
 	}
 
-	return LinkPluginArgs{args: args, slots: slots}
+	return block
 }
 
-func (t LinkPluginArgs) append(args []ANY, inputs []VFS) []ANY {
-	for _, arg := range t.args {
-		switch arg {
-		case linkerPluginInput:
-			for _, input := range inputs {
-				args = append(args, input.any())
-			}
-		case linkerPluginInputRel:
-			for _, input := range inputs {
-				args = append(args, input.rel().any())
-			}
-		default:
-			args = append(args, arg)
-		}
+func (t LinkPluginArgs) expand(args []ANY, selected []VFS, env Environment, inputs ...[]VFS) ([]ANY, []VFS) {
+	if len(t.globals) == 0 {
+		return t.args, selected
 	}
 
-	return args
+	start := 0
+
+	for _, global := range t.globals {
+		args = append(args, t.args[start:global.index]...)
+		args, selected = appendMacroPathArgs(args, selected, &global.ref, env, inputs)
+		start = global.index + 1
+	}
+
+	return append(args, t.args[start:]...), selected
+}
+
+func uniqueLinkPluginInputs(inputs []VFS, existing ...[]VFS) []VFS {
+	if len(inputs) == 0 {
+		return nil
+	}
+
+	out := inputs[:0]
+
+	dedupers.with(func(seen *DeDuper) {
+		for _, group := range existing {
+			for _, path := range group {
+				seen.add(path.strID())
+			}
+		}
+
+		for _, path := range inputs {
+			if seen.add(path.strID()) {
+				out = append(out, path)
+			}
+		}
+	})
+
+	return out
 }
 
 func appendLinkerGlobals(args []ANY, flags LinkerFlags, archives, objects []VFS) []ANY {

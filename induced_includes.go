@@ -37,20 +37,9 @@ func splitInducedDeps(args []ANY) ([]TypedInclude, []ANY) {
 			continue
 		}
 
-		end, depth := 0, 1
+		end := macroArgsEnd(body)
 
-		for end < len(body) && depth > 0 {
-			switch body[end] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-			}
-
-			end++
-		}
-
-		if depth != 0 {
+		if end == 0 {
 			throwFmt("invalid _FMT_INDUCED_DEPS call: %s", text)
 		}
 

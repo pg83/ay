@@ -245,11 +245,14 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 	cFlags, cFlagUses := msvcModuleFlags(&e.d.cc, "$CFLAGS")
 	vcsCompile := na.anyConcat([]ANY{tools.C, strSlashC.any(), internV("/Fo", vcsO.string()).any(), vcsC.any()}, compilerExtraCFlags(vcsEnv), []ANY{strSlashI.any(), srcRootDirVFS.any()}, cFlags)
 	pluginInputTemplate := instance.Platform.Linker.PluginInputs[kind]
-	plugins, pluginInputs := e.linkerPluginPaths(pluginInputTemplate.slots > 0)
+	var pluginArgsBuf [8]ANY
+	var pluginInputsBuf [8]VFS
+	pluginArgs, pluginInputs := pluginInputTemplate.expand(pluginArgsBuf[:0], pluginInputsBuf[:0], env, e.moduleGlobals, globalPaths)
+	plugins := e.linkerPluginPaths()
 	localLD := e.localLinkerFlagValue(nil)
 	stem := strings.TrimSuffix(binaryName, path.Ext(binaryName))
 	outputs := []VFS{output}
-	link := make([]ANY, 0, len(command.head)+20+len(plugins)+len(pluginInputs)+len(ccPaths)+len(peerLinkCmdPaths))
+	link := make([]ANY, 0, len(command.head)+20+len(plugins)+len(pluginArgs)+len(ccPaths)+len(peerLinkCmdPaths))
 
 	for _, arg := range command.head {
 		switch arg {
@@ -297,7 +300,7 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 	}
 
 	link = append(link, argEndPlugins.any())
-	link = pluginInputTemplate.append(link, pluginInputs)
+	link = append(link, pluginArgs...)
 	link = append(link, strStartWa.any(), argYaStartCommandFile.any())
 
 	for _, p := range globalPaths {
@@ -366,6 +369,7 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 	}
 
 	deps := na.refList(concat(na.objectBuildRefs(ccRefs, ccPaths), na.objectBuildRefs(globalRefs, globalPaths), peerLDRefs, []NodeRef{vcsRef})...)
+	pluginInputs = uniqueLinkPluginInputs(pluginInputs, peerLibPaths, plugins, globalPaths, ccPaths, scripts, exports, localLD.Inputs)
 
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds:      na.cmdList(cmds...),

@@ -151,9 +151,11 @@ func isMacroAlnum(b byte) bool {
 }
 
 func macroString(text string, i int) (int, bool) {
+	quote := text[i]
+
 	for i++; i < len(text); i++ {
 		switch text[i] {
-		case '"':
+		case quote:
 			return i + 1, true
 		case '\\':
 			i++
@@ -161,6 +163,34 @@ func macroString(text string, i int) (int, bool) {
 	}
 
 	return i, false
+}
+
+// macroArgsEnd returns the offset just after the closing parenthesis in a call body.
+func macroArgsEnd(body string) int {
+	depth := 1
+
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '\\':
+			i++
+		case '\'', '"':
+			end, ok := macroString(body, i)
+
+			if !ok {
+				return 0
+			}
+
+			i = end - 1
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+
+	return 0
 }
 
 func cmdIdentLen(s string) int {
@@ -415,6 +445,11 @@ func macroLookup(name string, locals []confMacroBinding, env Environment, consta
 	return macroValues{single: value, vfs: vfs, one: true}, true
 }
 
+func (ref *macroRef) matchesExtension(value string) bool {
+	return (ref.ext == "" || strings.HasSuffix(value, ref.ext)) &&
+		(ref.skipExt == "" || !strings.HasSuffix(value, ref.skipExt))
+}
+
 func applyMacroMods(ref *macroRef, value, prefix, suffix string) (string, bool) {
 	flags := ref.flags
 
@@ -426,11 +461,7 @@ func applyMacroMods(ref *macroRef, value, prefix, suffix string) (string, bool) 
 		return "", false
 	}
 
-	if ref.ext != "" && !strings.HasSuffix(value, ref.ext) {
-		return "", false
-	}
-
-	if ref.skipExt != "" && strings.HasSuffix(value, ref.skipExt) {
+	if !ref.matchesExtension(value) {
 		return "", false
 	}
 
@@ -488,6 +519,165 @@ func applyMacroMods(ref *macroRef, value, prefix, suffix string) (string, bool) 
 	}
 
 	return value, true
+}
+
+func (ref *macroRef) affixes(locals []confMacroBinding, env Environment, constant *bool, policy *substPolicy) (string, string) {
+	prefix, suffix := ref.prefix, ref.suffix
+
+	if strings.IndexByte(prefix, '$') >= 0 {
+		prefix = substMacroDeeply(prefix, locals, env, constant, policy)
+	}
+
+	if strings.IndexByte(suffix, '$') >= 0 {
+		suffix = substMacroDeeply(suffix, locals, env, constant, policy)
+	}
+
+	return prefix, suffix
+}
+
+func appendMacroValues(out []byte, ref *macroRef, values macroValues, prefix, suffix string, paths bool) []byte {
+	separator := " "
+
+	if ref.flags&modJoin != 0 {
+		separator = ref.join
+	}
+
+	mark := len(out)
+	quoted := ref.flags&modQuote != 0
+
+	if quoted {
+		out = append(out, '"')
+	}
+
+	first := true
+
+	for k := 0; k < values.count(); k++ {
+		if values.vfs != 0 && ref.flags == 0 && ref.ext == "" && ref.skipExt == "" {
+			out = append(appendANYText(append(out, prefix...), values.vfs.any()), suffix...)
+			first = false
+
+			continue
+		}
+
+		value, keep := applyMacroMods(ref, values.at(k), prefix, suffix)
+
+		if !keep {
+			continue
+		}
+
+		if !first {
+			out = append(out, separator...)
+		}
+
+		if paths {
+			out = appendResolvedMacroPath(out, value, ref.flags, quoted)
+		} else {
+			out = append(out, value...)
+		}
+
+		first = false
+	}
+
+	if quoted {
+		out = append(out, '"')
+	}
+
+	if ref.flags&modHash != 0 {
+		sum := md5.Sum(out[mark:])
+
+		out = out[:mark]
+
+		for _, b := range sum {
+			out = append(out, hex[b>>4], hex[b&15])
+		}
+	}
+
+	return out
+}
+
+func appendResolvedMacroPath(out []byte, value string, flags macroFlags, quoted bool) []byte {
+	switch {
+	case flags&modRootRel != 0:
+		// Root-relative rendering cuts the root from the path after applying modifiers.
+		if vfsHasPrefix(value) {
+			value = value[vfsPrefixLen:]
+		} else if value == "$(S)" || value == "$(B)" {
+			value = ""
+		} else {
+			value = value[min(len("$S/"), len(value)):]
+		}
+	case flags&modRootDir != 0 && vfsHasPrefix(value):
+		value = value[:vfsPrefixLen-1]
+	}
+
+	if flags&modBackslash != 0 {
+		value = strings.ReplaceAll(value, "/", `\`)
+	}
+
+	if !quoted && flags&(modQuoteEach|modBackslash) == 0 {
+		return append(out, value...)
+	}
+
+	if !quoted {
+		out = append(out, '"')
+	}
+
+	for i := 0; i < len(value); i++ {
+		if value[i] == '"' || value[i] == '\\' {
+			out = append(out, '\\')
+		}
+
+		out = append(out, value[i])
+	}
+
+	if !quoted {
+		out = append(out, '"')
+	}
+
+	return out
+}
+
+func appendMacroPathArgs(args []ANY, selected []VFS, ref *macroRef, env Environment, paths [][]VFS) ([]ANY, []VFS) {
+	if ref.flags&^(modExtFilter|modSkipByExt|modRootRel|modQuoteEach) == 0 {
+		for _, group := range paths {
+			for _, path := range group {
+				if ref.matchesExtension(path.relString()) {
+					arg := path.any()
+
+					if ref.flags&modRootRel != 0 {
+						arg = path.rel().any()
+					}
+
+					args = append(args, arg)
+					selected = append(selected, path)
+				}
+			}
+		}
+
+		return args, selected
+	}
+
+	var storage [8]ANY
+	values := storage[:0]
+
+	for _, group := range paths {
+		for _, path := range group {
+			if ref.flags&modComma != 0 || ref.matchesExtension(path.relString()) {
+				values = append(values, path.any())
+				selected = append(selected, path)
+			}
+		}
+	}
+
+	if len(values) == 0 {
+		return args, selected
+	}
+
+	var buf [256]byte
+	prefix, suffix := ref.affixes(nil, env, nil, substCommand)
+	text := appendMacroValues(buf[:0], ref, macroValues{list: values}, prefix, suffix, true)
+
+	return appendQuotedWords(args, bytesString(text), 1), selected
 }
 
 func substMacro(text string, locals []confMacroBinding, env Environment, constant *bool, policy *substPolicy) string {
@@ -621,66 +811,8 @@ func substMacroAppend(out []byte, text string, locals []confMacroBinding, env En
 			continue
 		}
 
-		prefix, suffix := ref.prefix, ref.suffix
-
-		if strings.IndexByte(prefix, '$') >= 0 {
-			prefix = substMacroDeeply(prefix, locals, env, constant, policy)
-		}
-
-		if strings.IndexByte(suffix, '$') >= 0 {
-			suffix = substMacroDeeply(suffix, locals, env, constant, policy)
-		}
-
-		separator := " "
-
-		if ref.flags&modJoin != 0 {
-			separator = ref.join
-		}
-
-		mark := len(out)
-		quoted := ref.flags&modQuote != 0
-
-		if quoted {
-			out = append(out, '"')
-		}
-
-		first := true
-
-		for k := 0; k < values.count(); k++ {
-			if values.vfs != 0 && ref.flags == 0 && ref.ext == "" && ref.skipExt == "" {
-				out = append(appendANYText(append(out, prefix...), values.vfs.any()), suffix...)
-				first = false
-
-				continue
-			}
-
-			value, keep := applyMacroMods(&ref, values.at(k), prefix, suffix)
-
-			if !keep {
-				continue
-			}
-
-			if !first {
-				out = append(out, separator...)
-			}
-
-			out = append(out, value...)
-			first = false
-		}
-
-		if quoted {
-			out = append(out, '"')
-		}
-
-		if ref.flags&modHash != 0 {
-			sum := md5.Sum(out[mark:])
-
-			out = out[:mark]
-
-			for _, b := range sum {
-				out = append(out, hex[b>>4], hex[b&15])
-			}
-		}
+		prefix, suffix := ref.affixes(locals, env, constant, policy)
+		out = appendMacroValues(out, &ref, values, prefix, suffix, false)
 
 		if policy.track != nil {
 			policy.track.replace(at, at+ref.end-ref.start, len(out)-base-at, inserted)

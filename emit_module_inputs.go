@@ -314,19 +314,14 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, inputs)
 }
 
-func (e *EmitContext) linkerPluginPaths(includeInputs bool) (plugins, inputs []VFS) {
+func (e *EmitContext) linkerPluginPaths() (plugins []VFS) {
 	for _, input := range e.moduleGlobals {
-		switch path.Ext(input.relString()) {
-		case ".pyplugin":
+		if path.Ext(input.relString()) == ".pyplugin" {
 			plugins = append(plugins, input)
-		case ".pyres":
-			if includeInputs {
-				inputs = append(inputs, input)
-			}
 		}
 	}
 
-	return plugins, inputs
+	return plugins
 }
 
 func (e *EmitContext) emitLDPlugins() {
