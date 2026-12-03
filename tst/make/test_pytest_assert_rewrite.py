@@ -22,9 +22,7 @@ END()
             self.write(path, "def test_value():\n    assert 20 + 22 == 42\n")
 
     def python_graph(self, *flags):
-        # Older ay versions report unrelated configure errors in the Python runtime's peers.
-        keep_going = ("-k",) if self.backend == "ay" else ()
-        return self.graph("--target-platform=default-linux-x86_64", "-DPY3_RESFS_PACK_GROUP=2", *keep_going, *flags)
+        return self.graph("--target-platform=default-linux-x86_64", "-DPY3_RESFS_PACK_GROUP=2", *flags)
 
     def command_args(self, node):
         return [
