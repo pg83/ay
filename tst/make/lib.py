@@ -2,6 +2,7 @@ import functools
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -26,10 +27,22 @@ def xfail_on_ay(reason):
 
 
 @functools.cache
+def ts_resource_paths(arcadia):
+    conf = (arcadia / "build/conf/ts/ts.conf").read_text(encoding="utf-8")
+    return dict(re.findall(r"^[ \t]*(ERM_PACKAGES_PATH|NODEJS_CATALOG_PATH)[ \t]*=[ \t]*([^#\s]+)", conf, re.MULTILINE))
+
+
+@functools.cache
+def nodejs_catalog(arcadia):
+    paths = ts_resource_paths(arcadia)
+    if catalog := paths.get("NODEJS_CATALOG_PATH"):
+        return json.loads((arcadia / catalog).read_text(encoding="utf-8"))
+    return json.loads((arcadia / paths["ERM_PACKAGES_PATH"]).read_text(encoding="utf-8"))["nodejs"]
+
+
 def nodejs_version():
     """The tree's default Node.js; fixtures must not pin a version the tree may drop."""
-    erm = Path(os.environ["AY_E2E_ARCADIA"]) / "devtools/frontend_build_platform/erm/erm-packages.json"
-    return json.loads(erm.read_text())["nodejs"]["default"]
+    return nodejs_catalog(Path(os.environ["AY_E2E_ARCADIA"]))["default"]
 
 
 class MakeTest(unittest.TestCase):
