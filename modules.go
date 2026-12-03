@@ -1900,17 +1900,21 @@ func parseTimeStmt(s Stmt) bool {
 	return false
 }
 
-func (d *ModuleData) deferModuleGuards(platform *Platform, module *confModule, seen []STR) []STR {
+func (d *ModuleData) deferModuleBody(platform *Platform, module *confModule, seen []STR, pythonStyles *[]ConfMacroCall) []STR {
 	if module == nil {
 		return seen
 	}
 
 	if parent := platform.conf.tables.module(module.parent, ""); parent != nil {
-		seen = d.deferModuleGuards(platform, parent, seen)
+		seen = d.deferModuleBody(platform, parent, seen, pythonStyles)
 	}
 
 	for _, call := range module.body {
 		seen = d.deferCallGuards(platform, call.name, seen)
+
+		if d.usePython2 && platform.conf.statementKey(call.name).name == strAddPyLinterCheck {
+			*pythonStyles = append(*pythonStyles, call)
+		}
 	}
 
 	return seen
@@ -1963,8 +1967,9 @@ func (d *ModuleData) statementCommandDirs(ctx *GenCtx, modulePath string, kind M
 
 func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	var seen [32]STR
+	var pythonStyles []ConfMacroCall
 
-	d.deferModuleGuards(platform, d.confModule, seen[:0])
+	d.deferModuleBody(platform, d.confModule, seen[:0], &pythonStyles)
 
 	slices.SortStableFunc(d.pending, func(a, b PendingStmt) int {
 		if a.key != b.key {
@@ -2007,6 +2012,13 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 	}
 
 	d.declSeq = declSeqModuleEnd | last
+
+	for _, call := range pythonStyles {
+		stmt := &UnknownStmt{Name: internTokMaybeSTR(call.name), Raw: call.name, Args: platform.conf.expandArgs(env, call.args)}
+
+		collectStmts(ctx, modulePath, kind, language, []Stmt{stmt}, env, d, onWarn, platform)
+	}
+
 	d.pending = d.pending[:0]
 	d.interpreting = false
 }
@@ -3727,6 +3739,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	}
 
 	if dropsMacro(d, modulePath, v.macroName(), onWarn) {
+		return true
+	}
+
+	if v.macroName() == strAddPyLinterCheck && d.collectPython2Flake8(v.Args, env) {
 		return true
 	}
 

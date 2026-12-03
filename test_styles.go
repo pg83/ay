@@ -42,8 +42,6 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 	var name STR
 
 	switch d.moduleStmt.Name {
-	case tokPy2Program, tokPy2Library, tokPy2Test, tokPytestBin:
-		name = strPy2Flake8
 	case tokPy3Program, tokPy3ProgramBin, tokPy3Library, tokPy23Library, tokPy3Test, tokPy3TestBin, tokYqlUdfMinitest:
 		name = strFlake8
 	}
@@ -77,6 +75,20 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 	}
 
 	d.styleChecks = checks
+}
+
+func (d *ModuleData) collectPython2Flake8(args []ANY, env Environment) bool {
+	name := slices.Index(args, kwNAME.any())
+
+	if name < 0 || name+1 == len(args) || args[name+1] != strPy2Flake8.any() {
+		return false
+	}
+
+	if !env.is(envDisablePy2Checks, strYes) {
+		d.styleChecks = append(d.styleChecks, pythonStyleCheck(strPy2Flake8, env))
+	}
+
+	return true
 }
 
 func pythonStyleCheck(name STR, env Environment) StyleCheck {

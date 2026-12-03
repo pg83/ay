@@ -118,6 +118,7 @@ var (
 	envDiagGenMode                            = internEnv("_DIAG_GEN_MODE")
 	envDisableFlake8                          = internEnv("DISABLE_FLAKE8")
 	envDisableFlake8Migrations                = internEnv("DISABLE_FLAKE8_MIGRATIONS")
+	envDisablePy2Checks                       = internEnv("DISABLE_PY2_CHECKS")
 	envDllForDir                              = internEnv("DLL_FOR_DIR")
 	envDockerImagesValue                      = internEnv("DOCKER_IMAGES_VALUE")
 	envDocsConfigValue                        = internEnv("_DOCS_CONFIG_VALUE")
