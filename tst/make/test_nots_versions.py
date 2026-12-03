@@ -1,10 +1,43 @@
 import base64
 import json
+import platform
 
 from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
+DIST = "-DTS_LOCAL_CLI=no"
+LOCAL = "-DTS_LOCAL_CLI=yes"
+REGISTRY = "https://npm.yandex-team.ru"
+INTEGRITY = "sha512-" + base64.b64encode(bytes(64)).decode()
+
+
 class NotsVersionsTest(MakeTest):
+    def ts_conf(self):
+        return (self.root / "build/conf/ts/ts.conf").read_text()
+
+    def lockfile_plugin(self):
+        return (self.root / "build/plugins/lib/nots/package_manager/lockfile.py").read_text()
+
+    def registry_only_tarballs(self):
+        return "def _registry_tarball_from_package_key(" in self.lockfile_plugin()
+
+    def prepared(self, *flags):
+        graph = self.graph(*flags)
+        self.node(graph, "output.tar")
+        return self.node(graph, "pnpm-lock.yaml")
+
+    def assert_tarball(self, prepared, name, version, *, integrity=INTEGRITY, url=None, archive=None):
+        filename = f"{name.rsplit('/', 1)[-1]}-{version}.tgz"
+        url = url or f"{REGISTRY}/{name.replace('/', '%2f')}/-/{filename}"
+        archive = archive or f"{name}/-/{filename}"
+        self.assertIn(f"$(B)/{PROJECT}/__tarballs__/{archive}", prepared["outputs"])
+        self.assertIn({"uri": f"{url}#integrity={integrity}"}, prepared.get("resources", []))
+
+    def assert_lockfile_error(self, message, *flags):
+        result = self.make(*flags)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn(message, result.stderr)
+
     def write_nodejs_catalog(self, **fields):
         paths = ts_resource_paths(self.root)
         nodejs = {**nodejs_catalog(self.root), **fields}
@@ -24,15 +57,25 @@ class NotsVersionsTest(MakeTest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unsupported", result.stderr.lower())
 
-    def test_hermetic_patch_files_are_prepare_inputs(self):
+    def package_with_patch(self):
         self.package({"package": "1.2.3"})
-        self.write("ya.make", (self.project / "ya.make").read_text().replace("DISABLE_HERMETIC_NODE_MODULES()\n", ""))
         package = json.loads((self.project / "package.json").read_text())
         package["pnpm"] = {"patchedDependencies": {"package@1.2.3": "patches/package.patch"}}
         self.write("package.json", json.dumps(package))
         self.write("patches/package.patch", "diff --git a/answer.js b/answer.js\n")
-        prepared = self.node(self.graph("-DAUTOCHECK=yes"), "package.json")
+
+    def test_hermetic_patch_files_are_prepare_inputs(self):
+        self.package_with_patch()
+        prepared = self.prepared("-DAUTOCHECK=yes")
+        self.assertIn(f"$(B)/{PROJECT}/node_modules.layer", prepared["outputs"])
         self.assertIn(f"$(S)/{PROJECT}/patches/package.patch", prepared["inputs"])
+        self.assert_tarball(prepared, "package", "1.2.3")
+
+    def test_patch_files_are_prepare_inputs_in_local_mode(self):
+        self.package_with_patch()
+        prepared = self.prepared(LOCAL)
+        self.assertIn(f"$(S)/{PROJECT}/patches/package.patch", prepared["inputs"])
+        self.assertNotIn(f"$(B)/{PROJECT}/node_modules.layer", prepared["outputs"])
 
     def test_missing_node_resource_does_not_prevent_graph_generation(self):
         self.package()
@@ -55,9 +98,11 @@ class NotsVersionsTest(MakeTest):
                     content = json.dumps(package)
                 self.write(f"{directory}/{name}", content)
         self.write("ya.make", "RECURSE(first second)\n")
-        graph = self.graph()
+        graph = self.graph(DIST)
         for directory in ("first", "second"):
             self.node(graph, f"{directory}/output.tar")
+            prepared = self.node(graph, f"{directory}/pnpm-lock.yaml")
+            self.assertIn({"uri": f"{REGISTRY}/package/-/package-1.2.3.tgz#integrity={INTEGRITY}"}, prepared["resources"])
 
     def test_package_json_must_be_an_object(self):
         for content in ("null", "[]", "42"):
@@ -98,53 +143,175 @@ class NotsVersionsTest(MakeTest):
 
     def lock_resolution(self, resolution):
         self.package({"package": "1.2.3"})
-        lock = json.loads((self.project / "pnpm-lock.yaml").read_text())
+        lock = self.read_lock()
         lock["packages"]["package@1.2.3"]["resolution"].update(resolution)
         self.write("pnpm-lock.yaml", json.dumps(lock))
 
+    def read_lock(self):
+        return json.loads((self.project / "pnpm-lock.yaml").read_text())
+
     def test_unsupported_lockfile_versions_are_configuration_errors(self):
         for version in ("", "999.0"):
-            with self.subTest(version=version):
-                self.package({"package": "1.2.3"})
-                lock = json.loads((self.project / "pnpm-lock.yaml").read_text())
-                lock["lockfileVersion"] = version
-                self.write("pnpm-lock.yaml", json.dumps(lock))
-                self.assertNotEqual(self.make().returncode, 0)
+            self.package({"package": "1.2.3"})
+            lock = self.read_lock()
+            lock["lockfileVersion"] = version
+            self.write("pnpm-lock.yaml", json.dumps(lock))
+            for mode in (LOCAL, DIST):
+                with self.subTest(version=version, mode=mode):
+                    self.assert_lockfile_error("lockfileVersion", mode)
 
-    def test_tarballs_cannot_use_file_urls(self):
+    def test_legacy_lockfile_version_follows_the_package_manager(self):
+        self.package({"package": "1.2.3"})
+        self.write("pnpm-lock.yaml", f"""lockfileVersion: '6.0'
+dependencies:
+  package: {{specifier: 1.2.3, version: 1.2.3}}
+packages:
+  /package@1.2.3:
+    resolution: {{integrity: {INTEGRITY}}}
+""")
+        if "def ensure_v9(" in self.lockfile_plugin():
+            self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
+        else:
+            self.assert_lockfile_error("lockfileVersion", DIST)
+
+    def test_empty_lockfiles_have_no_tarballs(self):
+        self.package({"package": "1.2.3"})
+        for contents in ("", "{}\n"):
+            with self.subTest(contents=contents):
+                self.write("pnpm-lock.yaml", contents)
+                prepared = self.prepared(DIST)
+                self.assertEqual(prepared.get("resources", []), [])
+                self.assertFalse(any("/__tarballs__/" in output for output in prepared["outputs"]))
+
+    def test_local_mode_does_not_read_tarball_metadata(self):
+        self.package({"package": "1.2"})
+        flags = () if "_TS_LOCAL_CLI_DEFAULT=yes" in self.ts_conf() else (LOCAL,)
+        prepared = self.prepared(*flags)
+        command, = (c["cmd_args"] for c in prepared["cmds"] if "prepare-deps" in c["cmd_args"])
+        self.assertEqual(command[command.index("--local-cli") + 1], "yes")
+        self.assertIn(f"$(S)/{PROJECT}/pnpm-lock.yaml", prepared["inputs"])
+        self.assertEqual(prepared.get("resources", []), [])
+        self.assertFalse(any("/__tarballs__/" in output for output in prepared["outputs"]))
+        self.assert_lockfile_error("cannot infer tarball URL", DIST)
+
+    def test_local_mode_still_validates_lockfile_importers(self):
+        self.package({"package": "1.2.3"})
+        lock = self.read_lock()
+        lock["importers"]["../unreferenced"] = {}
+        self.write("pnpm-lock.yaml", json.dumps(lock))
+        self.assert_lockfile_error("Invalid importers in lockfile", LOCAL)
+        lock["importers"]["."]["dependencies"]["package"]["specifier"] = "workspace:../unreferenced"
+        self.write("pnpm-lock.yaml", json.dumps(lock))
+        self.prepared(LOCAL)
+
+    def test_tarball_file_urls_follow_the_package_manager(self):
         self.lock_resolution({"tarball": "file:./package-1.2.3.tgz"})
-        self.assertNotEqual(self.make().returncode, 0)
+        if self.registry_only_tarballs():
+            self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
+        else:
+            self.assert_lockfile_error("tarball cannot point to a file", DIST)
 
-    def test_tarballs_cannot_use_an_external_registry(self):
+    def test_tarball_external_registry_urls_follow_the_package_manager(self):
         self.lock_resolution({"tarball": "https://registry.example.com/package/-/package-1.2.3.tgz"})
-        self.assertNotEqual(self.make().returncode, 0)
+        if self.registry_only_tarballs():
+            self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
+        else:
+            self.assert_lockfile_error("tarball can only point to npm.yandex-team.ru", DIST)
 
     def test_invalid_tarball_integrities_are_configuration_errors(self):
         for integrity in ("invalid", "unknown-YQ==", "sha512-!notbase64"):
             with self.subTest(integrity=integrity):
                 self.lock_resolution({"integrity": integrity})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("pnpm-lock.yaml", DIST)
+
+    def test_integrity_decoding_keeps_the_original_base64(self):
+        for integrity in ("sha1-Y!Q==", "sha512-YQ==\n", "sha512-"):
+            with self.subTest(integrity=integrity):
+                self.lock_resolution({"integrity": integrity})
+                self.assert_tarball(self.prepared(DIST), "package", "1.2.3", integrity=integrity)
 
     def test_local_directory_entries_do_not_become_tarball_downloads(self):
         self.package({"package": "1.2.3"})
         lock = json.loads((self.project / "pnpm-lock.yaml").read_text())
         lock["packages"]["unused@file:local"] = {"resolution": {"type": "directory", "directory": "local"}}
         self.write("pnpm-lock.yaml", json.dumps(lock))
-        graph = self.graph()
-        self.node(graph, "output.tar")
-        self.assertNotIn("unused-", json.dumps(graph))
+        prepared = self.prepared(DIST)
+        self.assert_tarball(prepared, "package", "1.2.3")
+        self.assertEqual(len(prepared["resources"]), 1)
 
-    def test_tarball_urls_without_a_dash_directory_are_preserved(self):
-        url = "https://npm.yandex-team.ru/legacy/package-1.2.3.tgz"
+    def test_tarball_urls_without_a_dash_directory_follow_the_package_manager(self):
+        url = f"{REGISTRY}/legacy/archive/package-1.2.3.tgz"
         self.lock_resolution({"tarball": url})
-        self.assertIn(url, json.dumps(self.graph()))
+        prepared = self.prepared(DIST)
+        if self.registry_only_tarballs():
+            self.assert_tarball(prepared, "package", "1.2.3")
+        else:
+            self.assert_tarball(prepared, "package", "1.2.3", url=url, archive="legacy/archive/package-1.2.3.tgz")
 
-    def test_relative_and_nested_tarball_urls_are_canonicalized(self):
-        canonical = "https://npm.yandex-team.ru/package/-/package-1.2.3.tgz"
-        for url in ("package/-/package-1.2.3.tgz", "https://npm.yandex-team.ru/package/-/nested/package-1.2.3.tgz"):
+    def test_relative_and_nested_tarball_urls_follow_the_package_manager(self):
+        for url in ("archive/-/other.tgz", f"{REGISTRY}/archive/-/nested/other.tgz"):
             with self.subTest(url=url):
                 self.lock_resolution({"tarball": url})
-                self.assertIn(canonical, json.dumps(self.graph()))
+                prepared = self.prepared(DIST)
+                if self.registry_only_tarballs():
+                    self.assert_tarball(prepared, "package", "1.2.3")
+                else:
+                    self.assert_tarball(prepared, "package", "1.2.3", url=f"{REGISTRY}/archive/-/other.tgz",
+                                        archive="archive/-/other.tgz")
+
+    def test_explicit_tarball_url_does_not_bypass_package_key_validation(self):
+        self.package({"package": "1.2"})
+        lock = self.read_lock()
+        lock["packages"]["package@1.2"]["resolution"]["tarball"] = f"{REGISTRY}/archive/-/other.tgz"
+        self.write("pnpm-lock.yaml", json.dumps(lock))
+        if self.registry_only_tarballs():
+            self.assert_lockfile_error("cannot infer tarball URL", DIST)
+        else:
+            self.assert_tarball(self.prepared(DIST), "package", "1.2", url=f"{REGISTRY}/archive/-/other.tgz",
+                                archive="archive/-/other.tgz")
+
+    def test_only_optional_packages_are_filtered_by_host_platform(self):
+        packages = dict.fromkeys(("required", "optional-kept", "optional-filtered", "mixed"), "1.2.3")
+        self.package(packages)
+        lock = self.read_lock()
+        host_os = {"Darwin": "darwin", "Windows": "win32"}.get(platform.system(), "linux")
+        for name in ("required", "optional-filtered", "mixed"):
+            lock["packages"][f"{name}@1.2.3"]["os"] = [f"!{host_os}"]
+        lock["snapshots"].update({
+            "optional-kept@1.2.3": {"optional": True},
+            "optional-filtered@1.2.3(peer@2.0.0)": {"optional": True},
+            "mixed@1.2.3": {"optional": True},
+            "mixed@1.2.3(peer@2.0.0)": {},
+        })
+        del lock["snapshots"]["optional-filtered@1.2.3"]
+        conf = (self.root / "build/conf/ts/node_modules.conf").read_text()
+        yaml = ["lockfileVersion: '9.0'", "packages:"]
+        for key, metadata in lock["packages"].items():
+            yaml.extend((f"  {key}:", f"    resolution: {{integrity: {INTEGRITY}}}"))
+            if "os" in metadata:
+                yaml.append(f"    os: ['!{host_os}']")
+        yaml.append("snapshots:")
+        for key, snapshot in lock["snapshots"].items():
+            if snapshot:
+                yaml.extend((f"  {key}:", "    optional: true"))
+            else:
+                yaml.append(f"  {key}: {{}}")
+        for contents in (json.dumps(lock), "\n".join(yaml) + "\n"):
+            self.write("pnpm-lock.yaml", contents)
+            prepared = self.prepared(DIST)
+            for name in ("required", "optional-kept", "mixed"):
+                self.assert_tarball(prepared, name, "1.2.3")
+            if "_PREPARE_DEPS_PLATFORM_ARG=" in conf:
+                self.assertEqual(len(prepared["resources"]), 3)
+                self.assertNotIn(f"$(B)/{PROJECT}/__tarballs__/optional-filtered/-/optional-filtered-1.2.3.tgz",
+                                 prepared["outputs"])
+            else:
+                self.assert_tarball(prepared, "optional-filtered", "1.2.3")
+
+        package = json.loads((self.project / "package.json").read_text())
+        package["pnpm"] = {"supportedArchitectures": {"os": ["freebsd"]}}
+        self.write("package.json", json.dumps(package))
+        self.assert_tarball(self.prepared(DIST), "optional-filtered", "1.2.3")
 
     def test_node_engine_whitespace_immediately_after_operators_and_versions(self):
         node = nodejs_version()
@@ -160,9 +327,9 @@ class NotsVersionsTest(MakeTest):
     def test_scope_punctuation_survives_tarball_url_inference(self):
         names = ("@sc!ope/package", "@sc'ope/package")
         self.package({name: "1.2.3" for name in names})
-        serialized = json.dumps(self.graph())
+        prepared = self.prepared(DIST)
         for name in names:
-            self.assertIn(name + "/-/package-1.2.3.tgz", serialized)
+            self.assert_tarball(prepared, name, "1.2.3")
 
     def test_node_engine_whitespace_runs(self):
         whitespace = " \t\f\r\n"
@@ -185,42 +352,42 @@ class NotsVersionsTest(MakeTest):
         names = [prefix + "pkg" for prefix in ("!", "'", "-", "0", "A", "_", "~")]
         names += ["@" + prefix + "Scope/" + prefix + "pkg" for prefix in ("!", "'", "-", "0", "A", "_", "~")]
         self.package({name: "1.2.3" for name in names})
-        serialized = json.dumps(self.graph())
+        prepared = self.prepared(DIST)
         for name in names:
             with self.subTest(package=name):
-                self.assertIn(name.rsplit("/", 1)[-1] + "-1.2.3.tgz", serialized)
+                self.assert_tarball(prepared, name, "1.2.3")
 
     def test_zero_patch_prerelease_and_build_character_classes(self):
         versions = ("1.2.0+0Aa-", "1.2.0-0", "1.2.0-0A", "1.2.0-00A", "1.2.0-00-",
                     "1.2.0-00a", "1.2.0-000A", "1.2.0-0-", "1.2.0-A", "1.2.0-a", "1.2.0--")
         packages = {f"package{index}": version for index, version in enumerate(versions)}
         self.package(packages)
-        serialized = json.dumps(self.graph())
+        prepared = self.prepared(DIST)
         for name, version in packages.items():
-            self.assertIn(name + "-" + version + ".tgz", serialized)
+            self.assert_tarball(prepared, name, version)
 
     def test_invalid_multi_digit_major_and_numeric_prerelease(self):
         for version in ("123", "123x.2.3", "1.2.3-000"):
             with self.subTest(version=version):
                 self.package({"package": version})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def test_empty_and_embedded_nul_dependency_versions_are_rejected(self):
         for version in ("", "\0", "1.2.3\0", "1.2.3-alpha\0tail", "1.2.3+build\0"):
             with self.subTest(version=version):
                 self.package({"package": version})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def test_empty_and_incomplete_scoped_dependency_names_are_rejected(self):
         for name in ("", "@", "@scope", "@scope//package", "package\0suffix", "@scope/pack\0age"):
             with self.subTest(name=name):
                 self.package({name: "1.2.3"})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def package(self, packages=None, node=None):
         packages = packages or {}
         node = nodejs_version() if node is None else node
-        self.write("ya.make", "TS_PACKAGE()\nWITH_NODE_MODULES()\nDISABLE_HERMETIC_NODE_MODULES()\nEND()\n")
+        self.write("ya.make", "TS_PACKAGE()\nWITH_NODE_MODULES()\nEND()\n")
         self.write("package.json", json.dumps({
             "name": "@e2e/versions", "version": "1.0.0", "engines": {"node": node},
             "dependencies": packages,
@@ -231,7 +398,7 @@ class NotsVersionsTest(MakeTest):
                 name: {"specifier": version, "version": version} for name, version in packages.items()
             }}},
             "packages": {name + "@" + version: {"resolution": {
-                "integrity": "sha512-" + base64.b64encode(bytes(64)).decode(),
+                "integrity": INTEGRITY,
             }} for name, version in packages.items()},
             "snapshots": {name + "@" + version: {} for name, version in packages.items()},
         }))
@@ -257,24 +424,22 @@ class NotsVersionsTest(MakeTest):
         packages = {(f"@Scope.pkg/package{index}" if index % 2 else f"legacy_~!'*-pkg{index}"): version
                     for index, version in enumerate(versions)}
         self.package(packages)
-        graph = self.graph()
-        self.node(graph, "output.tar")
-        serialized = json.dumps(graph)
+        prepared = self.prepared(DIST)
         for name, version in packages.items():
             with self.subTest(package=name):
-                self.assertIn(name.rsplit("/", 1)[-1] + "-" + version + ".tgz", serialized)
+                self.assert_tarball(prepared, name, version)
 
     def test_invalid_dependency_versions_are_configuration_errors(self):
         for version in ("1", "1.2", "01.2.3", "1.02.3", "1.2.03", "1.2.3-01", "1.2.3-", "1.2.3+", "1.2.3-alpha..1", "1.2.3+build..1"):
             with self.subTest(version=version):
                 self.package({"package": version})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def test_invalid_dependency_names_are_configuration_errors(self):
-        for name in (".package", "@scope/", "@scope/package/nested", "package space", "package?query", "package#fragment"):
+        for name in ("/package", ".package", "@scope/", "@scope/package/nested", "package space", "package?query", "package#fragment"):
             with self.subTest(name=name):
                 self.package({name: "1.2.3"})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def test_truncated_and_non_semver_dependency_versions(self):
         versions = ("0.", "0.0.", "12.", "12.34.", "12.34.x", "12.x.56", "x.34.56",
@@ -284,16 +449,15 @@ class NotsVersionsTest(MakeTest):
         for version in versions:
             with self.subTest(version=version):
                 self.package({"package": version})
-                self.assertNotEqual(self.make().returncode, 0)
+                self.assert_lockfile_error("cannot infer tarball URL", DIST)
 
     def test_numeric_prerelease_prefixes_and_hyphen_identifiers(self):
         versions = ("1.2.3--", "1.2.3-123alpha", "1.2.3-alpha.0.20", "1.2.3-00alpha.-.0+build.12.-")
         packages = {f"package{index}": version for index, version in enumerate(versions)}
         self.package(packages)
-        graph = self.graph()
-        serialized = json.dumps(graph)
+        prepared = self.prepared(DIST)
         for name, version in packages.items():
-            self.assertIn(name + "-" + version + ".tgz", serialized)
+            self.assert_tarball(prepared, name, version)
 
     def test_truncated_and_unsupported_node_engine_operators(self):
         node = nodejs_version()
