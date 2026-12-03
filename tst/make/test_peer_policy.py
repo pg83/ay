@@ -1,7 +1,17 @@
+import json
+
 from tst.make.lib import MakeTest, PROJECT
 
 
 class PeerPolicyTest(MakeTest):
+    def write_policies(self, *files):
+        paths = []
+        for i, contents in enumerate(files):
+            name = f"rules-{i}.policy"
+            self.write(name, contents)
+            paths.append(f"{PROJECT}/{name}")
+        self.write_tree("build/internal/conf/rules.conf", "PEERDIRS_RULES_PATH=" + " ".join(paths) + "\n")
+
     def policy_fixture(self, rule, peer="peer"):
         self.write("rules.txt", rule + "\n")
         self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/rules.txt\n")
@@ -45,3 +55,93 @@ class PeerPolicyTest(MakeTest):
         inputs = self.node(graph, "answer.cpp.o")["inputs"]
         self.assertIn("$(S)/contrib/restricted/googletest/googletest/include/gtest/gtest.h", inputs)
         self.assertIn("$(S)/contrib/restricted/googletest/googlemock/include/gmock/gmock.h", inputs)
+
+    def test_global_and_local_tiers_preserve_rule_order(self):
+        self.write_policies(
+            f"FALLBACK_DENY .* -> {PROJECT}/(priority_allow|provider_allow|fallback_deny)$\n"
+            f"FALLBACK_ALLOW {PROJECT}$ -> {PROJECT}/(priority_deny|fallback_allow|consumer_deny)$\n"
+            f"ALLOW {PROJECT}$ -> {PROJECT}/priority_allow$\n",
+            f"DEFAULT .* -> {PROJECT}/(priority_allow|priority_deny)$\n"
+            f"ALLOW .* -> {PROJECT}/priority_deny$\n"
+            f"FALLBACK_DENY .* -> {PROJECT}/fallback_allow$\n"
+            f"FALLBACK_ALLOW .* -> {PROJECT}/fallback_deny$\n",
+        )
+        config = self.root / "build/ymake.core.conf"
+        self.write_tree("build/ymake.core.conf", config.read_text() + """
+macro E2E_PEER_OVERRIDE(ARGS...) {
+    _PEERDIR_TO_POLICY_OVERRIDE($ARGS)
+}
+""")
+        providers = {
+            "priority_allow": "PEERDIR_FROM_POLICY(DENY .*)\n",
+            "priority_deny": "PEERDIR_FROM_POLICY(ALLOW .*)\n",
+            "provider_allow": f"PEERDIR_FROM_POLICY(ALLOW other$ {PROJECT}$)\nPEERDIR_FROM_POLICY(DENY .*)\n",
+            "consumer_allow": "PEERDIR_FROM_POLICY(DENY .*)\n",
+            "consumer_deny": "PEERDIR_FROM_POLICY(ALLOW .*)\n",
+            "fallback_allow": "",
+            "fallback_deny": "",
+        }
+        peers = " ".join(f"{PROJECT}/{name}" for name in providers)
+        self.write("ya.make", f"PROGRAM(answer)\nSRCS(answer.cpp)\nPEERDIR({peers})\n"
+                   f"E2E_PEER_OVERRIDE(DENY {PROJECT}/priority_allow$ {PROJECT}/consumer_deny$)\n"
+                   f"E2E_PEER_OVERRIDE(ALLOW {PROJECT}/consumer_allow$ {PROJECT}/consumer_deny$)\nEND()\n")
+        self.write("answer.cpp", "int main() { return 0; }\n")
+        for name, rules in providers.items():
+            self.write(f"{name}/ya.make", f"LIBRARY(value)\nSRCS(value.cpp)\n{rules}END()\n")
+            self.write(f"{name}/value.cpp", f"int {name}() {{ return 17; }}\n")
+
+        result = self.make("-k")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        diagnostics = [line for line in result.stderr.splitlines() if "prohibited by peerdir policy" in line]
+        self.assertEqual(len(diagnostics), 3, result.stderr)
+        outputs = {out for node in json.loads(result.stdout)["graph"] for out in node.get("outputs", [])}
+        for name in providers:
+            with self.subTest(peer=name):
+                messages = [line for line in diagnostics if f"{PROJECT}/{name}" in line]
+                if name in ("priority_deny", "consumer_deny", "fallback_deny"):
+                    self.assertEqual(len(messages), 1, result.stderr)
+                    self.assertEqual("and skipped" in messages[0], name == "priority_deny")
+                else:
+                    self.assertEqual(messages, [])
+                self.assertEqual(any(out.endswith(f"/{PROJECT}/{name}/libvalue.a") for out in outputs),
+                                 name != "priority_deny")
+
+    def test_provider_rules_check_implicit_direct_peers(self):
+        self.write_policies("")
+        config = self.root / "build/ymake.core.conf"
+        self.write_tree("build/ymake.core.conf", config.read_text() + f"""
+macro E2E_IMPLICIT_PEER() {{
+    PEERDIR({PROJECT}/peer)
+}}
+""")
+        self.write("ya.make", "PROGRAM(answer)\nSRCS(answer.cpp)\nE2E_IMPLICIT_PEER()\nEND()\n")
+        self.write("answer.cpp", "int main() { return 0; }\n")
+        self.write("peer/ya.make", f"LIBRARY(value)\nSRCS(value.cpp)\nPEERDIR_FROM_POLICY(DENY .*)\n"
+                   f"PEERDIR_FROM_POLICY(ALLOW {PROJECT}$)\nEND()\n")
+        self.write("peer/value.cpp", "int value() { return 17; }\n")
+
+        denied = self.make()
+        self.assertNotEqual(denied.returncode, 0, denied.stderr)
+        self.assertIn("prohibited by peerdir policy", denied.stderr)
+        self.assertNotIn("and skipped", denied.stderr)
+
+        self.write_policies(f"DENY {PROJECT}$ -> {PROJECT}/peer$\n")
+        self.node(self.graph(), "peer/libvalue.a")
+
+    def test_only_priority_rules_check_managed_transitive_peers(self):
+        self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({PROJECT}/middle)\nEND()\n")
+        self.write("Main.java", "public class Main {}\n")
+        self.write("middle/ya.make", f"JAVA_LIBRARY(middle)\nJDK_VERSION(17)\nJAVA_SRCS(Middle.java)\nPEERDIR({PROJECT}/leaf)\nEND()\n")
+        self.write("middle/Middle.java", "public class Middle {}\n")
+        self.write("leaf/ya.make", f"JAVA_LIBRARY(leaf)\nJDK_VERSION(17)\nJAVA_SRCS(Leaf.java)\nPEERDIR_FROM_POLICY(DENY {PROJECT}$)\nEND()\n")
+        self.write("leaf/Leaf.java", "public class Leaf {}\n")
+
+        for policy in ("FALLBACK_DENY", "DENY"):
+            with self.subTest(policy=policy):
+                self.write_policies(f"{policy} {PROJECT}$ -> {PROJECT}/leaf$\n")
+                if policy == "FALLBACK_DENY":
+                    self.node(self.graph(), "leaf/leaf.jar")
+                else:
+                    denied = self.make()
+                    self.assertNotEqual(denied.returncode, 0, denied.stderr)
+                    self.assertIn("prohibited by peerdir policy. Use EXCLUDE or DEPENDENCY_MANAGEMENT", denied.stderr)
