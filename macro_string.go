@@ -17,7 +17,7 @@ var (
 )
 
 var macroModifierNames = map[string]macroFlags{
-	"input": modInput, "tool": modTool, "output_include": modOutputInclude, "tmp": modTmp, "pre": modPrefix,
+	"input": modInput, "tool": modTool, "output": modOutput, "output_include": modOutputInclude, "tmp": modTmp, "pre": modPrefix,
 	"suf": modSuffix, "ext": modExtFilter, "stdout": modStdout, "cwd": modCwd, "env": modEnv, "noext": modCutExt,
 	"noauto": modNoAuto, "hide": modHide, "tobindir": modToBinDir, "notransformbuilddir": modNoTransformBuildDir,
 	"norel": modNoRel, "join": modJoin, "rootrel": modRootRel, "rootdir": modRootDir, "quo": modQuote,
@@ -82,6 +82,7 @@ const (
 	modSkipByExt
 	modFromInput
 	modUnknown
+	modOutput
 )
 
 type substPolicy struct {

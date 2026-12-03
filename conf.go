@@ -39,6 +39,8 @@ type confModuleProperty uint8
 const (
 	moduleNodeType confModuleProperty = iota
 	modulePeerPolicy
+	moduleCommand
+	moduleUsesPeersLateOutputs
 	modulePropertyCount
 )
 
@@ -146,11 +148,19 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleNodeType
 	case ".PEERDIR_POLICY":
 		property = modulePeerPolicy
+	case ".CMD":
+		property = moduleCommand
+	case ".USE_PEERS_LATE_OUTS":
+		property = moduleUsesPeersLateOutputs
 	default:
 		return false
 	}
 
-	m.properties[property] = internStr(strings.TrimSpace(value))
+	if value = strings.TrimSpace(value); value != "" {
+		m.properties[property] = internStr(value)
+	} else {
+		m.properties[property] = 0
+	}
 
 	return true
 }

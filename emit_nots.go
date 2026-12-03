@@ -9,11 +9,16 @@ import (
 )
 
 var (
-	notsGlobMemo      = newSparseMap[STR, *globMatcher](64)
-	argNotsBuilderDir = internArg(notsBuilderDir)
+	notsGlobMemo         = newSparseMap[STR, *globMatcher](64)
+	argNotsBuilderDir    = internArg(notsBuilderDir)
+	argNotsBootstrapDir  = internArg(notsRootDir + "/bootstrap")
+	argNotsTypescriptDir = internArg(notsBuilderDir + "/typescript")
 )
 
-const notsBuilderDir = "devtools/frontend_build_platform/nots/builder"
+const (
+	notsRootDir    = "devtools/frontend_build_platform/nots"
+	notsBuilderDir = notsRootDir + "/builder"
+)
 
 type NotsModule struct {
 	PackageSources      []VFS
@@ -394,6 +399,27 @@ func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
 	return instance
 }
 
+func (e *EmitContext) notsToolDir(env Environment) ARG {
+	implementation := env.string(envTsNotsBuilderImpl)
+
+	if implementation == "python" {
+		return argNotsBuilderDir
+	}
+
+	pinned := env.is(envTsUsePrebuiltNotsTool, strYes) && (implementation == "" || env.is(envNotsBootstrapTypescript, strYes))
+
+	// The CLI and its workspace peers use the pinned bootstrap when building from source.
+	if !pinned && slices.Contains(strings.Fields(env.expand(env.string(envNotsBootstrapModules))), e.instance.Path.relString()) {
+		return argNotsBootstrapDir
+	}
+
+	if implementation == "typescript" {
+		return argNotsTypescriptDir
+	}
+
+	return argNotsBuilderDir
+}
+
 type notsMetadataPaths struct {
 	erm, nodejs string
 }
@@ -663,15 +689,17 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 	info.attributes.nots.put(info.id, &p.state)
 	info.GeneratorRefs = p.peerRefs
 	info.attributes.notsInputs.put(info.id, p.peerInputs)
+	info.rareFields().LateOutputs = p.lateOutputs
 
 	return notsResult(output, prepRef, c, p.state.Globals)
 }
 
 type notsPreparation struct {
-	state      NotsPrepared
-	peerRefs   []NodeRef
-	peerInputs []VFS
-	node       NodeSpec
+	state       NotsPrepared
+	peerRefs    []NodeRef
+	peerInputs  []VFS
+	lateOutputs []VFS
+	node        NodeSpec
 }
 
 func (e *EmitContext) notsPrepare() notsPreparation {
@@ -706,6 +734,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	var peerRefs []NodeRef
 	var peerInputs []VFS
 	var prepInputs []VFS
+	var lateOutputs []VFS
 
 	addPeer := func(result *ModuleEmitResult) {
 		globals = append(globals, result.ResourceGlobalClosure...)
@@ -717,10 +746,12 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		if info := e.codegen.lookup(*result.ARPath); info != nil {
 			peerRefs = append(peerRefs, info.GeneratorRefs...)
 			peerInputs = append(peerInputs, info.notsInputs()...)
+			lateOutputs = append(lateOutputs, info.lateOutputs()...)
 		}
 
 		peerRefs = append(peerRefs, result.ARRef)
 		peerInputs = append(peerInputs, *result.ARPath)
+		lateOutputs = append(lateOutputs, *result.ARPath)
 	}
 
 	localPeers := pm.notsPeers(dir, pj)
@@ -758,7 +789,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	peerRefs = dedupRefs(peerRefs)
 	peerInputs = dedup(peerInputs)
 
-	toolRef, toolPath := e.tool(argNotsBuilderDir)
+	toolRef, toolPath := e.tool(e.notsToolDir(Environment{s: &e.frame.ifEnv}))
 	prepToolIndex := len(prepInputs)
 
 	prepInputs = append(prepInputs, toolPath)
@@ -790,7 +821,9 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		}
 	}
 
-	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), build(dir, "/pnpm-workspace.yaml")}
+	workspace := build(dir, "/pnpm-workspace.yaml")
+	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), workspace}
+	lateOutputs = append(lateOutputs, workspace)
 
 	if c.Hermetic {
 		prepOutputs = append(prepOutputs, build(dir, "/node_modules.layer"))
@@ -844,6 +877,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(appendInternAnys(nil, prepArgs)...)), Env: envVarsVCS}), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(prepInputs...)), Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Resources: resourceNames, Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: na.inputList(prepInputs[:prepToolIndex], prepInputs[prepToolIndex+1:])}}
+	prep.input.foreignTool = toolPath
 
 	for i, uri := range uris {
 		prep.Extra.ResourceURIs[i] = internStr(uri)
@@ -855,7 +889,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	return notsPreparation{
 		state:    NotsPrepared{Head: head, Globals: globals, Nodejs: nodejs, ResourceNames: resourceNames, ToolRef: toolRef, ToolPath: toolPath, HasDependencies: hasDeps, Schema: e.d.moduleStmt.Schema},
-		peerRefs: peerRefs, peerInputs: peerInputs, node: prep,
+		peerRefs: peerRefs, peerInputs: peerInputs, lateOutputs: na.vfsList(dedup(lateOutputs)...), node: prep,
 	}
 }
 
@@ -880,11 +914,13 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	var state *NotsPrepared
 	var peerRefs, prepRefs []NodeRef
 	var peerInputs, prepOutputs []VFS
+	var lateOutputs []VFS
 
 	if prepare.ARPath != nil {
 		info := e.codegen.lookup(*prepare.ARPath)
 
 		state, peerRefs, peerInputs = info.nots(), info.GeneratorRefs, info.notsInputs()
+		lateOutputs = info.lateOutputs()
 		prepRefs, prepOutputs = []NodeRef{prepare.ARRef}, []VFS{*prepare.ARPath}
 	} else {
 		p := e.notsPrepare()
@@ -895,6 +931,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 		p.state.Globals = e.notsTestGlobals(p.state.Globals)
 		state, peerRefs, peerInputs = &p.state, p.peerRefs, p.peerInputs
+		lateOutputs = p.lateOutputs
 	}
 
 	head, globals, resourceNames, toolRef, hasDeps := state.Head, state.Globals, state.ResourceNames, state.ToolRef, state.HasDependencies
@@ -1023,12 +1060,14 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	}
 
 	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: append(resourceNames, usesPython3...)}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
+	n.input.foreignTool = state.ToolPath
 	ref := e.emitNotsNode(n)
 	info := e.codegen.lookup(output)
 
 	info.attributes.nots.put(info.id, state)
 	info.GeneratorRefs = dedupRefs(append(slices.Clone(peerRefs), prepRefs...))
 	info.attributes.notsInputs.put(info.id, dedup(buildLeaves))
+	info.rareFields().LateOutputs = lateOutputs
 
 	result := notsResult(output, ref, c, globals)
 

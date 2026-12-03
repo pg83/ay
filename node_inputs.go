@@ -16,6 +16,7 @@ type InputSpec struct {
 	text           []VFS
 	root           VFS
 	existingSource VFS
+	foreignTool    VFS
 }
 
 type NodeSpec struct {

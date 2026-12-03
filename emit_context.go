@@ -226,10 +226,10 @@ func (e *EmitContext) resolveNodeCodegenRefs(node *NodeSpec) {
 		node.ResourceGlobals = e.ctx.declSlices.internCopy(e.peers.ResourceGlobals)
 	}
 
-	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0)
+	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0, node.input.foreignTool)
 }
 
-func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool) {
+func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool, foreignTool VFS) {
 	if ownershipOn {
 		inputs.checkRoots()
 	}
@@ -243,6 +243,11 @@ func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistr
 		}
 
 		for _, input := range chunk {
+			// Foreign tool paths already have a producer in the host graph.
+			if input == foreignTool {
+				continue
+			}
+
 			var info *GeneratedFileInfo
 
 			if includes {

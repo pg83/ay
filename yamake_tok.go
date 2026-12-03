@@ -294,6 +294,7 @@ var tokName = [...]STR{
 	tokOwner:                                    internStr("OWNER"),
 	tokPackage:                                  kwPACKAGE,
 	tokPrebuiltProgram:                          internStr("PREBUILT_PROGRAM"),
+	tokNotsBundleRunner:                         internStr("NOTS_BUNDLE_RUNNER"),
 	tokPrimaryOutput:                            internStr("PRIMARY_OUTPUT"),
 	tokProgram:                                  kwPROGRAM,
 	tokProtocFatalWarnings:                      kwPROTOC_FATAL_WARNINGS,
@@ -1030,6 +1031,7 @@ const (
 	tokPartitionedRecurseForTests
 	tokPartitionedRecurseRootRelative
 	tokPyProgramPlugin
+	tokNotsBundleRunner
 )
 
 type TOK uint16
