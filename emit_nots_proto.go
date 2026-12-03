@@ -140,12 +140,12 @@ func (e *EmitContext) notsGrpcError(dir string, opts []string) string {
 		"Docs: https://docs.yandex-team.ru/frontend-in-arcadia/references/TS_PROTO#grpc"
 }
 
-func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any) string {
+func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, version string) string {
 	pm := e.ctx.parsers
 	lock := pm.notsLockfile(dir + "/pnpm-lock.yaml")
 	head := "Project is configured to use @yatool/prebuilder. \n"
 
-	if strings.HasPrefix(pm.notsVersion("@yatool/prebuilder", ""), "0.") {
+	if strings.HasPrefix(version, "0.") {
 		if len(lock.NoHasAddons) == 0 {
 			return ""
 		}

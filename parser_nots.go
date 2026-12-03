@@ -15,10 +15,7 @@ import (
 
 var ()
 
-const (
-	notsERMPath   = "devtools/frontend_build_platform/erm/erm-packages.json"
-	notsTier0Path = "devtools/frontend_build_platform/nots/constants/src/tier0-settings.yaml"
-)
+const notsTier0Path = "devtools/frontend_build_platform/nots/constants/src/tier0-settings.yaml"
 
 type NotsPackage struct {
 	Path string
@@ -176,28 +173,17 @@ func notsVersionParts(s string) []int {
 	return out
 }
 
-func (pm *IncludeParserManager) notsVersion(tool, constraint string) string {
-	version, err := pm.notsSelectVersion(tool, constraint)
+func notsDefaultVersion(resource map[string]any, tool, metadataPath string) string {
+	version := notsString(resource["default"])
 
-	if err != "" {
-		throwFmt("nots: %s", err)
+	if version == "" {
+		throwFmt("nots: no default version for %s in %s", tool, metadataPath)
 	}
 
 	return version
 }
 
-func (pm *IncludeParserManager) notsSelectVersion(tool, constraint string) (string, string) {
-	resource := notsObject(pm.notsJSON(notsERMPath)[tool])
-	fallback := notsString(resource["default"])
-
-	if fallback == "" {
-		throwFmt("nots: no default version for %s in %s", tool, notsERMPath)
-	}
-
-	if constraint == "" {
-		return fallback, ""
-	}
-
+func notsSelectVersion(resource map[string]any, tool, constraint string) (string, string) {
 	original := "There is no allowed version to satisfy this range: '" + constraint + "'"
 	selected := ""
 
@@ -228,7 +214,7 @@ func (pm *IncludeParserManager) notsSelectVersion(tool, constraint string) (stri
 
 	slices.SortFunc(versions, func(a, b string) int { return slices.Compare(notsVersionParts(a), notsVersionParts(b)) })
 
-	return fallback, "Requested " + tool + " version range '" + constraint + "' could not be satisfied. \n" +
+	return "", "Requested " + tool + " version range '" + constraint + "' could not be satisfied. \n" +
 		"Please use a range that would include one of the following: " + strings.Join(versions, ", ") + ". \n" +
 		"For further details please visit the link: https://docs.yandex-team.ru/frontend-in-arcadia/_generated/toolchain \n" +
 		"Original error: " + original

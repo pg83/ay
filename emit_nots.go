@@ -4,6 +4,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -366,25 +367,15 @@ func notsBuildEnvFor(env Environment) bool {
 }
 
 func (e *EmitContext) notsResource(dir, name string) ResourceDecl {
-	decl, ok := e.notsResourceLookup(dir, name)
-
-	if !ok {
-		panic(exceptionf("nots: %s did not declare resource %s", dir, name))
-	}
-
-	return decl
-}
-
-func (e *EmitContext) notsResourceLookup(dir, name string) (ResourceDecl, bool) {
 	result := genModule(e.ctx, e.derivePeerInstance(dir))
 
 	for _, decl := range result.ResourceGlobalClosure {
 		if decl.Name.string() == name {
-			return decl, true
+			return decl
 		}
 	}
 
-	return ResourceDecl{}, false
+	panic(exceptionf("nots: %s did not declare resource %s", dir, name))
 }
 
 func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
@@ -395,52 +386,152 @@ func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
 	return instance
 }
 
-func (e *EmitContext) notsBaseArgs(pj map[string]any) ([]string, []ResourceDecl, string) {
-	return e.notsBaseArgsFor(pj, e.d.nots)
+type notsMetadataPaths struct {
+	erm, nodejs string
 }
 
-func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]string, []ResourceDecl, string) {
-	pm := e.ctx.parsers
-	version, err := pm.notsSelectVersion("nodejs", notsString(notsObject(pj["engines"])["node"]))
+// The JSON facts own both maps. Keep them immutable across module contexts.
+type notsMetadata struct {
+	paths       notsMetadataPaths
+	erm, nodejs map[string]any
+}
+
+func (e *EmitContext) notsMetadata() notsMetadata {
+	ctx := e.ctx
+	env := Environment{s: &e.frame.ifEnv}
+	paths := notsMetadataPaths{
+		erm:    moduleSourceRel("", env.expandVariable(env.string(envErmPackagesPath))),
+		nodejs: moduleSourceRel("", env.expandVariable(env.string(envNodejsCatalogPath))),
+	}
+
+	if metadata, ok := ctx.notsMetadata[paths]; ok {
+		return metadata
+	}
+
+	if paths.erm == "" {
+		throwFmt("nots: ERM_PACKAGES_PATH is not configured")
+	}
+
+	erm := ctx.parsers.notsJSON(paths.erm)
+	nodejs := notsObject(erm["nodejs"])
+
+	if paths.nodejs != "" {
+		nodejs = ctx.parsers.notsJSON(paths.nodejs)
+	}
+
+	metadata := notsMetadata{paths: paths, erm: erm, nodejs: nodejs}
+
+	if ctx.notsMetadata == nil {
+		ctx.notsMetadata = make(map[notsMetadataPaths]notsMetadata)
+	}
+
+	ctx.notsMetadata[paths] = metadata
+
+	return metadata
+}
+
+func (m notsMetadata) nodejsVersion(engine any) (string, string) {
+	if engine != nil {
+		return notsSelectVersion(m.nodejs, "nodejs", notsString(engine))
+	}
+
+	file := m.paths.nodejs
+
+	if file == "" {
+		file = m.paths.erm
+	}
+
+	return notsDefaultVersion(m.nodejs, "nodejs", file), ""
+}
+
+func (m notsMetadata) prebuilderVersion() string {
+	const name = "@yatool/prebuilder"
+
+	return notsDefaultVersion(notsObject(m.erm[name]), name, m.paths.erm)
+}
+
+func (e *EmitContext) bindNotsNodejs(env Environment, version string, separateCatalog bool) []ResourceDecl {
+	major := notsVersionParts(version)[0]
+
+	if major < 20 {
+		throwFmt("Node.js %d is unsupported. Update Node.js please. See https://nda.ya.ru/t/Yk0qYZe17DeVKP", major)
+	}
+
+	if major < 22 {
+		e.ctx.onWarn(Warn{Kind: WarnPlugin, Message: "Node.js " + strconv.Itoa(major) + " is deprecated. Update Node.js please. See https://nda.ya.ru/t/LVuJXYQ47adsqL"})
+	}
+
+	dir := "build/platform/nodejs/" + version
+
+	if separateCatalog {
+		dir = "build/platform/nodejs/v" + strconv.Itoa(major) + "/v" + version
+	}
+
+	name := "NODEJS_" + strings.ReplaceAll(version, ".", "_")
+	result := genModule(e.ctx, e.derivePeerInstance(dir))
+	globals := slices.Clone(result.ResourceGlobalClosure)
+	env.setString(envNodejsRoot, "")
+	env.setString(envNodejsRootVarName, name+resourceGlobalSuffix)
+
+	for _, decl := range globals {
+		switch decl.Name.string() {
+		case name:
+			env.setVFS(envNodejsRoot, decl.Value)
+		case "WITH_" + name:
+			env.setVFS(envNotsWithNodejsRoot, decl.Value)
+		}
+	}
+
+	if major < 25 {
+		return globals
+	}
+
+	if separateCatalog {
+		env.setBool(envNotsTargetNeedsLibatomic, e.instance.Platform.OS == OSLinux)
+
+		if e.ctx.host.OS == OSLinux {
+			env.setString(envNotsLDLibraryPathArgs, "--ld-library-path $NODEJS_ROOT/libs")
+		}
+	} else if e.instance.Platform.OS == OSLinux {
+		atomic := e.notsResource("build/platform/nodejs/libatomic", "LIBATOMIC_1_2_0")
+
+		globals = append(globals, atomic)
+		env.setString(envNotsLDLibraryPathArgs, "--ld-library-path "+atomic.Value.string())
+	}
+
+	return globals
+}
+
+func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule, metadata notsMetadata) ([]string, []ResourceDecl, string) {
+	version, err := metadata.nodejsVersion(notsObject(pj["engines"])["node"])
 
 	if err != "" {
 		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: err})
+
+		return nil, nil, ""
 	}
 
-	parts := notsVersionParts(version)
-
-	if parts[0] < 20 {
-		throwFmt("nots: Node.js %s is unsupported", version)
-	}
-
-	node := ""
-
-	if decl, ok := e.notsResourceLookup("build/platform/nodejs/"+version, "NODEJS_"+strings.ReplaceAll(version, ".", "_")); ok {
-		node = decl.Value.string()
-	}
-
+	env := Environment{s: &e.frame.ifEnv}
+	globals := e.bindNotsNodejs(env, version, metadata.paths.nodejs != "")
 	pnpm := e.notsResource("build/external_resources/pnpm", "PNPM")
-	nodeResources := genModule(e.ctx, e.derivePeerInstance("build/platform/nodejs/"+version))
-	globals := append(slices.Clone(nodeResources.ResourceGlobalClosure), pnpm)
+	globals = append(globals, pnpm)
+	env.setVFS(envPnpmRoot, pnpm.Value)
+	env.setStringID(envPnpmRootVarName, pnpm.GlobalVar)
+
 	local := "no"
 
 	if c.LocalCLI {
 		local = "yes"
 	}
 
-	env := Environment{s: &e.frame.ifEnv}
+	pmFlag, pmPath := "--pm-root", env.string(envPnpmRoot)
 
-	env.setString(envPnpmRoot, pnpm.Value.string())
-
-	pmScript := env.expand(env.string(envPmScript))
-	args := []string{"--arcadia-root", "$(S)", "--arcadia-build-root", "$(B)", "--moddir", e.instance.Path.relString(), "--local-cli", local, "--nodejs-bin", node + "/node", "--pm-script", pmScript, "--pm-type", "pnpm"}
-
-	if parts[0] >= 25 && e.instance.Platform.OS == OSLinux {
-		atomic := e.notsResource("build/platform/nodejs/libatomic", "LIBATOMIC_1_2_0")
-
-		globals = append(globals, atomic)
-		args = append(args, "--ld-library-path", atomic.Value.string())
+	if !slices.Contains(strings.Fields(env.string(envNotsToolBaseArgs)), pmFlag) {
+		pmFlag, pmPath = "--pm-script", env.expand(env.string(envPmScript))
 	}
+
+	args := []string{"--arcadia-root", "$(S)", "--arcadia-build-root", "$(B)", "--moddir", e.instance.Path.relString(), "--local-cli", local, "--nodejs-bin", env.expand(env.string(envNodejsBin)), pmFlag, pmPath, "--pm-type", "pnpm"}
+	args = append(args, strings.Fields(env.expand(env.string(envNotsLDLibraryPathArgs)))...)
 
 	if c.Hermetic {
 		args = append(args, "--hermetic-node-modules", "yes")
@@ -454,7 +545,7 @@ func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]strin
 	}
 
 	if pj["usePrebuilder"] == true {
-		v := pm.notsVersion("@yatool/prebuilder", "")
+		v := metadata.prebuilderVersion()
 		name := "YATOOL_PREBUILDER_" + strings.ReplaceAll(v, ".", "_")
 		prebuilder := e.notsResource("build/external_resources/yatool_prebuilder/"+v, name)
 
@@ -462,7 +553,7 @@ func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]strin
 		args = append(args, "--yatool-prebuilder-path", prebuilder.Value.string()+"/node_modules/@yatool/prebuilder")
 	}
 
-	return args, globals, node
+	return args, globals, env.string(envNodejsRoot)
 }
 
 func (e *EmitContext) notsRequirements() *Requirements {
@@ -550,6 +641,11 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 	}
 
 	p := e.notsPrepare()
+
+	if p.state.Head == nil {
+		return &ModuleEmitResult{}
+	}
+
 	prepRef := e.emitNotsNode(p.node)
 
 	p.state.Globals = e.notsTestGlobals(p.state.Globals)
@@ -580,10 +676,15 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		pj = pm.notsJSON(dir + "/package.json")
 	}
 
-	base, globals, nodejs := e.notsBaseArgs(pj)
+	metadata := e.notsMetadata()
+	base, globals, nodejs := e.notsBaseArgsFor(pj, c, metadata)
+
+	if base == nil {
+		return notsPreparation{}
+	}
 
 	if pj["usePrebuilder"] == true {
-		if msg := e.notsPrebuilderError(dir, pj); msg != "" {
+		if msg := e.notsPrebuilderError(dir, pj, metadata.prebuilderVersion()); msg != "" {
 			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: msg})
 		}
 	}
@@ -779,6 +880,10 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		prepRefs, prepOutputs = []NodeRef{prepare.ARRef}, []VFS{*prepare.ARPath}
 	} else {
 		p := e.notsPrepare()
+
+		if p.state.Head == nil {
+			return &ModuleEmitResult{}
+		}
 
 		p.state.Globals = e.notsTestGlobals(p.state.Globals)
 		state, peerRefs, peerInputs = &p.state, p.peerRefs, p.peerInputs

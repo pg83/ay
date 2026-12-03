@@ -281,7 +281,11 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 		config.Hermetic = false
 	}
 
-	head, ownGlobals, node := e.notsBaseArgsFor(pj, &config)
+	head, ownGlobals, node := e.notsBaseArgsFor(pj, &config, e.notsMetadata())
+
+	if head == nil {
+		return nil
+	}
 
 	globals = e.notsTestGlobals(append(slices.Clone(ownGlobals), globals...))
 

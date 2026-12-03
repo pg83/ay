@@ -219,6 +219,7 @@ type GenCtx struct {
 	dirSlices           *SliceCache[IncludeDirective]
 	descSlices          *SliceCache[DescProtoPeer]
 	tcMemo              map[ToolchainKey]ModuleToolchain
+	notsMetadata        map[notsMetadataPaths]notsMetadata
 	javaRules           *IntMap[[]*javaDMRules]
 	jc                  javaClosureScratch
 	javaDMBuf           []ANY
