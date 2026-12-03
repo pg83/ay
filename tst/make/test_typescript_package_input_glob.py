@@ -137,6 +137,29 @@ class TypescriptPackageInputGlobTest(MakeTest):
         self.assertNotIn(prefix + "src/index.ts", node["inputs"])
         self.assertTrue({prefix + "ya.make", prefix + "package.json"} <= set(node["inputs"]))
 
+    def test_package_accepts_literal_file_with_spaces(self):
+        selected = "src/with space.ts"
+        unselected = "src/other.ts"
+        self.configure_inputs((f'SET(_TS_GLOB_FILES "${{CURDIR}}/{selected}")',))
+        self.package()
+        self.write(selected, "export {};\n")
+        self.write(unselected, "export {};\n")
+
+        node = self.node(self.graph(), "output.tar")
+        self.assertEqual(self.selected_inputs(node, {selected, unselected}), [selected])
+
+    def assert_directory_command_rejected(self, path):
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"input dependency in [unspecified macro] $L/TEXT/{path} points to a directory", result.stderr)
+
+        graph = self.graph("-k")
+        node = self.node(graph, "output.tar")
+        self.assertIn(node["uid"], graph["result"])
+        self.assertEqual(len(node["cmds"]), 1, node["cmds"])
+        self.assertTrue(any(arg.endswith("/build/scripts/fail_module_cmd.py") for arg in node["cmds"][0]["cmd_args"]))
+        return node
+
     def test_package_rejects_directory_command_input(self):
         self.configure_inputs((
             "_GLOB(_TS_GLOB_FILES src/**/* EXCLUDE ${_SET_TS_INPUTS_EXCLUDES})",
@@ -146,6 +169,14 @@ class TypescriptPackageInputGlobTest(MakeTest):
         self.package()
         self.write("src/index.ts", "export {};\n")
 
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("points to a directory", result.stderr)
+        self.assert_directory_command_rejected("$S")
+
+    def test_package_rejects_nested_directory_command_input(self):
+        directory = "src/assets"
+        file = f"{directory}/index.ts"
+        self.configure_inputs((f"SET(_TS_GLOB_FILES {file} ${{CURDIR}}/{directory})",))
+        self.package()
+        self.write(file, "export {};\n")
+
+        node = self.assert_directory_command_rejected(f"$S/{self.project_name}/{directory}")
+        self.assertEqual(self.selected_inputs(node, {file, directory}), [])
