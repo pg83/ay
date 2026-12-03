@@ -511,19 +511,19 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				raw = v.LexicalArgs
 			}
 
-			var args []string
-
 			stmt := *v
 
-			if v.Raw == strRunJavaProgram {
+			switch v.Raw {
+			case strRunJavaProgram:
 				stmt.Args = appendQuotedWords(nil, expandStmtToken(strings.Join(anyStrs(raw), " "), env), 1)
-				args = anyStrs(stmt.Args)
-			} else if v.Raw == strGenerateScript {
+			case strGenerateScript:
 				stmt.Args = expandSourceArguments(raw, env)
-				args = anyStrs(stmt.Args)
-			} else {
+			case strEnable, strDisable:
+				applyJavaMacro(ctx, jm, d, v.Raw, nil, nil, raw, env)
+
+				continue
+			default:
 				stmt.Args = expandStmtTokens(v.Args, env)
-				args = anyStrs(stmt.Args)
 			}
 
 			d.recurses = appendConfigurationRecurses(d.recurses, jm.dir, stmt, jm.instance.Platform)
@@ -541,7 +541,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				continue
 			}
 
-			if !applyJavaMacro(ctx, jm, d, v.Raw, args, stmt.Args, raw, env) || javaConfBodyToo(v.Raw) {
+			if !applyJavaMacro(ctx, jm, d, v.Raw, anyStrs(stmt.Args), stmt.Args, raw, env) || javaConfBodyToo(v.Raw) {
 				expandJavaConfMacro(ctx, jm, d, stmt, env)
 			}
 		}
@@ -1084,28 +1084,26 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.ktlintOld = true
 	case kwWITH_YA_1931:
 		env.setBool(envWithYa1931, true)
-	case strEnable:
-		for i, a := range args {
-			id := javaArgSTR(ids, i, a)
-			name := internEnvSTR(id)
-
-			env.setBool(name, true)
-			javaEnableFlag(d, a, true)
-			d.setVars.set(id, strYes)
-			jm.instance.Platform.conf.set(env, name, &d.setVars)
+	case strEnable, strDisable:
+		if len(raw) == 0 {
+			return true
 		}
+
+		variable := raw[0].textSTR()
+		key := internEnvSTR(variable)
+		enabled := name == strEnable
+		value := strNo
+
+		if enabled {
+			value = strYes
+		}
+
+		env.setStrID(key, value)
+		javaEnableFlag(d, variable.string(), enabled)
+		d.setVars.set(variable, value)
+		jm.instance.Platform.conf.set(env, key, &d.setVars)
 	case kwDISABLE_DATA_VALIDATION:
 		env.setBool(envValidateData, false)
-	case strDisable:
-		for i, a := range args {
-			id := javaArgSTR(ids, i, a)
-			name := internEnvSTR(id)
-
-			env.setBool(name, false)
-			javaEnableFlag(d, a, false)
-			d.setVars.set(id, strNo)
-			jm.instance.Platform.conf.set(env, name, &d.setVars)
-		}
 	case kwGO_GRPC_GATEWAY_SWAGGER_SRCS:
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV1Options), explicit: true})
 	case kwGO_GRPC_GATEWAY_V2_OPENAPI_SRCS:

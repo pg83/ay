@@ -1852,8 +1852,6 @@ func (t *confTables) varSteps(name STR, depth int) bool {
 }
 
 func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth int) ([]confInitStep, bool) {
-	words := strings.Fields(args)
-
 	switch name {
 	case strPeerPolicy:
 		variable, value := peerPolicyMacroValue(t.state.macroArgs(internStr(args)))
@@ -1864,18 +1862,24 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 
 		return append(out, confInitStep{variable: variable, value: value, appended: true, original: true, expand: strHasDollar(value.any())}), true
 	case tokEnable.str(), tokDisable.str():
-		if len(words) != 1 || strings.IndexByte(words[0], '$') >= 0 {
-			return out, false
+		for variable := range strings.FieldsSeq(args) {
+			if strings.IndexByte(variable, '$') >= 0 {
+				break
+			}
+
+			value := strYes
+
+			if name == tokDisable.str() {
+				value = strNo
+			}
+
+			return append(out, confInitStep{variable: internEnv(variable), value: value, original: true}), true
 		}
 
-		value := strYes
-
-		if name == tokDisable.str() {
-			value = strNo
-		}
-
-		return append(out, confInitStep{variable: internEnv(words[0]), value: value, original: true}), true
+		return out, false
 	case kwSET, kwDEFAULT:
+		words := strings.Fields(args)
+
 		if len(words) == 0 || strings.IndexByte(args, '"') >= 0 || strings.IndexByte(words[0], '$') >= 0 {
 			return out, false
 		}
@@ -1886,6 +1890,8 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 
 		return append(out, step), true
 	case tokSetAppend.str():
+		words := strings.Fields(args)
+
 		if len(words) < 2 || strings.IndexByte(args, '"') >= 0 || strings.IndexByte(words[0], '$') >= 0 {
 			return out, false
 		}
@@ -1897,7 +1903,13 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 
 	macro := t.inits[name]
 
-	if macro == nil || depth > 8 || len(macro.sig.keywords) == 0 && len(words) > len(macro.sig.positional) && macro.sig.vararg == 0 {
+	if macro == nil || depth > 8 {
+		return out, false
+	}
+
+	words := strings.Fields(args)
+
+	if len(macro.sig.keywords) == 0 && len(words) > len(macro.sig.positional) && macro.sig.vararg == 0 {
 		return out, false
 	}
 

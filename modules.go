@@ -3336,17 +3336,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
 					} else if v.Name == tokSetAppend {
 						expanded.Args, _ = derefList(v.Args, env)
-					} else {
+					} else if v.Name != tokEnable && v.Name != tokDisable {
 						expanded.Args = expandStmtTokens(v.Args, env)
-
-						if platform.peerOverride != peerOverridePublic && (v.Name == tokEnable || v.Name == tokDisable) && d.confMacroDepth == 0 {
-							// Upstream applies the setter to its first argument. Keep extra Ay boolean arguments from writing the private override.
-							private := strPeerToPolicyOverride.any()
-
-							if slices.Contains(expanded.Args, private) && platform.protectsPeerOverride() {
-								expanded.Args = slices.DeleteFunc(slices.Clone(expanded.Args), func(arg ANY) bool { return arg == private })
-							}
-						}
 					}
 				}
 
@@ -3382,13 +3373,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					}
 				}
 
-				if expanded.Name == tokEnable || expanded.Name == tokDisable || expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf {
-					for i, arg := range expanded.Args {
-						if (expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf) && i > 0 {
-							break
-						}
-
-						if st := arg.str(); st != 0 {
+				switch expanded.Name {
+				case tokEnable, tokDisable, tokSetAppend, tokSetListPreSuf:
+					if len(expanded.Args) != 0 {
+						if st := expanded.Args[0].str(); st != 0 {
 							platform.conf.set(env, internEnvSTR(st), &d.setVars)
 						}
 					}
@@ -4486,58 +4474,41 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		applyArchiveAsmStmt(v, d)
 	case tokLj21Archive:
 		applyLj21ArchiveStmt(v, d)
-	case tokEnable:
-
-		for _, aTok := range v.Args {
-			a := aTok.textSTR()
-			name := internEnvSTR(a)
-
-			env.setBool(name, true)
-			d.captureResourcePeerPolicy(name, env)
-
-			d.setVars.set(a, strYes)
-
-			switch a {
-			case strSanitizerType:
-				setupPythonImportMask(env, d)
-			case strMuslLite:
-				d.muslLite = true
-			case strPybuildNoPyc:
-				d.pyBuildNoPYC = true
-			case strPybuildNoPy:
-				d.pyBuildNoPY = true
-			case strPythonSqlite3:
-				d.pythonSQLite3 = true
-			case strUseLightPy2cc:
-				d.useLightPy2cc = true
-			}
+	case tokEnable, tokDisable:
+		if len(v.Args) == 0 {
+			break
 		}
-	case tokDisable:
 
-		for _, aTok := range v.Args {
-			a := aTok.textSTR()
-			name := internEnvSTR(a)
+		// ymake's SetStatement uses the first argument as a literal variable name.
+		v.Args = v.Args[:1]
+		variable := v.Args[0].textSTR()
+		name := internEnvSTR(variable)
+		enabled := v.Name == tokEnable
+		value := strNo
 
-			env.setBool(name, false)
-			d.captureResourcePeerPolicy(name, env)
+		if enabled {
+			value = strYes
+		}
 
-			if a == strSanitizerType {
-				setupPythonImportMask(env, d)
-			}
+		env.setStrID(name, value)
+		d.captureResourcePeerPolicy(name, env)
+		d.setVars.set(variable, value)
 
-			d.setVars.set(a, strNo)
-
-			if a == strPythonSqlite3 {
-				d.pythonSQLite3 = false
-			}
-
-			if a == strUseLightPy2cc {
-				d.useLightPy2cc = false
-			}
-
-			if a == strNeedGoogleProtoPeerdirs {
-				d.needGoogleProtoPeerdirs = false
-			}
+		switch variable {
+		case strSanitizerType:
+			setupPythonImportMask(env, d)
+		case strMuslLite:
+			d.muslLite = d.muslLite || enabled
+		case strPybuildNoPyc:
+			d.pyBuildNoPYC = d.pyBuildNoPYC || enabled
+		case strPybuildNoPy:
+			d.pyBuildNoPY = d.pyBuildNoPY || enabled
+		case strPythonSqlite3:
+			d.pythonSQLite3 = enabled
+		case strUseLightPy2cc:
+			d.useLightPy2cc = enabled
+		case strNeedGoogleProtoPeerdirs:
+			d.needGoogleProtoPeerdirs = d.needGoogleProtoPeerdirs && enabled
 		}
 	case tokExplicitOutputs:
 		d.unionExplicitOutputs = append(d.unionExplicitOutputs, expandSourceArguments(v.Args, env)...)
