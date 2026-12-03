@@ -61,6 +61,26 @@ class LinkPluginInputsTest(MakeTest):
 
         self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
 
+    def test_native_link_expands_plugin_inputs_from_a_nested_command_call(self):
+        ld = self.linker_conf("ld.conf")
+        block = f"{START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
+        assignment = f"REAL_LINK_EXE_CMDLINE+={block}"
+        if assignment not in ld.splitlines():
+            self.skipTest("linker configuration has no GNU plugin-input assignment")
+        replacement = (
+            "macro AY_E2E_LINK_INPUT_ARGUMENT() {\n"
+            "    .CMD=unused\n"
+            "}\n"
+            "macro AY_E2E_LINK_INPUT_BLOCK(Argument) {\n"
+            f"    .CMD={block}\n"
+            "}\n"
+            "REAL_LINK_EXE_CMDLINE+=$AY_E2E_LINK_INPUT_BLOCK($AY_E2E_LINK_INPUT_ARGUMENT())"
+        )
+        self.write_tree("build/conf/linkers/ld.conf", ld.replace(assignment, replacement, 1))
+        self.write_fixture((("exe", "PROGRAM", "answer", "EXE"),), {"EXE": True})
+
+        self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
+
     def test_native_link_applies_configured_plugin_input_modifiers(self):
         ld = self.linker_conf("ld.conf")
         assignment = f"REAL_LINK_EXE_CMDLINE+={START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
