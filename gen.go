@@ -104,6 +104,8 @@ type ModuleEmitResult struct {
 	deferredWarnings                *moduleWarnings
 	testDependencyModule            TestDependencyModule
 	ModuleVariants                  uint16
+	staticLibrary                   bool
+	noStartTarget                   bool
 	IncludedDeps                    *ModuleIncludedDeps
 	SearchScope                     *CommandScope
 	exportAt                        int32
@@ -769,11 +771,10 @@ func (ctx *GenCtx) genTarget(targets DiscoveredTargets, rootDemand ModuleDemand)
 	}
 
 	if target.Declaration != nil {
-		root := genModule(ctx, ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration))
+		instance := ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration)
+		root := genModule(ctx, instance)
 
-		for _, ref := range ctx.moduleResultRefs(ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration), root) {
-			ctx.emit.result(ref)
-		}
+		ctx.emitStartModuleResults(instance, root)
 
 		variants := ctx.genMultimoduleTargets(target, root.ModuleVariants, rootDemand)
 
@@ -792,11 +793,10 @@ func (ctx *GenCtx) genTarget(targets DiscoveredTargets, rootDemand ModuleDemand)
 			continue
 		}
 
-		sub := genModule(ctx, ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration))
+		instance := ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration)
+		sub := genModule(ctx, instance)
 
-		for _, ref := range ctx.moduleResultRefs(ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration), sub) {
-			ctx.emit.result(ref)
-		}
+		ctx.emitStartModuleResults(instance, sub)
 
 		variants := ctx.genMultimoduleTargets(target, sub.ModuleVariants, rootDemand)
 
@@ -916,30 +916,15 @@ func (ctx *GenCtx) genStartTarget(dir VFS) {
 	case isJavaModuleType(name):
 		ctx.genJavaTarget(dir, name)
 	default:
-		root := genModule(ctx, ctx.rootInstanceVFS(dir, demandSelf))
+		instance := ctx.rootInstanceVFS(dir, demandSelf)
+		root := genModule(ctx, instance)
 
-		if root.LDPath != nil {
-			ctx.emit.result(root.LDRef)
-		}
-
-		ctx.emitGlobalResults(root)
+		ctx.emitStartModuleResults(instance, root)
 
 		variants := ctx.genMultimoduleTargets(DiscoveredModule{Path: dir, Declaration: &ModuleStmt{Name: name}}, root.ModuleVariants, demandSelf)
 
 		ctx.startModules = append(append(ctx.startModules, root), variants...)
 		ctx.collectConfiguredSubmoduleTests(dir, append(variants, root)...)
-	}
-}
-
-func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
-	if result.GlobalRef != nil {
-		ctx.emit.result(*result.GlobalRef)
-	}
-
-	for _, ref := range result.GlobalObjectRefs {
-		if ref != 0 {
-			ctx.emit.result(ref)
-		}
 	}
 }
 
@@ -1776,6 +1761,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	defer func() {
 		if result != nil {
+			conf := instance.Platform.conf
+			result.staticLibrary = conf.moduleProperty(d.confModule, moduleNodeType).string() == "Library" &&
+				conf.moduleProperty(d.confModule, modulePeerPolicy).string() != "as_build_from"
+			result.noStartTarget = env.is(envStartTarget, strNo)
 			e.publishSearchScope(result)
 			e.publishModuleIncludes(result)
 			e.recordTestDependencyModule(result, moduleName, env)

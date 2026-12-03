@@ -363,6 +363,7 @@ var (
 	envSSE42_CFLAGS                           = internEnv("SSE42_CFLAGS")
 	envSSE4_CFLAGS                            = internEnv("SSE4_CFLAGS")
 	envSSE_CFLAGS                             = internEnv("SSE_CFLAGS")
+	envStartTarget                            = internEnv("START_TARGET")
 	envSTRIP                                  = internEnv("STRIP")
 	envSbomGenerationAllowed                  = internEnv("SBOM_GENERATION_ALLOWED")
 	envSbrUIDExt                              = internEnv("SBR_UID_EXT")

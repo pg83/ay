@@ -23,6 +23,7 @@ type PeerContext struct {
 type EmitContext struct {
 	moduleIncludeRoots []VFS
 	moduleGlobals      []VFS
+	ownModuleGlobals   []VFS
 	moduleGlobalInputs []VFS
 	globalSources      []VFS
 	unknownSources     []VFS
@@ -712,7 +713,8 @@ func (e *EmitContext) emit() {
 	name := d.moduleStmt.Name
 	archived := !e.producersOnly() && !isLinkingModuleType(name) && !isGoModuleType(name)
 
-	e.globalSources = dedup(e.peers.GlobalSources, e.emitSdcMetas(archived))
+	e.ownModuleGlobals = e.emitSdcMetas(archived)
+	e.globalSources = dedup(e.peers.GlobalSources, e.ownModuleGlobals)
 	e.deferCC = true
 
 	cythonPlans := e.planCythonCpp()

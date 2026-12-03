@@ -1,6 +1,14 @@
 package main
 
-import "strings"
+func (ctx *GenCtx) emitStartModuleResults(instance ModuleInstance, result *ModuleEmitResult) {
+	if result.noStartTarget {
+		return
+	}
+
+	for _, ref := range ctx.moduleResultRefs(instance, result) {
+		ctx.emit.result(ref)
+	}
+}
 
 func (ctx *GenCtx) moduleResultRefs(instance ModuleInstance, result *ModuleEmitResult) (refs []NodeRef) {
 	reg := ctx.scannerFor(instance).codegen
@@ -17,6 +25,10 @@ func (ctx *GenCtx) moduleResultRefs(instance ModuleInstance, result *ModuleEmitR
 		refs = append(refs, ref)
 	}
 
+	if !result.staticLibrary {
+		return refs
+	}
+
 	if result.GlobalRef != nil {
 		refs = append(refs, *result.GlobalRef)
 	}
@@ -27,28 +39,18 @@ func (ctx *GenCtx) moduleResultRefs(instance ModuleInstance, result *ModuleEmitR
 		}
 	}
 
-	if result.java != nil {
-		return refs
-	}
-
-	complete := result.testDependencyModule.complete || result.testDependencyModule.bundle
-
-	if complete && instance.Platform.conf.program.commands[pyResfsPackMacro] == nil {
-		return refs
-	}
-
-	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil {
-		for _, global := range inputs.Globals {
-			if complete && !strings.HasSuffix(global.relString(), ".pyres") {
-				continue
-			}
-
-			if info := reg.lookup(global); info != nil && info.OwnerModule == instance.Path {
+	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil && inputs.Globals != nil {
+		for _, global := range inputs.Globals.Own {
+			if info := reg.lookup(global); info != nil && info.ModuleType == 0 && info.OwnerModule == instance.Path {
 				reg.use(global)
 				refs = append(refs, info.ProducerRef)
 			}
 		}
 	}
 
-	return dedupRefs(refs)
+	if len(refs) > 1 {
+		refs = dedupRefs(refs)
+	}
+
+	return refs
 }

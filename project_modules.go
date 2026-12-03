@@ -53,8 +53,8 @@ func (ctx *GenCtx) publishModuleOutputs(instance ModuleInstance, result *ModuleE
 		ctx.setModuleOutput(reg, instance.Path, instance.Platform, result.java.target, result.java.outRef, result.ModuleStmtName)
 	}
 
-	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil {
-		for _, global := range inputs.Globals {
+	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil && inputs.Globals != nil {
+		for _, global := range inputs.Globals.Own {
 			if info := reg.lookup(global); info != nil && info.OwnerModule == instance.Path {
 				ctx.setModuleOutput(reg, instance.Path, instance.Platform, global, info.ProducerRef, 0)
 			}

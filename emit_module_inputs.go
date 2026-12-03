@@ -27,7 +27,7 @@ func (e *EmitContext) appendModulePeer(paths []VFS, result *ModuleEmitResult, ca
 
 	info := e.codegen.moduleInputs(output)
 
-	if info == nil || len(info.Includes) == 0 && len(info.Globals) == 0 && len(info.CythonGlobalIncludes) == 0 {
+	if info == nil || len(info.Includes) == 0 && info.Globals == nil && len(info.CythonGlobalIncludes) == 0 {
 		return paths
 	}
 
@@ -134,13 +134,20 @@ func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, useG
 }
 
 func (e *EmitContext) collectPeerModuleGlobals() {
+	// Retain the module's direct global edges before merging peer inputs.
+	if len(e.ownModuleGlobals) == 0 {
+		e.ownModuleGlobals = e.moduleGlobals
+	} else {
+		e.ownModuleGlobals = append(e.ownModuleGlobals, e.moduleGlobals...)
+	}
+
 	var peers, inputs [][]VFS
 
 	if e.peers != nil {
 		for _, peer := range e.peers.Modules {
-			if info := e.codegen.moduleInputs(peer); info != nil && info.PassPeers && len(info.Globals) > 0 {
-				peers = append(peers, info.Globals)
-				inputs = append(inputs, info.GlobalInputs)
+			if info := e.codegen.moduleInputs(peer); info != nil && info.PassPeers && info.Globals != nil {
+				peers = append(peers, info.Globals.Paths)
+				inputs = append(inputs, info.Globals.Inputs)
 			}
 		}
 	}
@@ -262,7 +269,11 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 		peerInputs = peerInputs[:len(peerInputs):len(peerInputs)]
 	}
 
-	globals := e.ctx.na.dedupClosure(e.moduleGlobals, [][]VFS{e.globalSources})
+	globals := e.moduleGlobals
+
+	if len(e.globalSources) > 0 {
+		globals = e.ctx.na.dedupClosure(globals, [][]VFS{e.globalSources})
+	}
 
 	var cythonPeers [][]VFS
 
@@ -293,8 +304,14 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	}
 
 	includes := e.ctx.na.dedupClosure(ownIncludes, peerInputs)
+	inputs := ModuleInputInfo{Includes: includes, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
 
-	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, includes, globals, e.moduleGlobalInputs, cythonIncludes, passPeers)
+	if len(globals) > 0 {
+		inputs.Globals = e.ctx.na.moduleGlobals.one()
+		*inputs.Globals = ModuleGlobalInfo{Paths: globals, Inputs: e.moduleGlobalInputs, Own: e.ownModuleGlobals}
+	}
+
+	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, inputs)
 }
 
 func (e *EmitContext) linkerPluginPaths(includeInputs bool) (plugins, inputs []VFS) {
@@ -316,16 +333,19 @@ func (e *EmitContext) emitLDPlugins() {
 	for _, name := range e.d.ldPlugins {
 		src := e.moduleSourceVFS(name)
 		dst := build(e.instance.Path.relString(), "/", name.string(), ".pyplugin")
-		ref := e.ctx.emit.reserve()
-		instance := e.instance
 
-		instance.Platform = e.ctx.target
+		if info := e.codegen.lookup(dst); info == nil || info.OwnerModule != e.instance.Path || info.OwnerSerial == e.frame.serial || info.PrimaryInput != src {
+			ref := e.ctx.emit.reserve()
+			instance := e.instance
 
-		node := composeCPNode(instance, src, dst, nil, e.d.tc, e.ctx.scripts, e.ctx.na)
+			instance.Platform = e.ctx.target
 
-		e.ctx.emit.emitReservedNode(node, ref)
+			node := composeCPNode(instance, src, dst, nil, e.d.tc, e.ctx.scripts, e.ctx.na)
 
-		e.register(GeneratedFileSpec{OutputPath: dst, PrimaryInput: src, ProducerRef: ref})
+			e.ctx.emit.emitReservedNode(node, ref)
+			e.register(GeneratedFileSpec{OutputPath: dst, PrimaryInput: src, ProducerRef: ref})
+		}
+
 		e.moduleGlobals = append(e.moduleGlobals, dst)
 		e.moduleGlobalInputs = append(e.moduleGlobalInputs, dst)
 		e.moduleIncludeRoots = append(e.moduleIncludeRoots, dst)

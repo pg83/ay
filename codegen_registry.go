@@ -175,10 +175,15 @@ func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
 
 type ModuleInputInfo struct {
 	Includes             []VFS
-	Globals              []VFS
-	GlobalInputs         []VFS
 	CythonGlobalIncludes []VFS
+	Globals              *ModuleGlobalInfo
 	PassPeers            bool
+}
+
+type ModuleGlobalInfo struct {
+	Paths  []VFS
+	Inputs []VFS
+	Own    []VFS
 }
 
 type pendingEmitter interface {
@@ -610,7 +615,7 @@ func (r *CodegenRegistry) moduleInputs(path VFS) *ModuleInputInfo {
 	return info.moduleInputs()
 }
 
-func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, includes, globals, globalInputs, cythonIncludes []VFS, passPeers bool) {
+func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, value ModuleInputInfo) {
 	info, ok := r.byRel.get(output.rel())
 
 	if !ok {
@@ -626,7 +631,7 @@ func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, includes, 
 		info.attributes.moduleInputs.put(info.id, inputs)
 	}
 
-	*inputs = ModuleInputInfo{Includes: includes, Globals: globals, GlobalInputs: globalInputs, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+	*inputs = value
 }
 
 func (r *CodegenRegistry) lookupSTR(id STR) *GeneratedFileInfo {

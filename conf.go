@@ -34,6 +34,14 @@ const (
 	confMacroRestricted
 )
 
+type confModuleProperty uint8
+
+const (
+	moduleNodeType confModuleProperty = iota
+	modulePeerPolicy
+	modulePropertyCount
+)
+
 type ConfState struct {
 	parser     Parser
 	lexer      Lexer
@@ -98,7 +106,7 @@ type ConfFile struct {
 	stmts    []ConfStmt
 	macros   map[STR]*ConfMacro
 	declared []ConfMacroDeclaration
-	modules  map[string]string
+	modules  []confModuleDefinition
 	variants map[string][]string
 	calls    map[STR][]string
 	body     map[STR][]ConfMacroCall
@@ -112,6 +120,39 @@ type ConfFile struct {
 	callsGuard string
 	callsStart int
 	lintersOK  []STR
+}
+
+type confModuleDefinition struct {
+	name       STR
+	parent     STR
+	properties [modulePropertyCount]STR
+}
+
+func (m *confModuleDefinition) readProperty(line string) bool {
+	if !strings.HasPrefix(line, ".") {
+		return false
+	}
+
+	name, value, ok := strings.Cut(line, "=")
+
+	if !ok {
+		return false
+	}
+
+	var property confModuleProperty
+
+	switch strings.TrimSpace(name) {
+	case ".NODE_TYPE":
+		property = moduleNodeType
+	case ".PEERDIR_POLICY":
+		property = modulePeerPolicy
+	default:
+		return false
+	}
+
+	m.properties[property] = internStr(strings.TrimSpace(value))
+
+	return true
 }
 
 func (f *ConfFile) flushCalls() {
@@ -149,6 +190,7 @@ type confParseFrame struct {
 	block     string
 	owner     string
 	guard     string
+	module    *confModuleDefinition
 	macro     bool
 	enclosing int
 	body      confMacroBody
@@ -291,6 +333,10 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				continue
 			}
 
+			if top.module != nil && !top.skipped && top.module.readProperty(line) {
+				continue
+			}
+
 			if name, value, op, ok := confStmtAssignment(line); ok {
 				if top.block == "macro" {
 					if !top.skipped {
@@ -336,6 +382,7 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 			block := ""
 			guard := ""
 			owner := top.owner
+			var module *confModuleDefinition
 
 			switch {
 			case strings.HasPrefix(header, "macro "), strings.HasPrefix(header, "multimodule "):
@@ -358,10 +405,6 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 
 				name, parent = strings.TrimSpace(name), strings.TrimSpace(parent)
 
-				if conf.modules == nil {
-					conf.modules = map[string]string{}
-				}
-
 				if owner != "" {
 					if conf.variants == nil {
 						conf.variants = map[string][]string{}
@@ -373,7 +416,8 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 					name = fullName
 				}
 
-				conf.modules[name] = parent
+				conf.modules = append(conf.modules, confModuleDefinition{name: internStr(name), parent: internStr(parent)})
+				module = &conf.modules[len(conf.modules)-1]
 				branch.expr = internV(`($env`, name, ` == "yes")`).string()
 				block = "module"
 				guard = internV("env", name).string()
@@ -412,7 +456,7 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 
 			conf.branches = append(conf.branches, branch)
 
-			frame := confParseFrame{branch: int32(len(conf.branches) - 1), selectVar: selectVar, skipped: skip, block: block, owner: owner, guard: guard, enclosing: top.enclosing}
+			frame := confParseFrame{branch: int32(len(conf.branches) - 1), selectVar: selectVar, skipped: skip, block: block, owner: owner, guard: guard, module: module, enclosing: top.enclosing}
 
 			if strings.HasPrefix(header, "macro ") {
 				frame.macro = true
@@ -967,8 +1011,8 @@ type ConfVariant struct {
 }
 
 type confModule struct {
+	*confModuleDefinition
 	index         int
-	parent        STR
 	variable      ENV
 	calls         []string
 	body          []ConfMacroCall
@@ -1334,11 +1378,16 @@ func (t *confTables) build() {
 
 		seen[file] = true
 
-		for name, parent := range file.modules {
-			module := &confModule{index: t.moduleCount, parent: internStr(parent), variable: internEnvSTR(internV("env", name))}
+		for i := range file.modules {
+			definition := &file.modules[i]
+			module := &confModule{
+				confModuleDefinition: definition,
+				index:                t.moduleCount,
+				variable:             internEnvSTR(internV("env", definition.name.string())),
+			}
 
 			t.moduleCount++
-			t.modules.put(internStr(name), module)
+			t.modules.put(definition.name, module)
 		}
 
 		for name, variants := range file.variants {
@@ -2473,6 +2522,16 @@ func (c *Conf) hasModule(name STR) bool {
 
 func (c *Conf) module(name STR, tag string) *confModule {
 	return c.tables.module(name, tag)
+}
+
+func (c *Conf) moduleProperty(module *confModule, property confModuleProperty) STR {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if value := module.properties[property]; value != 0 {
+			return value
+		}
+	}
+
+	return 0
 }
 
 func (c *Conf) moduleAlias(module *confModule, name STR) STR {

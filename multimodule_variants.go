@@ -164,6 +164,13 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 		}
 	}
 
+	if target.Declaration != nil && target.Declaration.Name == tokPy3Program {
+		instance := ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration)
+
+		instance.Kind = KindLib
+		instances = append(instances, instance)
+	}
+
 	for _, language := range []Language{LangJava, LangPy, LangPy2, LangGo, LangDescProto, LangDocsProto, LangTS, LangRosBindings, LangPackage} {
 		if variants&(1<<language) == 0 {
 			continue
@@ -191,12 +198,8 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 
 			ctx.emit.result(ref)
 		} else {
-			for _, ref := range ctx.moduleResultRefs(instance, result) {
-				ctx.emit.result(ref)
-			}
+			ctx.emitStartModuleResults(instance, result)
 		}
-
-		ctx.emitGlobalResults(result)
 
 		results = append(results, result)
 	}
