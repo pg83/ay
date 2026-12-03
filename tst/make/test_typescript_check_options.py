@@ -25,12 +25,39 @@ class TypescriptCheckOptionsTest(MakeTest):
 
     def test_configured_builder_inputs_are_tracked(self):
         self.package("TS_PACKAGE")
-        flags = {"E2E_NOTS_INPUTS": f"{PROJECT}/builder_extra.py", "NOTS_TOOL": "${YMAKE_PYTHON3} ${input:E2E_NOTS_INPUTS}"}
+        ts_config = (self.root / TS_CONFIG).read_text(encoding="utf-8")
+        python_builder = re.search(r"^[ \t]*TS_NOTS_BUILDER_IMPL[ \t]*=", ts_config, re.MULTILINE)
+        plugin_builder = re.search(r"^[ \t]*_NOTS_TOOL_CONFIGURE\(\)", ts_config, re.MULTILINE)
+        builder_flags = ("-DTS_NOTS_BUILDER_IMPL=python",) if python_builder else ()
+        # Keep the extra file outside the package's source glob.
+        inputs_dir = f"{PROJECT}_builder_inputs"
+        if plugin_builder and not python_builder:
+            settings = re.search(r"^[ \t]*T0_SETTINGS_PATH[ \t]*=[ \t]*([^#\s]+)", ts_config, re.MULTILINE)
+            self.assertIsNotNone(settings, "the Nots plugin needs a configured settings path")
+            path = f"{inputs_dir}/settings.yaml"
+            self.write_tree(path, (self.root / settings[1]).read_text(encoding="utf-8"))
+            flags = {"T0_SETTINGS_PATH": path}
+        else:
+            path = f"{inputs_dir}/builder_extra.py"
+            self.write_tree(path, "pass\n")
+            flags = {
+                "E2E_NOTS_INPUTS": path,
+                "NOTS_TOOL": "${YMAKE_PYTHON3} ${input:E2E_NOTS_INPUTS}",
+            }
+
+        expected = f"$(S)/{path}"
+        outputs = ("package.json", "output.tar")
+        unconfigured = self.graph(*builder_flags)
+        for output in outputs:
+            with self.subTest(output=output, configured=False):
+                self.assertNotIn(expected, self.node(unconfigured, output)["inputs"])
+
         config = (self.root / "ya.conf").read_text() + "\n[flags]\n"
         self.write_tree("ya.conf", config + "\n".join(key + " = " + json.dumps(value) for key, value in flags.items()) + "\n")
-        self.write("builder_extra.py", "pass\n")
-        prepared = self.node(self.graph(), "package.json")
-        self.assertIn(f"$(S)/{PROJECT}/builder_extra.py", prepared["inputs"])
+        configured = self.graph(*builder_flags)
+        for output in outputs:
+            with self.subTest(output=output, configured=True):
+                self.assertIn(expected, self.node(configured, output)["inputs"])
 
     def test_new_modules_reject_after_build_javascript(self):
         self.write("build.js", "console.log(42);\n")
