@@ -1536,6 +1536,15 @@ func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData)
 		return sub.string()
 	}
 
+	switch owner {
+	case tokTsPackage.str(), tokTsLibrary.str():
+		if language == LangTSPrepare {
+			return "TS_PREPARE_DEPS"
+		}
+
+		return "BUILD"
+	}
+
 	return d.unit.Tag.string()
 }
 

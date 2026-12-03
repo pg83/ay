@@ -620,19 +620,6 @@ func (e *EmitContext) notsRequirements() *Requirements {
 }
 
 func (e *EmitContext) emitNotsNode(n NodeSpec, toolInputs ...VFS) NodeRef {
-	env := Environment{s: &e.frame.ifEnv}
-	tool := env.string(envNotsTool)
-
-	for ref := range macroRefs(tool) {
-		if ref.raw || ref.flags&modInput == 0 {
-			continue
-		}
-
-		for _, input := range strings.Fields(env.expand(env.string(internEnv(ref.name)))) {
-			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(source(input)))
-		}
-	}
-
 	if sbomActive(e.ctx, e.instance) {
 		if ref, file := pythonToolchainSbomComponent(e.ctx, e.instance.Platform); ref != nil && file != nil {
 			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(*file))
@@ -663,9 +650,11 @@ type NotsPrepared struct {
 	BaseArgs        []ANY
 	Globals         []ResourceDecl
 	Nodejs          string
+	ConfigInputs    []VFS
 	ToolRef         NodeRef
 	ToolPath        VFS
 	HasDependencies bool
+	HasPnpmHooks    bool
 	Schema          bool
 	SourceFiles     []VFS
 	SourcesLoaded   bool
@@ -733,11 +722,15 @@ type notsPreparation struct {
 func (e *EmitContext) notsPrepare() notsPreparation {
 	ctx, dir, c := e.ctx, e.instance.Path.relString(), e.d.nots
 	pm, na := ctx.parsers, ctx.na
+	env := Environment{s: &e.frame.ifEnv}
+	policy := e.notsPolicyPath(env)
 
 	var pj map[string]any
+	var config notsProjectInputs
 
 	if !c.AutoProto {
 		pj = pm.notsJSON(dir + "/package.json")
+		config = pm.notsProjectInputs(dir, pj, policy)
 	}
 
 	metadata := e.notsMetadata()
@@ -811,7 +804,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	peerRefs = dedupRefs(peerRefs)
 	peerInputs = dedup(peerInputs)
 
-	toolRef, toolPath := e.tool(e.notsToolDir(Environment{s: &e.frame.ifEnv}))
+	toolRef, toolPath := e.tool(e.notsToolDir(env))
 
 	if c.Hermetic || c.AutoProto {
 		prepInputs = append(prepInputs, peerInputs...)
@@ -823,21 +816,13 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		prepInputs = append(prepInputs, source(dir, "/package.json"))
 	}
 
-	hasDeps := notsHasDependencies(pj)
+	hasDeps := notsHasDependencies(pj) || config.hasOverrides
 
 	if hasDeps || ctx.fs.isFilePathClean(dir+"/pnpm-lock.yaml") {
 		prepInputs = append(prepInputs, source(dir, "/pnpm-lock.yaml"))
 	}
 
-	if config := notsString(notsObject(pj["nots"])["commonConfigPath"]); config != "" {
-		prepInputs = append(prepInputs, source(path.Join(dir, config)))
-	}
-
-	if c.Hermetic {
-		for _, patch := range notsObject(notsObject(pj["pnpm"])["patchedDependencies"]) {
-			prepInputs = append(prepInputs, source(path.Join(dir, notsString(patch))))
-		}
-	}
+	prepInputs = append(prepInputs, config.files...)
 
 	workspace := build(dir, "/pnpm-workspace.yaml")
 	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), workspace}
@@ -897,6 +882,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	base, resources, _ := e.notsBaseArgs(globals)
 	argv := na.chunkList(na.anyList(toolPath.any()), base, na.anyList(appendInternAnys(nil, prepArgs)...))
 	cmd := Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources}
+	prepInputs = e.notsToolInputs(&cmd, prepInputs, env, policy)
 	inputs := na.rootInputList(na.vfsList(prepInputs...))
 	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
 
@@ -909,7 +895,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	return notsPreparation{
-		state:    NotsPrepared{Globals: globals, ToolRef: toolRef, ToolPath: toolPath, HasDependencies: hasDeps, Schema: e.d.moduleStmt.Schema},
+		state:    NotsPrepared{Globals: globals, ConfigInputs: config.files, ToolRef: toolRef, ToolPath: toolPath, HasDependencies: hasDeps, HasPnpmHooks: config.hasHooks, Schema: e.d.moduleStmt.Schema},
 		peerRefs: peerRefs, peerInputs: peerInputs, lateOutputs: na.vfsList(dedup(lateOutputs)...), node: prep,
 	}
 }
@@ -1077,8 +1063,6 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		buildFrom = append(buildFrom, source(dir, "/ya.make"), source(dir, "/package.json"))
 	}
 
-	inputs = dedup(inputs)
-
 	if c.Bundle && hasDeps {
 		outputs = append(outputs, build(dir, "/workspace_node_modules.tar"))
 	}
@@ -1086,7 +1070,18 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	globals = e.notsTestGlobals(globals)
 	base, resources, nodejs := e.notsBaseArgs(globals)
 	argv := na.chunkList(na.anyList(state.ToolPath.any()), base, na.anyList(appendInternAnys(nil, args)...))
-	cmds = append(cmds, Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources})
+	cmd := Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources}
+	env := Environment{s: &e.frame.ifEnv}
+	runtimeStart := len(inputs)
+
+	if state.HasPnpmHooks || hasDeps && !c.Hermetic {
+		inputs = append(inputs, state.ConfigInputs...)
+	}
+
+	inputs = e.notsToolInputs(&cmd, inputs, env, e.notsPolicyPath(env))
+	buildFrom = append(buildFrom, inputs[runtimeStart:]...)
+	inputs = dedup(inputs)
+	cmds = append(cmds, cmd)
 
 	refs := append(slices.Clone(peerRefs), prepRefs...)
 

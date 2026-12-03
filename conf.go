@@ -1046,6 +1046,7 @@ type confModule struct {
 	lang          uint8
 	checkProvides int8
 	noLicense     int8
+	notsTool      int8
 }
 
 type confInitStep struct {
