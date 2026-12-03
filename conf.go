@@ -995,6 +995,7 @@ type ConfAssignment struct {
 
 type confProgram struct {
 	stmts       []ConfStmtRef
+	tableFiles  []*ConfFile
 	macros      map[STR]*ConfMacro
 	inits       map[STR]*ConfMacro
 	commands    map[string]*confCommand
@@ -1013,6 +1014,7 @@ type confTables struct {
 	macros      map[STR]*ConfMacro
 	inits       map[STR]*ConfMacro
 	source      []ConfStmtRef
+	files       []*ConfFile
 	byVariable  DenseMap[ENV, []ENV]
 	byTarget    DenseMap[ENV, []ConfStmtRef]
 	targetReads DenseMap[ENV, []ENV]
@@ -1025,15 +1027,15 @@ type confTables struct {
 	errors      []string
 }
 
-func confTableInput(r ConfStmtRef) bool {
-	return r.stmt.branch != 0 || len(r.file.modules) != 0 || len(r.file.variants) != 0 || len(r.file.calls) != 0
-}
+func (t *confTables) matches(program *confProgram) bool {
+	if !slices.Equal(t.files, program.tableFiles) {
+		return false
+	}
 
-func (t *confTables) matches(stmts []ConfStmtRef) bool {
 	i := 0
 
-	for _, r := range stmts {
-		if confTableInput(r) {
+	for _, r := range program.stmts {
+		if r.stmt.branch != 0 {
 			if i == len(t.source) || t.source[i] != r {
 				return false
 			}
@@ -1046,18 +1048,16 @@ func (t *confTables) matches(stmts []ConfStmtRef) bool {
 }
 
 func (s *ConfState) tablesFor(program *confProgram) *confTables {
-	stmts := program.stmts
-
 	for _, t := range s.tables {
-		if t.matches(stmts) {
+		if t.matches(program) {
 			return t
 		}
 	}
 
-	t := &confTables{state: s, macros: program.macros, inits: program.inits, lintersOK: program.lintersOK}
+	t := &confTables{state: s, files: program.tableFiles, macros: program.macros, inits: program.inits, lintersOK: program.lintersOK}
 
-	for _, r := range stmts {
-		if confTableInput(r) {
+	for _, r := range program.stmts {
+		if r.stmt.branch != 0 {
 			t.source = append(t.source, r)
 		}
 	}
@@ -1104,12 +1104,18 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 	}
 
 	p.stmts = make([]ConfStmtRef, 0, count)
+	recordFile := len(f.modules) != 0 || len(f.calls) != 0
 
 	for i := range f.stmts {
 		s := &f.stmts[i]
 
 		if s.name != 0 {
 			p.stmts = append(p.stmts, ConfStmtRef{file: f, stmt: s})
+
+			if recordFile {
+				p.tableFiles = append(p.tableFiles, f)
+				recordFile = false
+			}
 
 			continue
 		}
@@ -1121,6 +1127,7 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		imported := pm.confProgram(pm.confFile(s.value), append(walking, s.value))
 
 		p.stmts = append(p.stmts, imported.stmts...)
+		p.tableFiles = append(p.tableFiles, imported.tableFiles...)
 
 		for name, macro := range imported.macros {
 			if previous, ok := p.macros[name]; !ok || previous != nil {
@@ -1141,6 +1148,11 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		for name := range imported.lintersOK {
 			p.lintersOK[name] = true
 		}
+	}
+
+	// An imported file may define modules without assigning any variables.
+	if recordFile {
+		p.tableFiles = append(p.tableFiles, f)
 	}
 
 	p.markMacroBodies()
@@ -1298,60 +1310,56 @@ func (t *confTables) build() {
 	var counts DenseMap[ENV, int]
 	var dependencies []confDependency
 
-	conditionalCount := 0
-
-	for _, r := range t.source {
-		if !seen[r.file] {
-			for name, parent := range r.file.modules {
-				module := &confModule{index: t.moduleCount, parent: internStr(parent), variable: internEnvSTR(internV("env", name))}
-
-				t.moduleCount++
-				t.modules.put(internStr(name), module)
-			}
-
-			for name, variants := range r.file.variants {
-				ids := make([]ConfVariant, len(variants))
-
-				for i, variant := range variants {
-					ids[i] = ConfVariant{name: internStr(variant), value: variant}
-				}
-
-				t.variants.put(internStr(name), ids)
-			}
-
-			for guard, names := range r.file.calls {
-				calls[guard] = names
-			}
-
-			for guard, calls := range r.file.body {
-				body[guard] = calls
-			}
-
-			for guard, tags := range r.file.selfPeer {
-				selfPeers[guard] = tags
-			}
-
-			for guard, pairs := range r.file.aliases {
-				aliases[guard] = pairs
-			}
-
-			for guard, own := range r.file.limits {
-				limits[guard] = own
-			}
-
-			if len(r.file.variants) != 0 {
-				owners = append(owners, r.file)
-			}
-
-			seen[r.file] = true
-		}
-
-		if r.stmt.branch == 0 {
+	for _, file := range t.files {
+		if seen[file] {
 			continue
 		}
 
-		conditionalCount++
+		seen[file] = true
 
+		for name, parent := range file.modules {
+			module := &confModule{index: t.moduleCount, parent: internStr(parent), variable: internEnvSTR(internV("env", name))}
+
+			t.moduleCount++
+			t.modules.put(internStr(name), module)
+		}
+
+		for name, variants := range file.variants {
+			ids := make([]ConfVariant, len(variants))
+
+			for i, variant := range variants {
+				ids[i] = ConfVariant{name: internStr(variant), value: variant}
+			}
+
+			t.variants.put(internStr(name), ids)
+		}
+
+		for guard, names := range file.calls {
+			calls[guard] = names
+		}
+
+		for guard, calls := range file.body {
+			body[guard] = calls
+		}
+
+		for guard, tags := range file.selfPeer {
+			selfPeers[guard] = tags
+		}
+
+		for guard, pairs := range file.aliases {
+			aliases[guard] = pairs
+		}
+
+		for guard, own := range file.limits {
+			limits[guard] = own
+		}
+
+		if len(file.variants) != 0 {
+			owners = append(owners, file)
+		}
+	}
+
+	for _, r := range t.source {
 		target := r.stmt.name
 		count, _ := counts.get(target)
 
@@ -1402,7 +1410,7 @@ func (t *confTables) build() {
 		t.byVariable.put(variable, targets[start:i:i])
 	}
 
-	refs := make([]ConfStmtRef, conditionalCount)
+	refs := make([]ConfStmtRef, len(t.source))
 
 	counts.idx.each(func(key, slot uint32) {
 		n := counts.vals.s[slot]
@@ -1412,11 +1420,9 @@ func (t *confTables) build() {
 	})
 
 	for _, r := range t.source {
-		if r.stmt.branch != 0 {
-			stmts, _ := t.byTarget.get(r.stmt.name)
+		stmts, _ := t.byTarget.get(r.stmt.name)
 
-			t.byTarget.put(r.stmt.name, append(stmts, r))
-		}
+		t.byTarget.put(r.stmt.name, append(stmts, r))
 	}
 
 	reads := make([]ENV, 0, len(dependencies))
@@ -2423,6 +2429,16 @@ func (c *Conf) recalcPut(key uint64, target ENV, original STR, value ConfValue) 
 	}
 
 	c.recalcs[key] = append(c.recalcs[key], confRecalc{target: target, original: original, inputs: slices.Clone(c.inputs), value: value})
+}
+
+func (c *Conf) hasModule(name STR) bool {
+	if _, ok := c.tables.modules.get(name); ok {
+		return true
+	}
+
+	_, ok := c.tables.variants.get(name)
+
+	return ok
 }
 
 func (c *Conf) module(name STR, tag string) *confModule {

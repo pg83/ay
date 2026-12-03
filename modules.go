@@ -2266,6 +2266,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			return
 		}
 
+		// A parsed declaration opens a module only when its definition is active.
+		if decl, ok := s.(*ModuleStmt); ok {
+			name := multimoduleOwner(decl)
+
+			if !platform.conf.hasModule(name) {
+				s = &UnknownStmt{Name: internTokSTR(name), Raw: name, Args: decl.Args, Line: decl.Line}
+			}
+		}
+
 		if linters {
 			d.checkLintersStmt(s, modulePath, onWarn, platform)
 		}
