@@ -27,6 +27,23 @@ class LinkPluginInputsTest(MakeTest):
                 wrapper = "link_exe.py" if kind == "EXE" else "link_dyn_lib.py"
                 self.assert_link_inputs(graph, directory, output, wrapper, enabled[kind])
 
+    def test_native_link_expands_split_plugin_inputs(self):
+        ld = self.linker_conf("ld.conf")
+        assignment = f"REAL_LINK_EXE_CMDLINE+={START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
+        if assignment not in ld.splitlines():
+            self.skipTest("linker configuration has no GNU plugin-input assignment to split")
+        split = (
+            f"AY_E2E_LINK_INPUTS_START={START}\n"
+            "AY_E2E_LINK_INPUTS_VALUES=${ext=.pyres:SRCS_GLOBAL}\n"
+            f"AY_E2E_LINK_INPUTS_END={END}\n"
+            "AY_E2E_LINK_INPUTS=$AY_E2E_LINK_INPUTS_START $AY_E2E_LINK_INPUTS_VALUES $AY_E2E_LINK_INPUTS_END\n"
+            "REAL_LINK_EXE_CMDLINE+=$AY_E2E_LINK_INPUTS"
+        )
+        self.write_tree("build/conf/linkers/ld.conf", ld.replace(assignment, split, 1))
+        self.write_fixture((("exe", "PROGRAM", "answer", "EXE"),), {"EXE": True})
+
+        self.assert_link_inputs(self.graph("-k"), "exe", "answer", "link_exe.py", True)
+
     def test_windows_link_uses_command_files_for_plugin_inputs(self):
         enabled = self.has_plugin_inputs(self.linker_conf("msvc_linker.conf"), "_MSVC_SRCS_GLOBALS")
         targets = (
