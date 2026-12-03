@@ -150,10 +150,10 @@ func pySrcYapycSuffix(modulePath string) string {
 	return internBytes(out[:]).string()
 }
 
-func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) bool {
+func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rewriteProto bool) {
 	instance, d := e.instance, e.d
 	module := instance.Path.relString()
-	keyPrefix, hasProto := "", false
+	keyPrefix := ""
 
 	for si, decl := range group.Srcs {
 		src := decl.Token
@@ -176,6 +176,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) bool {
 			})
 
 			hasProto = true
+			rewriteProto = rewriteProto || d.pyResfs.assertRewrite && strings.HasPrefix(logical, pyTestModulePrefix)
 
 			continue
 		}
@@ -195,7 +196,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) bool {
 			kind = pySourceGenerated
 			token = internStr(trimModulePrefix(path.relString(), module)).any()
 
-			if argument == 0 && (d.pyResfs.static || d.pyResfs.selectiveBytecode) {
+			if argument == 0 && (d.pyResfs.static || d.pyResfs.selectiveBytecode || d.pyResfs.assertRewrite && scope.TestModule) {
 				argument = internStr(pluginArgLiteral(src))
 			}
 		} else if !resolved.Existing && !resolved.Fixed {
@@ -230,7 +231,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) bool {
 		})
 	}
 
-	return hasProto
+	return hasProto, rewriteProto
 }
 
 func (e *EmitContext) pyModuleKey(keyPrefix string, scope PyScope, src string) STR {
@@ -683,10 +684,12 @@ func (e *EmitContext) packPyProtoResEntries(entries []PyGenResEntry) ([]NodeRef,
 	})
 }
 
-func (e *EmitContext) emitPyProtoGroupResources(group, first int) ([]NodeRef, []VFS) {
-	if e.d.pyResfs.static {
-		e.emitPyResfsProtos(e.pySrcsReg[first:])
+func (e *EmitContext) emitPyProtoGroupResources(group, first int, rewrite bool) ([]NodeRef, []VFS) {
+	if e.d.pyResfs.static || rewrite {
+		e.emitPyResfsProtos(e.pySrcsReg[first:], rewrite)
+	}
 
+	if e.d.pyResfs.static {
 		return nil, nil
 	}
 
@@ -1000,38 +1003,41 @@ func (e *EmitContext) pyGenResourceItems(entries []PyGenResEntry) []ResourceItem
 		}
 
 		key := bytesString(buf[keyStart:])
-		hashStart := len(buf)
-
-		buf = append(buf, "resfs/src/"...)
-		buf = append(buf, key...)
-		buf = append(buf, "=${rootrel;context=TEXT;input=TEXT:\""...)
-		buf = append(buf, en.token...)
-		buf = append(buf, "\"}"...)
-
-		kvHash := bytesString(buf[hashStart:])
-		cmdStart := len(buf)
-
-		buf = append(buf, "resfs/src/"...)
-		buf = append(buf, key...)
-		buf = append(buf, '=')
-		buf = append(buf, en.path.relString()...)
-
-		cmd := internBytes(buf[cmdStart:])
-
-		buf = buf[:cmdStart]
-
-		kvItem := ResourceItem{Path: "-", Key: kvHash, Cmd: cmd, DontParse: true}
-		fileItem := ResourceItem{Path: en.token, Key: key, DontParse: true}
-
-		kvItem.setInput(en.path)
-		fileItem.setInput(en.path)
-		items = append(items, kvItem, fileItem)
+		items, buf = appendPyResfsFile(items, buf, key, en.token, en.path)
 	}
 
 	e.resStrBuf = buf
 	e.resItems = retainMaxLen(e.resItems, items)
 
 	return items
+}
+
+func appendPyResfsFile(items []ResourceItem, buf []byte, key, token string, input VFS) ([]ResourceItem, []byte) {
+	hashStart := len(buf)
+
+	buf = append(buf, "resfs/src/"...)
+	buf = append(buf, key...)
+	buf = append(buf, "=${rootrel;context=TEXT;input=TEXT:\""...)
+	buf = append(buf, token...)
+	buf = append(buf, "\"}"...)
+
+	kvHash := bytesString(buf[hashStart:])
+	cmdStart := len(buf)
+
+	buf = append(buf, "resfs/src/"...)
+	buf = append(buf, key...)
+	buf = append(buf, '=')
+	buf = append(buf, input.relString()...)
+
+	cmd := internBytes(buf[cmdStart:])
+
+	kvItem := ResourceItem{Path: "-", Key: kvHash, Cmd: cmd, DontParse: true}
+	fileItem := ResourceItem{Path: token, Key: key, DontParse: true}
+
+	kvItem.setInput(input)
+	fileItem.setInput(input)
+
+	return append(items, kvItem, fileItem), buf[:cmdStart]
 }
 
 func (e *EmitContext) resolvePythonDeclaration(src ANY, sourceRoot bool) ResolvedSource {

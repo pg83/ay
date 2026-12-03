@@ -491,6 +491,7 @@ type PySrcGroup struct {
 	Lint            bool
 	SourceRoot      bool
 	SelectiveInputs bool
+	HasTestSources  bool
 	DeclSeq         int
 	Fbs             []PyFbsSource
 	Srcs            []DeclaredSource
@@ -504,6 +505,7 @@ type PySrcGroup struct {
 
 type PyScope struct {
 	TopLevel   bool
+	TestModule bool
 	Namespace  *ANY
 	ModuleName *ANY
 }
@@ -3336,7 +3338,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				} else if v.Name == tokUseRecipe {
 					expanded.Args = []ANY{internStr(collectTestRecipe(v.Args, env)).any()}
 				} else if v.Name != tokEnv && v.Name != tokAddCustomExplicitLinterCheck && !(v.Name == tokSetAppend && len(v.Args) > 0 && v.Args[0].str() == strTestEnvValue) {
-					if v.Name == tokPySrcs && (d.usePython2 || platform.conf.program.commands[pyResfsPackMacro] != nil) {
+					if v.Name == tokPySrcs && (d.usePython2 || platform.conf.program.commands[pyResfsPackMacro] != nil || platform.conf.program.commands[pyAssertRewriteMacro] != nil) ||
+						v.Name == tokTestSrcs && platform.conf.program.commands[pyAssertRewriteMacro] != nil {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
 					} else if v.Name == tokCopyFile || v.Name == tokCopyFileWithContext {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
@@ -4719,6 +4722,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			}
 		}
 
+		if !d.usePython2 && env.is(envPy3TestBin, strNo) {
+			return true
+		}
+
 		if moduleRelative {
 			relative := make([]ANY, len(args))
 
@@ -4733,7 +4740,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			args = relative
 		}
 
-		d.test.testFiles = append(d.test.testFiles, args...)
+		d.test.testFiles = append(d.test.testFiles, expandStmtTokens(args, env)...)
 
 		before := len(d.pySrcGroups)
 
@@ -5791,6 +5798,11 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 		if extIsPy(src) {
 			pyModules = append(pyModules, scope.moduleNameSTR(modulePath, src))
+
+			if !d.usePython2 && scope.isPytestSource(modulePath, src) {
+				scope.TestModule = true
+				d.pySrcGroups[group].HasTestSources = true
+			}
 		}
 
 		decl := DeclaredSource{Token: srcID.any()}

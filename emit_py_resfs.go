@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	enchex "encoding/hex"
+	"iter"
 	"math"
 	"slices"
 	"strconv"
@@ -24,6 +25,7 @@ type PyResfsConfig struct {
 	available         bool
 	static            bool
 	external          bool
+	assertRewrite     bool
 	selectiveBytecode bool
 	selectivePack     bool
 }
@@ -32,18 +34,20 @@ func (d *ModuleData) bindPyResfs(env Environment, conf *Conf) {
 	commands := conf.program.commands
 
 	d.pyResfs.selectiveBytecode = commands["_PY3_COMPILE_SELECTIVE_BYTECODE"] != nil
+	d.pyResfs.available = commands[pyResfsPackMacro] != nil
+	rewrite := commands[pyAssertRewriteMacro] != nil
 
-	if commands[pyResfsPackMacro] == nil {
+	if !d.pyResfs.available && !rewrite {
 		return
 	}
 
-	d.pyResfs.available = true
-	d.pyResfs.static = env.is(envPy3ResfsStatic, strYes)
+	d.pyResfs.static = d.pyResfs.available && env.is(envPy3ResfsStatic, strYes)
 	d.pyResfs.selectivePack = commands["_PY3_RESFS_PACK_SELECTIVE"] != nil
 	d.pyResfs.groupSize = env.str(envPy3ResfsPackGroup)
 	d.pyResfs.external = env.stringLen(envExternalPyFiles) > 0 || env.stringLen(envYaIdeVenv) > 0
 	d.pyBuildNoPY = env.stringLen(envPybuildNoPy) > 0
 	d.pyBuildNoPYC = env.stringLen(envPybuildNoPyc) > 0
+	d.pyResfs.assertRewrite = rewrite && !d.pyBuildNoPYC && !d.pyResfs.external && !env.is(envPy3AssertRewrite, strNo)
 }
 
 func (na *NodeArenas) selectivePyExtra(enabled bool) *NodeExtra {
@@ -166,11 +170,12 @@ func pyResfsNamespaceRoot(rel, arg string) STR {
 	return internDirText(rel)
 }
 
-func (e *EmitContext) emitPyResfsSources(sources []PySrc, selective bool) bool {
+func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool {
 	d := e.d
 	pack := d.pyResfs.static && (!d.pyBuildNoPY || !d.pyBuildNoPYC)
+	rewrite := d.pyResfs.assertRewrite && group.HasTestSources
 
-	if !pack && !d.pyResfs.external {
+	if !pack && !rewrite && !d.pyResfs.external {
 		return false
 	}
 
@@ -179,6 +184,7 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, selective bool) bool {
 	namespaces := e.pyNamespaces[:0]
 
 	var mocks []ResourceItem
+	var rewriteItems []PyResfsItem
 	var namespace string
 	var scope PyScope
 	var scopeKnown bool
@@ -188,10 +194,11 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, selective bool) bool {
 			continue
 		}
 
-		extended := e.pyExtendedSourceSearch(ps)
+		test := rewrite && ps.Scope.TestModule
+		extended := (pack || d.pyResfs.external) && e.pyExtendedSourceSearch(ps)
 		external := d.pyResfs.external && extended
 
-		if !pack && !external {
+		if !pack && !test && !external {
 			continue
 		}
 
@@ -223,14 +230,26 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, selective bool) bool {
 
 			mocks = append(mocks, ResourceItem{Path: "-", Key: kv, Cmd: internStr(kv)})
 		} else {
-			if !ps.Existing && ps.Path.isSource() && !slices.Contains(e.unknownSources, ps.Path) {
+			if pack && !ps.Existing && ps.Path.isSource() && !slices.Contains(e.unknownSources, ps.Path) {
 				e.ctx.onWarn(Warn{
 					Kind: WarnMissingSource, Message: "source file not found: " + ps.Path.string(),
 					Where: makeFileWhere(module), Error: "cannot find source file: " + e.unresolvedSourceName(ps.Path),
 				})
 			}
 
-			items = append(items, newPyResfsItem(module, dest, arg, ps.Path))
+			item := newPyResfsItem(module, dest, arg, ps.Path)
+
+			if pack {
+				items = append(items, item)
+			}
+
+			if test {
+				if rewriteItems == nil {
+					rewriteItems = pyResfsItemScratches.get()
+				}
+
+				rewriteItems = append(rewriteItems, item)
+			}
 		}
 	}
 
@@ -240,8 +259,13 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, selective bool) bool {
 		e.packResources(ResourcePack{Tag: d.unit.HashTag, DontCompress: true, Items: mocks})
 	}
 
+	if len(rewriteItems) > 0 {
+		e.emitPyAssertRewrites(rewriteItems)
+		pyResfsItemScratches.put(rewriteItems)
+	}
+
 	if len(items) > 0 {
-		e.emitPyResfsPacks(items, pyResfsNamespaceRecords(namespaces), selective)
+		e.emitPyResfsPacks(items, pyResfsNamespaceRecords(namespaces), group.SelectiveInputs)
 	}
 
 	pyResfsItemScratches.put(items)
@@ -279,26 +303,54 @@ func pyResfsNamespaceRecords(entries []pyNamespaceEntry) []string {
 	return records
 }
 
-func (e *EmitContext) emitPyResfsProtos(sources []PySrc) {
+func (e *EmitContext) emitPyResfsProtos(sources []PySrc, rewrite bool) {
 	module := e.instance.Path.relString()
 	items := pyResfsItemScratches.get()
+	var rewriteItems []PyResfsItem
 
 	for _, event := range []bool{false, true} {
 		items = items[:0]
+		rewriteItems = rewriteItems[:0]
 
 		for _, ps := range sources {
-			if ps.Kind == pySourceProto && ps.Event == event {
-				name := strings.TrimSuffix(ps.Module.string(), ".py")
-				dest := "py/" + strings.ReplaceAll(name, ".", "/") + ".py"
-
-				items = append(items, newPyResfsItem(module, dest, ps.pythonArgument(), ps.Path))
+			if ps.Kind != pySourceProto || ps.Event != event {
+				continue
 			}
+
+			name := strings.TrimSuffix(ps.Module.string(), ".py")
+			test := rewrite && strings.HasPrefix(name, pyTestModulePrefix)
+
+			if !e.d.pyResfs.static && !test {
+				continue
+			}
+
+			dest := "py/" + strings.ReplaceAll(name, ".", "/") + ".py"
+			item := newPyResfsItem(module, dest, ps.pythonArgument(), ps.Path)
+
+			if e.d.pyResfs.static {
+				items = append(items, item)
+			}
+
+			if test {
+				if rewriteItems == nil {
+					rewriteItems = pyResfsItemScratches.get()
+				}
+
+				rewriteItems = append(rewriteItems, item)
+			}
+		}
+
+		if len(rewriteItems) > 0 {
+			e.emitPyAssertRewrites(rewriteItems)
 		}
 
 		e.emitPyResfsPacks(items, nil, false)
 	}
 
 	pyResfsItemScratches.put(items)
+	if rewriteItems != nil {
+		pyResfsItemScratches.put(rewriteItems)
+	}
 }
 
 func pyResfsGroupSize(value STR) uint64 {
@@ -313,6 +365,29 @@ func pyResfsGroupSize(value STR) uint64 {
 	}
 
 	return uint64(min(max(1, size), math.MaxUint32+1))
+}
+
+// Group in resource order and cut at each hash boundary or size cap.
+func pyResfsGroups(items []PyResfsItem, size uint64) iter.Seq[[]PyResfsItem] {
+	slices.SortStableFunc(items, func(a, b PyResfsItem) int { return strings.Compare(a.dest.string(), b.dest.string()) })
+
+	return func(yield func([]PyResfsItem) bool) {
+		start := 0
+
+		for i, item := range items {
+			digest := md5.Sum(strBytes(item.dest.string()))
+			end := i + 1
+			boundary := uint64(binary.BigEndian.Uint32(digest[:4]))%size == 0
+
+			if boundary || uint64(end-start) >= 4*size || end == len(items) {
+				if !yield(items[start:end]) {
+					return
+				}
+
+				start = end
+			}
+		}
+	}
 }
 
 func (e *EmitContext) emitPyResfsPacks(items []PyResfsItem, records []string, selective bool) {
@@ -331,31 +406,20 @@ func (e *EmitContext) emitPyResfsPacks(items []PyResfsItem, records []string, se
 		flags = "--no-pyc"
 	}
 
-	slices.SortStableFunc(items, func(a, b PyResfsItem) int { return strings.Compare(a.dest.string(), b.dest.string()) })
-
 	ref, tool := e.tool(argToolsPyresPack)
 	toolRefs := e.ctx.na.refList(ref)
 
 	var jsonBuf []byte
 
-	start := 0
+	for group := range pyResfsGroups(items, size) {
+		jsonBuf = appendPyResfsJSON(jsonBuf[:0], flags, group, records)
+		sum := md5.Sum(jsonBuf)
 
-	for i, item := range items {
-		digest := md5.Sum(strBytes(item.dest.string()))
-		end := i + 1
-		boundary := uint64(binary.BigEndian.Uint32(digest[:4]))%size == 0
+		var name [16]byte
 
-		if boundary || uint64(end-start) >= 4*size || end == len(items) {
-			jsonBuf = appendPyResfsJSON(jsonBuf[:0], flags, items[start:end], records)
-
-			sum := md5.Sum(jsonBuf)
-
-			var name [16]byte
-
-			enchex.Encode(name[:], sum[:8])
-			e.emitPyResfsPack(bytesString(name[:]), flags, items[start:end], records, tool, toolRefs, selective)
-			start, records = end, nil
-		}
+		enchex.Encode(name[:], sum[:8])
+		e.emitPyResfsPack(bytesString(name[:]), flags, group, records, tool, toolRefs, selective)
+		records = nil
 	}
 }
 

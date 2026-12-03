@@ -877,7 +877,7 @@ func (e *EmitContext) emitResourceFile(entries []ResourceEntry, moduleTag STR) (
 func (e *EmitContext) emitPySourceGroup(gi int) {
 	group := e.d.pySrcGroups[gi]
 	first := len(e.pySrcsReg)
-	hasProto := e.collectPySrcGroup(gi, group)
+	hasProto, rewriteProto := e.collectPySrcGroup(gi, group)
 
 	if e.producersOnly() {
 		return
@@ -891,14 +891,14 @@ func (e *EmitContext) emitPySourceGroup(gi int) {
 		return
 	}
 
-	packed := e.emitPyResfsSources(e.pySrcsReg[first:], group.SelectiveInputs)
+	packed := e.emitPyResfsSources(e.pySrcsReg[first:], group)
 
 	e.emitPySrcGroupObjcopy(gi, group, packed)
 
 	e.emitResourceFile(e.d.pyPyiResources[group.PyiStart:group.PyiEnd], e.d.unit.HashTag)
 
 	if hasProto || !e.d.pyResfs.static && len(e.d.pySrcs) > 0 {
-		e.emitPyProtoGroupResources(gi, first)
+		e.emitPyProtoGroupResources(gi, first, rewriteProto)
 	}
 }
 

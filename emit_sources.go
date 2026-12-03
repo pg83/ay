@@ -131,7 +131,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			first := len(e.pySrcsReg)
 
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
-			e.emitPyProtoGroupResources(meta.Stmt, first)
+			e.emitPyProtoGroupResources(meta.Stmt, first, false)
 		} else {
 			e.emitCppProtoFamilySource(meta, cppProtoSpec)
 		}
@@ -162,7 +162,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			first := len(e.pySrcsReg)
 
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
-			e.emitPyProtoGroupResources(meta.Stmt, first)
+			e.emitPyProtoGroupResources(meta.Stmt, first, false)
 		} else {
 			e.emitLibraryEvSource(meta)
 		}

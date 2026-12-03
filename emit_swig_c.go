@@ -103,11 +103,22 @@ func (e *EmitContext) emitSwigC() {
 			key = strings.ReplaceAll(key, ".", "/") + ".py"
 		}
 
-		if d.pyResfs.static && !e.producersOnly() {
+		pack := d.pyResfs.static && !e.producersOnly()
+		rewrite := d.pyResfs.assertRewrite && !e.producersOnly() && strings.HasPrefix(stmt.Module, pyTestModulePrefix)
+
+		if pack || rewrite {
 			item := newPyResfsItem(instance.Path.relString(), "py/"+key, pluginArgLiteral(pyOutVFS.any()), pyOutVFS)
 
-			e.emitPyResfsPacks([]PyResfsItem{item}, nil, false)
-		} else {
+			if rewrite {
+				e.emitPyAssertRewrites([]PyResfsItem{item})
+			}
+
+			if pack {
+				e.emitPyResfsPacks([]PyResfsItem{item}, nil, false)
+			}
+		}
+
+		if !pack {
 			e.emitOneSource(SrcMeta{
 				Source: pyOutVFS.any(), Prio: stmtPrioDefault,
 				PyMeta: e.addPyMeta(PySourceMeta{

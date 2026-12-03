@@ -139,7 +139,7 @@ func (e *EmitContext) emitPyProtoOutputs(src string, srcGroup int, outputs []VFS
 
 		var packArgument STR
 
-		if d.pyResfs.static && generatedProto {
+		if generatedProto && (d.pyResfs.static || d.pyResfs.assertRewrite && strings.HasPrefix(key, pyTestModulePrefix)) {
 			packArgument = internV(strings.TrimSuffix(argument, filepath.Ext(argument)), "__intpy3__", suffix)
 		}
 
@@ -333,7 +333,7 @@ func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup in
 	generatedProto := protoSrcVFS.isBuild()
 	argument := originalPath.string()
 
-	if argument == "" && d.pyResfs.static && generatedProto {
+	if argument == "" && generatedProto && (d.pyResfs.static || d.pyResfs.assertRewrite && strings.HasPrefix(logicalModule.string(), pyTestModulePrefix)) {
 		argument = pluginArgLiteral(srcTok)
 	}
 
