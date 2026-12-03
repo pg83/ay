@@ -41,6 +41,7 @@ const (
 	modulePeerPolicy
 	moduleCommand
 	moduleUsesPeersLateOutputs
+	moduleIncludeTag
 	modulePropertyCount
 )
 
@@ -152,6 +153,8 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleCommand
 	case ".USE_PEERS_LATE_OUTS":
 		property = moduleUsesPeersLateOutputs
+	case ".INCLUDE_TAG":
+		property = moduleIncludeTag
 	default:
 		return false
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 var (
@@ -137,6 +138,52 @@ func applyMultimoduleVariantTags(v UnknownStmt, d *ModuleData) {
 	}
 }
 
+func (ctx *GenCtx) selectPythonProgramVariants(instance ModuleInstance, d *ModuleData, variants []confPeerVariant) uint16 {
+	owner := tokPy3Program.str()
+	shapes := multimoduleShapes[owner]
+	platform := instance.Platform
+
+	var selected uint16
+	var excluded []string
+	first := true
+
+	for _, variant := range variants {
+		shape, ok := shapes[variant.sub]
+
+		if !ok {
+			continue
+		}
+
+		if first {
+			first = false
+
+			// Tag directives take effect during the first configured variant's parse.
+			if instance.Kind != shape.kind {
+				instance.Kind, instance.Language = shape.kind, shape.language
+
+				return genSiblingModule(ctx, instance).ModuleVariants
+			}
+
+			excluded = strings.Fields(platform.ifEnv.string(envExcludeSubmodules))
+		}
+
+		omit, specified := d.excludeTags[variant.sub]
+
+		if omit || d.onlyTags && !specified || slices.Contains(excluded, variant.sub.string()) {
+			continue
+		}
+
+		// INCLUDE_TAG is a default on the submodule itself.
+		if !specified && platform.conf.module(owner, variant.sub.string()).properties[moduleIncludeTag] == strNo {
+			continue
+		}
+
+		selected |= 1 << shape.kind
+	}
+
+	return selected
+}
+
 func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint16, demand ModuleDemand) []*ModuleEmitResult {
 	var results []*ModuleEmitResult
 	var instances []ModuleInstance
@@ -165,10 +212,14 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 	}
 
 	if target.Declaration != nil && target.Declaration.Name == tokPy3Program {
-		instance := ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration)
+		if variants&(1<<KindLib) != 0 {
+			instance := ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration)
 
-		instance.Kind = KindLib
-		instances = append(instances, instance)
+			instance.Kind = KindLib
+			instances = append(instances, instance)
+		}
+
+		variants = 0
 	}
 
 	for _, language := range []Language{LangJava, LangPy, LangPy2, LangGo, LangDescProto, LangDocsProto, LangTS, LangRosBindings, LangPackage} {

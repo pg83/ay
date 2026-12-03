@@ -1703,8 +1703,19 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		variantOrder = d.confModule.order
 	}
 
+	var excluded bool
+	var pythonVariants uint16
+
+	if moduleName == tokPy3Program {
+		if variants := instance.Platform.conf.peerVariants(moduleName.str()); len(variants) != 0 {
+			pythonVariants = ctx.selectPythonProgramVariants(instance, d, variants)
+			d.moduleVariants = pythonVariants
+			excluded = pythonVariants&(1<<instance.Kind) == 0
+		}
+	}
+
 	if d.discarded {
-		result := &ModuleEmitResult{}
+		result := &ModuleEmitResult{ModuleVariants: pythonVariants}
 
 		ctx.generatedModules--
 		ctx.memoPut(instance, result)
@@ -1722,8 +1733,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.moduleVariants = sandboxVariants
 	}
 
-	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
-	excluded := tag != 0 && moduleExcludesTag(d, tag)
+	if moduleName != tokPy3Program {
+		tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
+		excluded = tag != 0 && moduleExcludesTag(d, tag)
+	}
 
 	if moduleName == tokProtoLibrary && instance.Language == LangDocsProto {
 		excluded = excluded || d.moduleVariants&(1<<LangDocsProto) == 0
@@ -1761,9 +1774,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	defer func() {
 		if result != nil {
-			conf := instance.Platform.conf
-			result.staticLibrary = conf.moduleProperty(d.confModule, moduleNodeType).string() == "Library" &&
-				conf.moduleProperty(d.confModule, modulePeerPolicy).string() != "as_build_from"
+			if result.GlobalRef != nil || len(result.GlobalObjectRefs) != 0 || len(e.ownModuleGlobals) != 0 {
+				conf := instance.Platform.conf
+				result.staticLibrary = conf.moduleProperty(d.confModule, moduleNodeType).string() == "Library" &&
+					conf.moduleProperty(d.confModule, modulePeerPolicy).string() != "as_build_from"
+			}
+
 			result.noStartTarget = env.is(envStartTarget, strNo)
 			e.publishSearchScope(result)
 			e.publishModuleIncludes(result)

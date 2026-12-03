@@ -48,6 +48,28 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 		return selected
 	}
 
+	if name == tokPy3Program {
+		configured := instance.Platform.conf.peerVariants(name.str())
+
+		if len(configured) == 0 {
+			return []ModuleInstance{instance}
+		}
+
+		variants := genSiblingModule(ctx, instance).ModuleVariants
+		shapes := multimoduleShapes[name.str()]
+		var selected []ModuleInstance
+
+		for _, variant := range configured {
+			if shape, ok := shapes[variant.sub]; ok && variants&(1<<shape.kind) != 0 {
+				sub := instance
+				sub.Kind, sub.Language = shape.kind, shape.language
+				selected = append(selected, sub)
+			}
+		}
+
+		return selected
+	}
+
 	frame := ctx.pushFrame()
 
 	defer ctx.popFrame()
@@ -156,11 +178,6 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 
 			instances = append(instances, peer)
 		}
-	}
-
-	if name == tokPy3Program {
-		instance.Kind = KindLib
-		instances = append(instances, instance)
 	}
 
 	if name == tokYqlUdf || name == tokYqlUdfContrib {
