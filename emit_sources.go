@@ -7,6 +7,14 @@ import (
 )
 
 func (e *EmitContext) emitOneSource(meta SrcMeta) {
+	if e.instance.Language == LangDocsProto {
+		if srcExtClassOf(meta.Source) == srcExtProto {
+			e.emitProtoDoc(e.sourceForEmission(meta))
+		}
+
+		return
+	}
+
 	e.resolveSrc(&meta)
 	meta.Resolved.Path = e.sourceForEmission(meta)
 	meta.Resolved.Fixed = true

@@ -1,6 +1,9 @@
 package main
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 type PeerContext struct {
 	Modules           []VFS
@@ -630,6 +633,10 @@ func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
 }
 
 func (e *EmitContext) enqueueSrc(meta SrcMeta) {
+	if e.instance.Language == LangDocsProto && srcExtClassOf(meta.Source) != srcExtProto {
+		return
+	}
+
 	meta.Resolved = ResolvedSource{}
 	assert(!e.srcsClosed, "enqueueSrc after source queue closed")
 
@@ -663,6 +670,10 @@ func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 }
 
 func (e *EmitContext) collectScriptOutput(output VFS) {
+	if e.instance.Language == LangDocsProto && !strings.HasSuffix(output.relString(), ".md") {
+		return
+	}
+
 	if e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary {
 		e.outs = append(e.outs, output)
 	}

@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var (
 	docsKV           = KV{P: pkDO, PC: pcLightCyan, ShowOut: true}
@@ -9,7 +12,6 @@ var (
 
 func (e *EmitContext) genDocs() *ModuleEmitResult {
 	ctx, instance, d := e.ctx, e.instance, e.d
-	module := instance.Path.relString()
 
 	var peers []VFS
 	var closures [][]ResourceDecl
@@ -21,33 +23,11 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 		closures = append(closures, self.result.ResourceGlobalClosure)
 	}
 
-	for _, p := range d.peerdirs {
-		peer := p.string()
-
-		switch ctx.moduleName(peer) {
-		case tokDocs, tokDocsLibrary, tokProtoLibrary:
-		case tokResourcesLibrary:
-			resourcePeers = append(resourcePeers, peer)
-
-			continue
-		case 0:
-			continue
-		default:
-			e.incompatiblePeer(peer)
-
-			continue
+	for _, peer := range d.peerdirs {
+		if res := e.resolveDocsPeer(peer); res != nil {
+			peers = append(peers, res.DocsClosure...)
+			closures = append(closures, res.ResourceGlobalClosure)
 		}
-
-		res := e.genPeerModule(e.derivePeerInstance(peer))
-
-		if res == nil || res.excluded {
-			e.incompatiblePeer(peer)
-
-			continue
-		}
-
-		peers = append(peers, res.DocsClosure...)
-		closures = append(closures, res.ResourceGlobalClosure)
 	}
 
 	if instance.Kind == KindDocsLib && d.docs.plantuml {
@@ -66,8 +46,7 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 
 	peers = dedup(peers)
 
-	env := Environment{s: &e.frame.ifEnv}
-	out := build(module, "/", env.string(envREALPRJNAME), env.string(envMODULE_SUFFIX))
+	out := e.docsOutput()
 	res := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name, ResourceGlobalClosure: globals}
 
 	switch instance.Kind {
@@ -87,6 +66,74 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 	ctx.memoPut(instance, res)
 
 	return res
+}
+
+func (e *EmitContext) docsOutput() VFS {
+	env := Environment{s: &e.frame.ifEnv}
+
+	return build(e.instance.Path.relString(), "/", env.string(envREALPRJNAME), env.string(envMODULE_SUFFIX))
+}
+
+func (e *EmitContext) resolveDocsPeer(path ANY) *ModuleEmitResult {
+	ctx := e.ctx
+	peer := path.dirSource()
+	explicit := slices.Contains(e.d.explicitPeers, path)
+
+	if peer == e.instance.Path {
+		if explicit {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(peer.relString()), Error: ymakeVFS(e.docsOutput()) + " has PEERDIR to its own dir"})
+		}
+
+		return nil
+	}
+
+	if explicit {
+		if !e.declaredPeer(peer) {
+			return nil
+		}
+	} else if !peerYaMakeExists(ctx.fs, peer) {
+		return nil
+	}
+
+	declaration := ctx.dirDeclaration(peer, e.instance.Platform)
+
+	if declaration == nil {
+		return nil
+	}
+
+	name := declaration.Name
+	instance := e.derivePeerInstanceVFS(peer)
+
+	switch name {
+	case tokDocs, tokProtoLibrary:
+	case tokDocsLibrary, tokResourcesLibrary:
+		if !explicit || instance.PeerTags == 0 || slices.Contains(ctx.peerTagSet(instance.PeerTags), instance.Platform.conf.moduleTag(name.str())) {
+			break
+		}
+
+		fallthrough
+	default:
+		if explicit {
+			e.incompatiblePeer(peer.relString())
+		}
+
+		return nil
+	}
+
+	result := genModule(ctx, instance)
+
+	if result == nil || result.excluded {
+		if explicit {
+			e.incompatiblePeer(peer.relString())
+		}
+
+		return nil
+	}
+
+	e.checkDirectPeer(result)
+	e.recordPeerModule(result)
+
+	return result
 }
 
 func (e *EmitContext) docsNode(cmds []Cmd, inputs, buildFrom, outputs, needs []VFS, render, module bool, env EnvVars, resources []STR, foreign ...NodeRef) NodeRef {

@@ -229,12 +229,18 @@ func (e *EmitContext) declaredPeer(peer VFS) bool {
 	ctx, where := e.ctx, makeFileWhere(e.instance.Path.relString())
 
 	if !peerYaMakeExists(ctx.fs, peer) {
-		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to " + ctx.missingDirectory(peer.rel()) + "[[imp]]$S/" + peer.relString() + "[[rst]]"})
+		kind := ctx.missingDirectory(peer.rel())
+
+		if present, isDir := ctx.fs.existsID(srcRootRel, peer.rel()); present && !isDir {
+			kind = "non-directory "
+		}
+
+		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to " + kind + "[[imp]]$S/" + peer.relString() + "[[rst]]"})
 
 		return false
 	}
 
-	if ctx.moduleNameVFS(peer) == 0 {
+	if ctx.dirDeclaration(peer, e.instance.Platform) == nil {
 		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "No modules for [[alt1]]PEERDIR[[rst]] in [[imp]]$S/" + peer.relString() + "[[rst]]"})
 
 		return false

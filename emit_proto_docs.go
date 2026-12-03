@@ -6,108 +6,80 @@ var protoDocsKV = KV{P: pkPD, PC: pcYellow}
 
 func (e *EmitContext) emitDocsProtoSubmodule() *ModuleEmitResult {
 	ctx, d, instance := e.ctx, e.d, e.instance
-	na := ctx.na
-
-	if d.moduleVariants&(1<<LangDocsProto) == 0 {
-		return &ModuleEmitResult{ModuleStmtName: tokProtoLibrary}
-	}
 
 	var includes, peers []VFS
+	var closures [][]ResourceDecl
 
-	peerDirs := []string{}
-
-	if d.useCommonGoogleAPIs {
-		peerDirs = append(peerDirs, "contrib/libs/googleapis-common-protos")
+	for _, peer := range d.peerdirs {
+		if res := e.resolveDocsPeer(peer); res != nil {
+			includes = append(includes, res.ProtoInclude...)
+			peers = append(peers, res.DocsClosure...)
+			closures = append(closures, res.ResourceGlobalClosure)
+		}
 	}
 
-	if d.needGoogleProtoPeerdirs {
-		peerDirs = append(peerDirs, protosFromProtocPeer)
+	globalIncludes := dedup(d.protoAddInclGlobal, includes)
+	globals := e.scriptModuleResources(closures)
+	d.scanCtx = newModuleScanContext(ctx, instance, d, nil, nil, nil, dedup(d.protoAddInclGlobal, d.protoAddIncl, includes))
+	d.docs = &DocsData{dirs: []string{"__dummy_dir__"}}
+	e.emitDeclaredProducers(nil)
+
+	out := e.docsOutput()
+	ref := e.docsLibrary(out, dedup(e.outs), false)
+
+	return &ModuleEmitResult{
+		ARRef: ref, ARPath: ptr(out), LDRef: ref, LDPath: ptr(out),
+		ProtoInclude: globalIncludes, DocsClosure: append(dedup(peers), out), ModuleStmtName: tokProtoLibrary,
+		ResourceGlobalClosure: globals,
 	}
+}
 
-	declared := len(peerDirs)
+func protoDocsOutput(rel string) VFS {
+	return build(strings.TrimSuffix(rel, ".proto"), ".md")
+}
 
-	peerDirs = append(peerDirs, anyStrings(d.peerdirs)...)
+func (e *EmitContext) emitProtoDoc(src VFS) {
+	d, instance, na := e.d, e.instance, e.ctx.na
+	rel := src.relString()
+	out := protoDocsOutput(rel)
 
-	var resourcePeers []string
-
-	for i, peer := range peerDirs {
-		if peer == instance.Path.relString() || i >= declared && !e.declaredPeer(source(peer)) {
-			continue
-		}
-
-		if peerYaMakeExists(ctx.fs, source(peer)) && ctx.moduleName(peer) == tokResourcesLibrary {
-			resourcePeers = append(resourcePeers, peer)
-
-			continue
-		}
-
-		if !isProtoLibraryPeer(ctx, peer) {
-			continue
-		}
-
-		res := e.genPeerModule(ModuleInstance{Path: source(peer), Language: LangDocsProto, Kind: KindLib, Platform: instance.Platform})
-
-		includes = append(includes, res.ProtoInclude...)
-		peers = append(peers, res.DocsClosure...)
+	if !e.submitOutput(out) {
+		return
 	}
-
-	includes = dedup(includes)
-
-	protoIncludes := dedup(d.protoAddInclGlobal, includes)
-
-	e.scriptModuleResources(nil, resourcePeers...)
-	d.scanCtx = newModuleScanContext(ctx, instance, d, nil, nil, nil, protoIncludes)
 
 	protocRef, protoc := e.tool(argContribToolsProtoc)
 	docRef, docTool := e.tool(argVendorGithubComPseudomutoProtocGenDocCmdProtocGenDoc)
 	wrapper := buildScriptsDocsProtoWrapperPy
 	template := buildScriptsDocsProtoMarkdownTmpl
 	namespace := protoCPPOutRoot(d)
+	cwd := srcRootDirVFS
 
-	var generated []VFS
-
-	for _, meta := range d.srcs {
-		if srcExtClassOf(meta.Source) != srcExtProto {
-			continue
-		}
-
-		rel := e.protoSourceRel(meta.Source).string()
-		src := source(rel)
-		out := build(strings.TrimSuffix(rel, ".proto"), ".md")
-
-		args := []ANY{
-			d.tc.Python3, wrapper.any(), strDocsOutput.any(), out.any(),
-			strTemplate.any(), template.any(), arg2.any(), protoc.any(),
-			internV("-I=./", namespace).any(), internV("-I=$(S)/", namespace).any(), argIB2.any(), argIS3.any(),
-		}
-
-		for _, inc := range protoIncludes {
-			args = append(args, internV("-I=", inc.string()).any())
-		}
-
-		args = append(args, argIB2.any(), argISContribLibsProtobufSrc.any())
-		args = append(args, d.protocFlags...)
-		args = append(args, internV("--plugin=protoc-gen-doc=", docTool.string()).any(), internStr(rel).any())
-
-		view := e.scanner.walkClosure(src, d.scanCtx, scanDomainProto)
-		inputs := view.bucketList()
-
-		ref := e.emitNode(NodeSpec{Node: Node{Platform: instance.Platform,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Cwd: srcRootDirVFS.cwd(), Env: envVarsVCS}),
-			Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(src, wrapper, template, protoc, docTool), inputs...), Outputs: na.vfsList(out), KV: &protoDocsKV, ForeignDepRefs: na.refList(protocRef, docRef), Resources: usesPython3}, input: InputSpec{roots: na.inputList(na.vfsList(src, wrapper, template), inputs...)},
-		})
-
-		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref})
-		generated = append(generated, out)
+	if src.isBuild() {
+		e.requireProducedInput("SRCS", "", src)
+		cwd = bldRootDirVFS
 	}
 
-	d.docs = &DocsData{dirs: []string{"__dummy_dir__"}}
-
-	out := build(instance.Path.relString(), "/", realPrjName(instance.Path.relString()), ".docslib")
-	ref := e.docsLibrary(out, generated, false)
-
-	return &ModuleEmitResult{
-		ARRef: ref, ARPath: ptr(out), LDRef: ref, LDPath: ptr(out),
-		ProtoInclude: protoIncludes, DocsClosure: append(peers, out), ModuleStmtName: tokProtoLibrary,
+	args := []ANY{
+		d.tc.Python3, wrapper.any(), strDocsOutput.any(), out.any(),
+		strTemplate.any(), template.any(), arg2.any(), protoc.any(),
+		internV("-I=./", namespace).any(), internV("-I=$(S)/", namespace).any(), argIB2.any(), argIS3.any(),
 	}
+
+	for _, inc := range d.scanCtx.protoInclude {
+		args = append(args, internV("-I=", inc.string()).any())
+	}
+
+	args = append(args, argIB2.any(), argISContribLibsProtobufSrc.any())
+	args = append(args, d.protocFlags...)
+	args = append(args, internV("--plugin=protoc-gen-doc=", docTool.string()).any(), src.rel().any())
+
+	view := e.scanner.walkClosure(src, d.scanCtx, scanDomainProto)
+	inputs := view.bucketList()
+
+	ref := e.emitNode(NodeSpec{Node: Node{Platform: instance.Platform,
+		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Cwd: cwd.cwd(), Env: envVarsVCS}),
+		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(src, wrapper, template, protoc, docTool), inputs...), Outputs: na.vfsList(out), KV: &protoDocsKV, ForeignDepRefs: na.refList(protocRef, docRef), Resources: usesPython3}, input: InputSpec{roots: na.rootInputList(na.vfsList(src, wrapper, template), inputs...)},
+	})
+
+	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref})
 }

@@ -253,7 +253,9 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 	case srcExtProto:
 		base := strings.TrimSuffix(protoRel, ".proto")
 
-		if pyProto {
+		if e.instance.Language == LangDocsProto {
+			e.prodVFS = append(e.prodVFS, protoDocsOutput(protoRel))
+		} else if pyProto {
 			for _, suffix := range pyProtoSuffixes(d, false) {
 				e.prodVFS = append(e.prodVFS, build(base, "__int", protoPythonVersion(d), "__", suffix))
 			}
@@ -668,6 +670,10 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 	for i := range d.srcs {
 		meta := &d.srcs[i]
+
+		if e.instance.Language == LangDocsProto && srcExtClassOf(meta.Source) != srcExtProto {
+			continue
+		}
 
 		if !meta.Auto && (e.deferCC || isCodegenProducingSrcID(meta.Source)) {
 			e.resolveSrc(meta)

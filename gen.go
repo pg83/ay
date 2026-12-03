@@ -1740,6 +1740,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
 	excluded := tag != 0 && moduleExcludesTag(d, tag)
 
+	if moduleName == tokProtoLibrary && instance.Language == LangDocsProto {
+		excluded = excluded || d.moduleVariants&(1<<LangDocsProto) == 0
+	}
+
 	if isSandboxPythonTask(moduleName) {
 		excluded = d.moduleVariants&sandboxPythonTaskVariantBit(instance) == 0
 	}

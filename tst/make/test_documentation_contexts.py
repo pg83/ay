@@ -35,9 +35,55 @@ class DocumentationContextsTest(MakeTest):
         self.write("hub/hub.proto", f'syntax = "proto3";\nimport "google/api/annotations.proto";\nimport "{PROJECT}/common/common.proto";\nmessage Hub {{ Common common = 1; }}\n')
         graph = self.graph()
         args = self._cmd_args(self.node(graph, "doc/_preprocessed.tar.gz"))
-        libs = [arg.rsplit("/", 1)[0] for arg in args if arg.endswith((".docslib", ".docslib.fake"))]
-        self.assertEqual(libs, ["contrib/libs/googleapis-common-protos", f"{PROJECT}/common", f"{PROJECT}/hub", f"{PROJECT}/doc"])
+        libs = [arg for arg in args if arg.endswith((".docslib", ".docslib.fake"))]
+        self.assertEqual(libs, [
+            "contrib/libs/googleapis-common-protos/contrib-libs-googleapis-common-protos.docslib",
+            f"{PROJECT}/common/{PROJECT}-common.docslib",
+            f"{PROJECT}/hub/{PROJECT}-hub.docslib",
+            f"{PROJECT}/doc/__docs_internal.docslib.fake",
+        ])
         self.assertTrue(any("$(B)/contrib/libs/googleapis-common-protos/google/api/annotations.md" in node["outputs"] for node in graph["graph"]))
+
+    def test_proto_can_peer_with_a_documentation_library(self):
+        self.write("ya.make", f"DOCS()\nPEERDIR({PROJECT}/schema)\nEND()\n")
+        self.write(".yfm", "title: Answer\n")
+        self.write("schema/ya.make", f"PROTO_LIBRARY(api)\nONLY_TAGS(DOCS_PROTO)\nSRCS(answer.proto)\nPEERDIR({PROJECT}/manual)\nEND()\n")
+        self.write("schema/answer.proto", 'syntax = "proto3";\nmessage Answer {}\n')
+        self.write("manual/ya.make", "DOCS_LIBRARY(notes)\nEND()\n")
+        self.write("manual/notes.md", "# Notes\n")
+
+        args = self._cmd_args(self.node(self.graph(), "_preprocessed.tar.gz"))
+        self.assertEqual([arg for arg in args if arg.endswith((".docslib", ".docslib.fake"))], [
+            f"{PROJECT}/manual/notes.docslib", f"{PROJECT}/schema/api.docslib", f"{PROJECT}/__docs_internal.docslib.fake",
+        ])
+
+    def test_generated_proto_and_markdown_feed_the_documentation_library(self):
+        self.write("ya.make", """PROTO_LIBRARY()
+ONLY_TAGS(DOCS_PROTO)
+RUN_PYTHON3(generate.py STDOUT_NOAUTO answer.proto)
+RUN_PYTHON3(notes.py STDOUT notes.md)
+RUN_PYTHON3(notes.py STDOUT_NOAUTO extra.md)
+SRCS(${BINDIR}/answer.proto)
+END()
+""")
+        self.write("generate.py", 'print(\'syntax = "proto3"; message Answer {}\')\n')
+        self.write("notes.py", "print('# Notes')\n")
+
+        graph = self.graph()
+        proto = self.node(graph, "answer.proto")
+        markdown = self.node(graph, "answer.md")
+        library = self.node(graph, f"{PROJECT}.docslib")
+        self.assertIn(f"$(B)/{PROJECT}/answer.proto", markdown["inputs"])
+        self.assertIn(proto["uid"], markdown["deps"])
+        notes = self.node(graph, "notes.md")
+        extra = self.node(graph, "extra.md")
+        self.assertIn(markdown["uid"], library["deps"])
+        self.assertIn(notes["uid"], library["deps"])
+        self.assertIn(extra["uid"], library["deps"])
+        args = self._cmd_args(library)
+        self.assertEqual(args[args.index("--bin-dir") + 3:args.index("--dest-dir")], [
+            f"$(B)/{PROJECT}/notes.md", f"$(B)/{PROJECT}/extra.md", f"$(B)/{PROJECT}/answer.md",
+        ])
 
     def test_copy_namespace_is_kept_verbatim(self):
         self.write("ya.make", f"DOCS()\nDOCS_COPY_FILES(FROM ${{ARCADIA_ROOT}}/{PROJECT}/assets NAMESPACE nested/dir/ a.txt)\nDOCS_COPY_FILES(FROM ${{ARCADIA_ROOT}}/{PROJECT}/assets b.txt)\nEND()\n")
