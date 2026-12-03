@@ -1583,6 +1583,14 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 
 		d.nots.finish(env, report)
 		d.nots.configureErrors(ctx, modulePath, d.moduleStmt, env, report)
+
+		if d.nots.UsePackageGlob {
+			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strSetTsInputs}, env, onWarn, platform)
+
+			if d.nots.PackageSources != nil {
+				d.nots.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
+			}
+		}
 	}
 
 	d.unit.HashTag = env.str(envMODULE_TAG)
@@ -2372,7 +2380,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if isNotsModule(v.Name) || v.Name == tokProtoLibrary && (language == LangTS || language == LangTSPrepare) {
-				d.nots = newNotsModule(v.Name, language, env)
+				d.nots = newNotsModule(v.Name, language, env, platform.conf)
 				d.nots.AutoProto = v.Name == tokProtoLibrary && !fs.isFilePathClean(modulePath+"/package.json")
 
 				if language != LangTSPrepare {
@@ -3875,7 +3883,17 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokGolaunchSrcs, tokGolaunchSrcdir, tokRuntimePeerdir, tokResourcePeerdir, tokGolaunchFunction, tokGolaunchOverride, tokNoGolaunchSrcs, tokGenerateGolaunchCallbacks, tokGolaunchCompositeComps:
 		applyMlaunchStmt(modulePath, v, env, d)
 	case tokGlob, tokLateGlob:
-		applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
+		files := applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
+
+		if c := d.nots; c != nil && c.UsePackageGlob && len(v.Args) != 0 && v.Args[0].str() == strTsGlobFiles {
+			c.PackageSources = make([]VFS, len(files))
+
+			for i, file := range files {
+				c.PackageSources[i] = source(strings.TrimPrefix(file, "${ARCADIA_ROOT}/"))
+			}
+
+			slices.SortFunc(c.PackageSources, func(a, b VFS) int { return strings.Compare(a.relString(), b.relString()) })
+		}
 	case tokAddCustomExplicitLinterCheck:
 		d.collectCustomStyle(modulePath, v.Args, env)
 	case tokSdcDiagsSplitGeneratorV3:

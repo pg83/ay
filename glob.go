@@ -313,7 +313,7 @@ func (d globDir) key() STR {
 	return internStr(d.text)
 }
 
-func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environment, onWarn func(Warn)) {
+func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environment, onWarn func(Warn)) []string {
 	macro := name.string()
 
 	report := func(msg string) {
@@ -323,7 +323,7 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 	if len(args) == 0 {
 		report("empty argument in [[alt1]]" + macro + "[[rst]]")
 
-		return
+		return nil
 	}
 
 	markUserArg(args[0])
@@ -387,7 +387,10 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 		report("Glob restrictions violated in [[alt1]]" + macro + "[[rst]] (" + strings.Join(written, ", ") + "): " + strings.Join(violated, ", "))
 	}
 
-	env.setString(internEnv(args[0].string()), strings.Join(dedupKeepOrder(files), " "))
+	files = dedupKeepOrder(files)
+	env.setString(internEnv(args[0].string()), strings.Join(files, " "))
+
+	return files
 }
 
 type globLimits struct {

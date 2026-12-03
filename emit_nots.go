@@ -16,12 +16,14 @@ var (
 const notsBuilderDir = "devtools/frontend_build_platform/nots/builder"
 
 type NotsModule struct {
+	PackageSources      []VFS
 	Checks              []NotsCheck
 	TestDirs            []string
 	TestConfig          string
 	DependsOnBuild      bool
 	Kind                TOK
 	Prepare             bool
+	UsePackageGlob      bool
 	AfterBuildCommand   string
 	Hermetic            bool
 	LocalCLI            bool
@@ -80,9 +82,10 @@ func isNotsLegacyModule(name TOK) bool {
 	return false
 }
 
-func newNotsModule(kind TOK, language Language, env Environment) *NotsModule {
+func newNotsModule(kind TOK, language Language, env Environment, conf *Conf) *NotsModule {
 	c := &NotsModule{Kind: kind, Configs: []string{"tsconfig.json"}, LocalCLI: env.bool(envTsLocalCli), Prepare: language == LangTSPrepare}
 
+	c.UsePackageGlob = kind == tokTsPackage && !c.Prepare && conf.alias(strSetTsInputs) != nil
 	c.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
 	c.Hermetic = env.bool(envAutocheck) && !env.bool(envTsDisableHermeticNodeModules) && !c.LocalCLI
 
@@ -267,8 +270,13 @@ func applyNotsStmt(v UnknownStmt, c *NotsModule, env Environment) bool {
 		}
 	case "TS_BUILD_OUTPUTS", "TS_NEXT_OUTPUT", "TS_VITE_OUTPUT", "VITE_OUTPUT", "TS_RSPACK_OUTPUT":
 		c.Outputs = args
+
+		// The package glob reads the variables set by the configured macro.
+		return !c.UsePackageGlob || name != "TS_BUILD_OUTPUTS"
 	case "TS_EXCLUDE_FILES_GLOB":
 		c.Excludes = append(c.Excludes, args...)
+
+		return !c.UsePackageGlob
 	case "TS_CONFIG":
 		c.Configs = args
 		c.ConfigChanged = true
@@ -864,7 +872,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	if info := e.codegen.use(output); info != nil {
 		result := notsResult(output, info.ProducerRef, c, info.nots().Globals)
 
-		result.TestSuites = e.notsBuildSuites(dir, info.nots(), e.notsFiles(dir, c.Outputs, c.Excludes))
+		result.TestSuites = e.notsBuildSuites(dir, info.nots(), e.notsBuildFiles(dir))
 
 		return result
 	}
@@ -970,7 +978,10 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 		args = append(args, "--exclude-globs")
 		args = append(args, c.BaseExcludes...)
-		args = append(args, c.Excludes...)
+
+		if c.PackageSources == nil {
+			args = append(args, c.Excludes...)
+		}
 
 		if c.Kind != tokTsPackage {
 			args = append(args, "--build-script", c.BuildScript)
@@ -987,7 +998,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		}
 	}
 
-	sourceFiles := e.notsFiles(dir, c.Outputs, c.Excludes)
+	sourceFiles := e.notsBuildFiles(dir)
 
 	inputs = append(inputs, sourceFiles...)
 	buildFrom = append(buildFrom, sourceFiles...)
@@ -1024,6 +1035,16 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	result.TestSuites = e.notsBuildSuites(dir, state, sourceFiles)
 
 	return result
+}
+
+func (e *EmitContext) notsBuildFiles(dir string) []VFS {
+	c := e.d.nots
+
+	if c.PackageSources != nil {
+		return c.PackageSources
+	}
+
+	return e.notsFiles(dir, c.Outputs, c.Excludes)
 }
 
 func (e *EmitContext) emitNotsTest() *ModuleEmitResult {
