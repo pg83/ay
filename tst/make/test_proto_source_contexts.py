@@ -7,7 +7,7 @@ class ProtoSourceContextsTest(MakeTest):
         self.write("main.py", "print(42)\n")
         self.write("schema/ya.make", "PROTO_SCHEMA()\nTASKLET()\nEXCLUDE_TAGS(CPP_PROTO_FROM_SCHEMA)\nPEERDIR(ci/tasklet/common/proto ci/proto/public/cd tasklet/v1/api)\nSRCS(answer.proto)\nEND()\n")
         self.write("schema/answer.proto", 'syntax = "proto3"; package e2e; message Answer {}\n')
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         objects = [node for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/schema/") and path.endswith("_raw.auxcpp.py3.o") for path in node["outputs"])]
         self.assertEqual(len(objects), 1)
         args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for command in objects[0]["cmds"] for arg in command["cmd_args"]]
@@ -20,7 +20,7 @@ class ProtoSourceContextsTest(MakeTest):
         self.write("main.py", "print(42)\n")
         self.write("schema/ya.make", "PROTO_SCHEMA()\nEXCLUDE_TAGS(CPP_PROTO_FROM_SCHEMA)\nSRCS(answer.proto)\nEND()\n")
         self.write("schema/answer.proto", 'syntax = "proto3"; package e2e; message Answer {}\n')
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         objects = [node for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/schema/") and path.endswith(".py3.o") for path in node["outputs"])]
         self.assertEqual(len(objects), 1)
         args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for command in objects[0]["cmds"] for arg in command["cmd_args"]]

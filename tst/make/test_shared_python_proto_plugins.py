@@ -10,7 +10,7 @@ class SharedPythonProtoPluginsTest(MakeTest):
 
     def test_shared_schema_keeps_extra_plugin_outputs(self):
         self.shared_schema()
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         generated = self.node(graph, "answer__intpy3___pb2_grpc.py")
         self.assertIn(f"$(S)/{PROJECT}/answer.proto", generated["inputs"])
         compiled = [node for node in graph["graph"] if f"$(B)/{PROJECT}/answer__intpy3___pb2_grpc.py" in node["inputs"] and any(output.endswith(".yapyc3") for output in node["outputs"])]
@@ -23,7 +23,7 @@ class SharedPythonProtoPluginsTest(MakeTest):
         self.write_tree(schema, 'syntax = "proto3"; message Answer {}\n')
         self.shared_schema(f"COPY_FILE(seed.txt ${{ARCADIA_BUILD_ROOT}}/{output}.yapyc3)\n", schema)
         self.write("second/seed.txt", "preexisting bytecode\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         generated = [node for node in graph["graph"] if f"$(B)/{output}" in node["outputs"]]
         self.assertEqual(len(generated), 1)
         self.assertIn(f"$(S)/{schema}", generated[0]["inputs"])

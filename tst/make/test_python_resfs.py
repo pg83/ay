@@ -63,13 +63,13 @@ class PythonResfsTest(MakeTest):
     def test_default_packs_use_resource_order_and_content_boundaries(self):
         self.write("ya.make", f"""PY3_LIBRARY()
 SRCDIR({PROJECT}/src)
-PY_SRCS(NAMESPACE mixed gamma.py beta.py alpha.py alias.py=custom.tone TOP_LEVEL bare.py)
+PY_SRCS(NAMESPACE mixed gamma.py beta.py alpha.py alias.py=custom.tone𐐀 TOP_LEVEL bare.py)
 PY_SRCS(TOP_LEVEL z.py y.py i.py hhh.py h.py ggg.py g.py e.py d.py aaa.py)
 END()
 """)
         sources = {
             "bare": ("bare.py", "bare.py"),
-            "custom/tone": ("alias.py", "alias.py"),
+            "custom/tone𐐀": ("alias.py", "alias.py"),
             "mixed/alpha": ("alpha.py", "alpha.py"),
             "mixed/beta": ("beta.py", "beta.py"),
             "mixed/gamma": ("gamma.py", "src/gamma.py"),
@@ -85,7 +85,7 @@ END()
                 self.namespace_record(PROJECT, ".:mixed."),
                 self.namespace_record(f"{PROJECT}/src", "mixed."),
             ]),
-            (["custom/tone", "mixed/alpha"], []),
+            (["custom/tone𐐀", "mixed/alpha"], []),
             (["mixed/beta"], []),
             (["mixed/gamma"], []),
             ("aaa d e g ggg h hhh i".split(), [self.namespace_record(PROJECT, ".")]),
@@ -191,10 +191,26 @@ END()
             for path, _ in sources:
                 self.assertIn(self.node(graph, path)["uid"], node["deps"])
 
+    def test_program_receives_own_and_transitive_pack_outputs(self):
+        self.write("ya.make", f"PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nPEERDIR({PROJECT}/middle)\nEND()\n")
+        self.write("main.py", "def main():\n    return 0\n")
+        self.write("middle/ya.make", f"PY3_LIBRARY()\nPEERDIR({PROJECT}/leaf)\nEND()\n")
+        self.write("leaf/ya.make", "PY3_LIBRARY()\nPY_SRCS(TOP_LEVEL leaf.py)\nEND()\n")
+        self.write("leaf/leaf.py", "VALUE = 42\n")
+        graph = self.python_graph()
+        packs = self.packs(graph)
+        self.assertEqual(len(packs), 2)
+        link = self.node(graph, "answer")
+        for output, node in packs.items():
+            self.assertIn(output, link["inputs"])
+            self.assertIn(node["uid"], link["deps"])
+            self.assertEqual(node["uid"] in graph["result"], f"/{PROJECT}/leaf/" not in output)
+
     def test_selective_bytecode_is_scoped_to_its_call_when_static_packs_are_off(self):
         self.write("ya.make", """PY3_LIBRARY()
 COPY_FILE(template.py generated.py)
-PY_SRCS(marked.py generated.py SELECTIVE_INPUTS)
+COPY_FILE(template.py rooted.py)
+PY_SRCS(marked.py generated.py ${BINDIR}/rooted.py=rooted SELECTIVE_INPUTS)
 PY_SRCS(plain.py)
 END()
 """)
@@ -202,12 +218,16 @@ END()
             self.write(name, "VALUE = 42\n")
         graph = self.selective_graph("-DPY3_RESFS_STATIC=no")
         self.assertFalse(self.packs(graph))
-        for name in ("marked", "generated", "plain"):
+        for name in ("marked", "generated", "rooted", "plain"):
             with self.subTest(name=name):
-                compiled = self.node(graph, name + ".py.yapyc3")
+                suffix = ".py.pccg.yapyc3" if name == "rooted" else ".py.yapyc3"
+                compiled = self.node(graph, name + suffix)
                 expected = None if name == "plain" else "yes"
                 self.assertEqual(compiled["kv"].get("selective_inputs"), expected)
-                path = f"$(B)/{PROJECT}/generated.py" if name == "generated" else f"$(S)/{PROJECT}/{name}.py"
+                is_generated = name in ("generated", "rooted")
+                path = f"$({'B' if is_generated else 'S'})/{PROJECT}/{name}.py"
                 self.assertIn(path, compiled["inputs"])
-                if name == "generated":
-                    self.assertIn(self.node(graph, "generated.py")["uid"], compiled["deps"])
+                if is_generated:
+                    self.assertIn(self.node(graph, name + ".py")["uid"], compiled["deps"])
+                if name == "rooted":
+                    self.assertIn(path + "-", self.command_args(compiled))

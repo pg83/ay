@@ -46,14 +46,23 @@ class PythonContextsTest(MakeTest):
         for file in ("extra.py", "nested/other.py", "seed.py", "nested/seed.py"):
             self.assertIn(f"/{PROJECT}/{file}", commands)
 
-    def test_absolute_python_source_is_rejected(self):
+    def test_arcadia_root_python_source_bytecode_resource_path(self):
         self.write("ya.make", f"PY3_LIBRARY()\nPY_SRCS(TOP_LEVEL ${{ARCADIA_ROOT}}/{PROJECT}/answer.py ./nested/other.py=other)\nEND()\n")
         self.write("answer.py", "answer = 42\n")
         self.write("nested/other.py", "other = 17\n")
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("answer.py.", result.stderr)
-        self.assertIn(".yapyc3", result.stderr)
+        if "macro _PY3_RESFS_PACK(" in (self.root / "build/ymake.core.conf").read_text():
+            graph = self.graph("-DPY3_RESFS_STATIC=no")
+            outputs = [
+                path for node in graph["graph"] for path in node["outputs"]
+                if path.startswith(f"$(B)/{PROJECT}/answer.py.") and path.endswith(".yapyc3")
+            ]
+            self.assertEqual(len(outputs), 1)
+            self.assertTrue(any(outputs[0] in node["inputs"] for node in graph["graph"]))
+        else:
+            result = self.make("-DPY3_RESFS_STATIC=no")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("answer.py.", result.stderr)
+            self.assertIn(".yapyc3", result.stderr)
         self.write("ya.make", f"PY3_LIBRARY()\nENABLE(PYBUILD_NO_PYC)\nPY_SRCS(TOP_LEVEL ${{ARCADIA_ROOT}}/{PROJECT}/answer.py ./nested/other.py=other)\nEND()\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         self.assertTrue(any(f"$(S)/{PROJECT}/answer.py" in node["inputs"] for node in graph["graph"]))

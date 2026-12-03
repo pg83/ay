@@ -16,6 +16,7 @@ var includeScannerBasePathsSlice = []VFS{
 
 type DeclaredSource struct {
 	Token    ANY
+	Argument STR
 	Resolved ResolvedSource
 }
 

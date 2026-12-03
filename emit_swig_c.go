@@ -103,14 +103,20 @@ func (e *EmitContext) emitSwigC() {
 			key = strings.ReplaceAll(key, ".", "/") + ".py"
 		}
 
-		e.emitOneSource(SrcMeta{
-			Source: pyOutVFS.any(), Prio: stmtPrioDefault,
-			PyMeta: e.addPyMeta(PySourceMeta{
-				Module: internStr(key),
-				Token:  internV("${ARCADIA_BUILD_ROOT}/", pyOutVFS.relString()).any(),
-				Kind:   pySourceGenerated,
-			}),
-		})
+		if d.pyResfs.static && !e.producersOnly() {
+			item := newPyResfsItem(instance.Path.relString(), "py/"+key, pluginArgLiteral(pyOutVFS.any()), pyOutVFS)
+
+			e.emitPyResfsPacks([]PyResfsItem{item}, nil, false)
+		} else {
+			e.emitOneSource(SrcMeta{
+				Source: pyOutVFS.any(), Prio: stmtPrioDefault,
+				PyMeta: e.addPyMeta(PySourceMeta{
+					Module: internStr(key),
+					Token:  internV("${ARCADIA_BUILD_ROOT}/", pyOutVFS.relString()).any(),
+					Kind:   pySourceGenerated,
+				}),
+			})
+		}
 
 		e.enqueueSrc(SrcMeta{Source: cOutVFS.any(), Prio: stmtPrioDefault})
 	}

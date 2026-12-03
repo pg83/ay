@@ -114,7 +114,7 @@ func pyProtoOutputToken(instance ModuleInstance, out VFS, generatedProto bool) A
 	return internV("${ARCADIA_BUILD_ROOT}/", out.relString()).any()
 }
 
-func (e *EmitContext) emitPyProtoOutputs(src string, srcGroup int, outputs []VFS, generatedProto bool, logicalModule STR) {
+func (e *EmitContext) emitPyProtoOutputs(src string, srcGroup int, outputs []VFS, generatedProto bool, logicalModule STR, argument string) {
 	instance, d := e.instance, e.d
 	keyDir, keySep, keyBase := protoPythonResourceKeyParts(instance, d, src)
 
@@ -137,14 +137,21 @@ func (e *EmitContext) emitPyProtoOutputs(src string, srcGroup int, outputs []VFS
 
 		out := outputs[i]
 
+		var packArgument STR
+
+		if d.pyResfs.static && generatedProto {
+			packArgument = internV(strings.TrimSuffix(argument, filepath.Ext(argument)), "__intpy3__", suffix)
+		}
+
 		e.emitOneSource(SrcMeta{
 			Source: out.any(), Prio: stmtPrioDefault,
 			PyMeta: e.addPyMeta(PySourceMeta{
-				Module: internStr(key),
-				Token:  pyProtoOutputToken(instance, out, generatedProto),
-				Group:  srcGroup,
-				Kind:   pySourceProto,
-				Event:  extIsEv(src),
+				Module:   internStr(key),
+				Token:    pyProtoOutputToken(instance, out, generatedProto),
+				Argument: packArgument,
+				Group:    srcGroup,
+				Kind:     pySourceProto,
+				Event:    extIsEv(src),
 			}),
 		})
 	}
@@ -318,11 +325,17 @@ func (e *EmitContext) newPyPBModuleEmission(event bool) *PyPBModuleEmission {
 	return pe
 }
 
-func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup int, logicalModule STR) {
+func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup int, logicalModule, originalPath STR) {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	na := ctx.na
 	src := e.moduleSourceName(srcTok)
 	event := extIsEv(src)
+	generatedProto := protoSrcVFS.isBuild()
+	argument := originalPath.string()
+
+	if argument == "" && d.pyResfs.static && generatedProto {
+		argument = pluginArgLiteral(srcTok)
+	}
 
 	if event {
 		src = srcTok.string()
@@ -347,7 +360,7 @@ func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup in
 	shared := e.codegen.lookup(pyOut)
 
 	if shared != nil && !slices.ContainsFunc(outputs, func(out VFS) bool { return e.codegen.lookup(out) == nil }) {
-		e.emitPyProtoOutputs(src, srcGroup, outputs, protoSrcVFS.isBuild(), logicalModule)
+		e.emitPyProtoOutputs(src, srcGroup, outputs, generatedProto, logicalModule, argument)
 
 		return
 	}
@@ -365,7 +378,6 @@ func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup in
 
 	cmdArgs := ArgChunks(chunks[:len(chunks):len(chunks)])
 	protoCwd := srcRootDirVFS
-	generatedProto := protoSrcVFS.isBuild()
 
 	if generatedProto {
 		e.codegen.use(protoSrcVFS)
@@ -417,7 +429,7 @@ func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup in
 
 	if shared != nil {
 		e.extendSharedPyProto(shared, next)
-		e.emitPyProtoOutputs(src, srcGroup, outputs, generatedProto, logicalModule)
+		e.emitPyProtoOutputs(src, srcGroup, outputs, generatedProto, logicalModule, argument)
 
 		return
 	}
@@ -436,7 +448,7 @@ func (e *EmitContext) emitPyProtoSource(srcTok ANY, protoSrcVFS VFS, srcGroup in
 
 	e.codegen.setMainOut(pyPBRef, outputs)
 
-	e.emitPyProtoOutputs(src, srcGroup, outputs, generatedProto, logicalModule)
+	e.emitPyProtoOutputs(src, srcGroup, outputs, generatedProto, logicalModule, argument)
 }
 
 func (e *EmitContext) extendSharedPyProto(shared *GeneratedFileInfo, next pyPBPending) {

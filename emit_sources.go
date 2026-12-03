@@ -22,9 +22,16 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		e.pyMetas[i] = PySourceMeta{}
 
 		if py.Kind == pySourceProtoInput {
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module)
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module, py.Argument)
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
+
+			if e.d.pyResfs.static || e.pyExternalSource(ps) {
+				e.collectPySource(ps)
+
+				return
+			}
+
 			yapyc := (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
 
 			if yapyc {
@@ -113,8 +120,10 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		if isGoModuleType(e.d.unit.Type) {
 			e.emitGoProtoSource(meta)
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)
-			e.emitPyProtoGroupResources(meta.Stmt)
+			first := len(e.pySrcsReg)
+
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
+			e.emitPyProtoGroupResources(meta.Stmt, first)
 		} else {
 			e.emitCppProtoFamilySource(meta, cppProtoSpec)
 		}
@@ -142,8 +151,10 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		if isGoModuleType(e.d.unit.Type) {
 			e.emitGoEvSource(meta)
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)
-			e.emitPyProtoGroupResources(meta.Stmt)
+			first := len(e.pySrcsReg)
+
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
+			e.emitPyProtoGroupResources(meta.Stmt, first)
 		} else {
 			e.emitLibraryEvSource(meta)
 		}

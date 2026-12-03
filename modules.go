@@ -209,6 +209,7 @@ type ModuleData struct {
 	resKeyBuf               []byte
 	pyBuildNoPYC            bool
 	pyBuildNoPY             bool
+	pyResfs                 PyResfsConfig
 	pyTopLevel              bool
 	pyYapycSuffix           string
 	noExtendedPySearch      bool
@@ -487,17 +488,18 @@ type PyFbsSource struct {
 }
 
 type PySrcGroup struct {
-	Lint           bool
-	SourceRoot     bool
-	DeclSeq        int
-	Fbs            []PyFbsSource
-	Srcs           []DeclaredSource
-	Scopes         []PyScope
-	ResourceOffset int
-	Prio           int
-	PyiStart       int
-	PyiEnd         int
-	Statement      *UnknownStmt
+	Lint            bool
+	SourceRoot      bool
+	SelectiveInputs bool
+	DeclSeq         int
+	Fbs             []PyFbsSource
+	Srcs            []DeclaredSource
+	Scopes          []PyScope
+	ResourceOffset  int
+	Prio            int
+	PyiStart        int
+	PyiEnd          int
+	Statement       *UnknownStmt
 }
 
 type PyScope struct {
@@ -1041,8 +1043,14 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		return d
 	}
 
-	if len(d.pySrcs) > 0 || len(d.swigC) > 0 {
-		d.pyYapycSuffix = pySrcYapycSuffix(modulePath)
+	if len(d.pySrcs) > 0 || len(d.swigC) > 0 || isPythonProtoModule(d) {
+		if !d.usePython2 {
+			d.bindPyResfs(env, instance.Platform.conf)
+		}
+
+		if !d.pyResfs.static && (len(d.pySrcs) > 0 || len(d.swigC) > 0) {
+			d.pyYapycSuffix = pySrcYapycSuffix(modulePath)
+		}
 	}
 
 	if d.docs != nil {
@@ -3284,7 +3292,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				} else if v.Name == tokUseRecipe {
 					expanded.Args = []ANY{internStr(collectTestRecipe(v.Args, env)).any()}
 				} else if v.Name != tokEnv && v.Name != tokAddCustomExplicitLinterCheck && !(v.Name == tokSetAppend && len(v.Args) > 0 && v.Args[0].str() == strTestEnvValue) {
-					if v.Name == tokPySrcs && d.usePython2 {
+					if v.Name == tokPySrcs && (d.usePython2 || platform.conf.program.commands[pyResfsPackMacro] != nil) {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
 					} else if v.Name == tokCopyFile || v.Name == tokCopyFileWithContext {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
@@ -5488,6 +5496,10 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		a := v.Args[i]
 
 		switch a {
+		case strSelectiveInputs.any():
+			d.pySrcGroups[group].SelectiveInputs = true
+
+			continue
 		case kwGLOBAL.any():
 			continue
 		case kwTOP_LEVEL.any():
@@ -5753,14 +5765,20 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			pyModules = append(pyModules, scope.moduleNameSTR(modulePath, src))
 		}
 
+		decl := DeclaredSource{Token: srcID.any()}
+
 		if srcID == 0 {
 			d.pySrcs = append(d.pySrcs, internStr(src).any())
-			d.pyGroupSrcs = append(d.pyGroupSrcs, DeclaredSource{Token: internAny(src)})
+			decl.Token = internAny(src)
+
+			if orig, _, _ := strings.Cut(literal, "="); orig != src && !extIsGztproto(orig) {
+				decl.Argument = internStr(orig)
+			}
 		} else {
 			d.pySrcs = append(d.pySrcs, srcID.any())
-			d.pyGroupSrcs = append(d.pyGroupSrcs, DeclaredSource{Token: srcID.any()})
 		}
 
+		d.pyGroupSrcs = append(d.pyGroupSrcs, decl)
 		d.pyGroupScopes = append(d.pyGroupScopes, scope)
 	}
 

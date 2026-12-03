@@ -15,6 +15,6 @@ class RootModuleOutputsTest(MakeTest):
         self.write_tree("ya.make", "PY3_LIBRARY(root)\nPY_SRCS(__ay_root_e2e__.py)\nEND()\n")
         self.write_tree("__ay_root_e2e__.py", "ANSWER = 42\n")
         self.project_name = "."
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         resources = [node for node in graph["graph"] if "$(S)/__ay_root_e2e__.py" in node["inputs"] and any(out.startswith("$(B)/objcopy_") for out in node["outputs"])]
         self.assertTrue(resources)

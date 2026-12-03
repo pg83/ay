@@ -18,10 +18,10 @@ class PythonProtoResourceNamesTest(MakeTest):
     def test_explicit_proto_module_name_reaches_its_resource(self):
         self.proto()
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(answer.proto=custom.answer)\nEND()\n")
-        args = [arg for node in self.graph()["graph"] for command in node["cmds"] for arg in command["cmd_args"]]
+        args = [arg for node in self.graph("-DPY3_RESFS_STATIC=no")["graph"] for command in node["cmds"] for arg in command["cmd_args"]]
         self.assertIn("-resfs/file/py/custom/answer_pb2.py", args)
 
     def test_two_proto_module_names_for_the_same_source_are_rejected(self):
         self.proto()
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(answer.proto=first.answer)\nPY_SRCS(answer.proto=second.answer)\nEND()\n")
-        self.assertNotEqual(self.make().returncode, 0)
+        self.assertNotEqual(self.make("-DPY3_RESFS_STATIC=no").returncode, 0)

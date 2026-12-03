@@ -83,7 +83,7 @@ class PythonCodegenTest(MakeTest):
         self.write("ya.make", "PY3_LIBRARY()\nRUN_PYTHON3(generate.py STDOUT_NOAUTO answer.py)\nPY_SRCS(answer.py)\nEND()\n")
         self.write("generate.py", 'print("VALUE = 42")\n')
         self.write("answer.py", "VALUE = 42\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         compiled = [node for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/answer.py.") and path.endswith(".yapyc3") for path in node["outputs"])]
         self.assertEqual(len(compiled), 1)
         self.assertIn(f"$(S)/{PROJECT}/answer.py", compiled[0]["inputs"])

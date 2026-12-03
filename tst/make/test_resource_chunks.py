@@ -7,7 +7,7 @@ class ResourceChunksTest(MakeTest):
         for name in files:
             self.write(name, "VALUE = 42\n")
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(\n" + "\n".join(files) + "\n)\nEND()\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         inputs = {path for node in graph["graph"] for path in node["inputs"]}
         compiled = {path for node in graph["graph"] for path in node["outputs"] if path.startswith(f"$(B)/{PROJECT}/p") and path.endswith(".yapyc3")}
         self.assertEqual(len(compiled), len(files))
@@ -34,7 +34,7 @@ class ResourceChunksTest(MakeTest):
             files.append(name)
             self.write(name, "VALUE = 42\n")
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(\n" + "\n".join(files) + "\n)\nEND()\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         archive = next(node for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/") and path.endswith(".global.a") for path in node["outputs"]))
         objects = [arg for command in archive["cmds"] for arg in command["cmd_args"] if arg.endswith(".o") and f"/{PROJECT}/" in arg]
         raw = [index for index, path in enumerate(objects) if path.endswith("_raw.auxcpp.o")]

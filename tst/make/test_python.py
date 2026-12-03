@@ -52,7 +52,7 @@ class PythonTest(MakeTest):
         self.write("answer.py", "VALUE = 42\n")
         self.write("answer.pyi", "VALUE: int\n")
         self.write("answer.proto", 'syntax = "proto3";\nmessage Answer { int32 value = 1; }\n')
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         stub = next(node for node in graph["graph"] if f"$(S)/{PROJECT}/answer.pyi" in node["inputs"] and any("/objcopy_" in path for path in node["outputs"]))
         archive = next(node for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/") and path.endswith(".global.a") for path in node["outputs"]))
         objects = [arg.rsplit("/", 1)[-1] for command in archive["cmds"] for arg in command["cmd_args"] if arg.endswith(".o") and f"/{PROJECT}/" in arg]

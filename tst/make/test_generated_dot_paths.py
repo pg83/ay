@@ -5,7 +5,7 @@ class GeneratedDotPathsTest(MakeTest):
     def test_generated_python_sources_normalize_dot_prefixes(self):
         self.write("ya.make", "PY3_LIBRARY()\nCOPY_FILE(template.py generated.py)\nPY_SRCS(./generated.py)\nEND()\n")
         self.write("template.py", "VALUE = 42\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         copied = self.node(graph, "generated.py")
         compiled = self.node(graph, "generated.py.pccg.yapyc3")
         self.assertIn(f"$(B)/{PROJECT}/generated.py", compiled["inputs"])

@@ -9,7 +9,7 @@ class PythonSourcePathsTest(MakeTest):
             with self.subTest(module=module):
                 self.write("ya.make", f"{module}()\nCOPY_FILE(template.py generated.py)\nPY_SRCS(${{BINDIR}}/generated.py)\nEND()\n")
                 self.write("template.py", "VALUE = 42\n")
-                graph = self.graph()
+                graph = self.graph("-DPY3_RESFS_STATIC=no")
                 generated = self.node(graph, "generated.py")
                 compiled = [node for node in graph["graph"] if f"$(B)/{PROJECT}/generated.py" in node["inputs"] and any(path.endswith(suffix) for path in node["outputs"])]
                 self.assertEqual(len(compiled), 1)
@@ -33,7 +33,7 @@ class PythonSourcePathsTest(MakeTest):
         self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(NAMESPACE second second.py NAMESPACE first first.py)\nEND()\n")
         self.write("first.py", "VALUE = 42\n")
         self.write("second.py", "VALUE = 17\n")
-        graph = self.graph()
+        graph = self.graph("-DPY3_RESFS_STATIC=no")
         args = [arg for node in graph["graph"] for command in node["cmds"] for arg in command["cmd_args"]]
         namespaces = [arg for arg in args if arg.startswith("py/namespace/") and f"/{PROJECT}=" in arg]
         self.assertTrue(namespaces)

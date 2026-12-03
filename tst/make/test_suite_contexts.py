@@ -16,7 +16,7 @@ class SuiteContextsTest(MakeTest):
     def test_python_test_bin_module(self):
         self.write("ya.make", "PY3TEST_BIN()\nTEST_SRCS(test_answer.py)\nEND()\n")
         self.write("test_answer.py", "def test_answer():\n    assert 42 == 42\n")
-        graph = self.graph("-t")
+        graph = self.graph("-t", "-DPY3_RESFS_STATIC=no")
         self.node(graph, "test_answer.py.yapyc3")
         self.node(graph, "test-results/py3test/meta.json")
 

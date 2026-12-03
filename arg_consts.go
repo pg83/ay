@@ -280,6 +280,7 @@ var (
 	argToolsPy2ccStage0                                     = internArg("tools/py2cc/stage0pycc")
 	argToolsPy3cc                                           = internArg("tools/py3cc")
 	argToolsPy3ccSlow                                       = internArg("tools/py3cc/slow")
+	argToolsPyresPack                                       = internArg("tools/pyres_pack")
 	argToolsRelevFmlCodegen                                 = internArg("tools/relev_fml_codegen")
 	argToolsRescompiler                                     = internArg("tools/rescompiler")
 	argToolsRescompressor                                   = internArg("tools/rescompressor")
