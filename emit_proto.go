@@ -231,8 +231,9 @@ func (e *EmitContext) pbModuleEmission(spec *ProtoSpec) *protoPBCommon {
 	common.tools = na.vfsList(tools...)
 	common.toolRefs = na.refList(dedupRefs(refs)...)
 	common.inputs = na.vfsList(common.inputs...)
+	// The configured protoc command interpolates PROTO_NAMESPACE as text.
 	common.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, protoc, styleguide,
-		protoCPPOutRoot(d), env.is(envProtocTransitiveHeaders, strNo), d.protocFlags, tail)
+		env.string(envProtoNamespace), env.is(envProtocTransitiveHeaders, strNo), d.protocFlags, tail)
 
 	e.commandScope()
 	e.pbEmission[idx] = common
@@ -862,7 +863,7 @@ type PbArgBlocks struct {
 }
 
 func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary VFS,
-	cppOutRoot string, liteHeaders bool,
+	namespace string, liteHeaders bool,
 	extraProtocFlags, tail []ANY) PbArgBlocks {
 	head := na.anyList(
 		tc.Python3,
@@ -870,17 +871,11 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 		argOutputs.any(),
 	)
 
-	includeRoot := ""
-
-	if cppOutRoot != "" {
-		includeRoot = cppOutRoot
-	}
-
 	midHead := na.anyList(
 		arg2.any(),
 		protocBinary.any(),
-		internV("-I=./", includeRoot).any(),
-		internV("-I=$(S)/", includeRoot).any(),
+		internV("-I=./", namespace).any(),
+		internV("-I=$(S)/", namespace).any(),
 		argIB2.any(),
 		argIS3.any(),
 	)
@@ -891,20 +886,20 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 		mid = append(mid,
 			argIB2.any(),
 			argISContribLibsProtobufSrc.any(),
-			internV("--cpp_out=proto_h=true:$(B)/", cppOutRoot).any(),
+			internV("--cpp_out=proto_h=true:$(B)/", namespace).any(),
 		)
 	} else {
 		mid = append(mid,
 			argIB2.any(),
 			argISContribLibsProtobufSrc.any(),
-			internV("--cpp_out=:$(B)/", cppOutRoot).any(),
+			internV("--cpp_out=:$(B)/", namespace).any(),
 		)
 	}
 
 	mid = appendAnyLists(mid, extraProtocFlags)
 
 	mid = append(mid,
-		internV("--cpp_styleguide_out=:$(B)/", cppOutRoot).any(),
+		internV("--cpp_styleguide_out=:$(B)/", namespace).any(),
 		internV("--plugin=protoc-gen-cpp_styleguide=", cppStyleguideBinary.prefix(), cppStyleguideBinary.relString()).any(),
 	)
 
