@@ -31,6 +31,12 @@ class TypescriptPackageInputGlobTest(MakeTest):
         return [path.removeprefix(prefix) for path in node["inputs"]
                 if path.startswith(prefix) and path.removeprefix(prefix) in candidates]
 
+    def check_files(self, graph, output):
+        suite = self.node(graph, output)
+        args = next(cmd["cmd_args"] for cmd in suite["cmds"] if "run_ts_check" in cmd["cmd_args"])
+        start = args.index("--test-type", args.index("run_ts_check")) + 2
+        return args[start:args.index("--ya-end-command-file", start)]
+
     def test_package_uses_configured_source_glob(self):
         self.configure(
             "_GLOB(_TS_GLOB_FILES **/* EXCLUDE ${_SET_TS_INPUTS_EXCLUDES} RESTRICTIONS",
@@ -55,7 +61,7 @@ class TypescriptPackageInputGlobTest(MakeTest):
             "SET(_TS_GLOB_FILES ${SOURCE_MATCHES})",
             "_ESCAPE_SPACES(_TS_GLOB_FILES)",
         ))
-        self.package(macros="TS_EXCLUDE_FILES_GLOB(**/ignored.ts)")
+        self.package(macros="TS_EXCLUDE_FILES_GLOB(**/ignored.ts)\nTS_LINT(check node --check)")
         selected = ["src/z.ts", "src/nested/with space.ts", "src/a.ts"]
         excluded = ["outside.ts", "src/private.ts", "src/nested/ignored.ts"]
         for name in selected + excluded:
@@ -63,6 +69,33 @@ class TypescriptPackageInputGlobTest(MakeTest):
 
         node = self.node(self.graph(), "output.tar")
         self.assertEqual(self.selected_inputs(node, set(selected + excluded)), selected)
+        self.assertEqual(self.check_files(self.graph("-t"), "test-results/ts_lint_check/meta.json"),
+                         ["src/a.ts", "src/nested/with space.ts", "src/z.ts"])
+
+    def test_library_check_orders_module_relative_files(self):
+        self.package("TS_LIBRARY", "TS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\n"
+                    "WITH_NODE_MODULES()\nTS_LINT(typecheck node --check)")
+        expected = [".eslintrc.json", "README.md", "src/a.ts", "src/nested-extra.ts", "src/nested/a.ts",
+                    "src/nested/with space.ts", "src/z.ts", "ya.make"]
+        for name in reversed(expected[:-1]):
+            self.write(name, "{}\n" if name.endswith(".json") else "export {};\n")
+        self.write("dist/stale.js", "export {};\n")
+
+        graph = self.graph("-t", "-DAUTOCHECK=yes")
+        self.assertEqual(self.check_files(graph, "test-results/ts_lint_typecheck/meta.json"), expected)
+
+    def test_check_for_orders_files_relative_to_its_target(self):
+        self.package()
+        makefile = (self.project / "ya.make").read_text()
+        self.write("ya.make", makefile + "RECURSE_FOR_TESTS(checks)\n")
+        self.write("checks/ya.make", f"TS_TEST_FOR({self.project_name})\nTS_TEST(unit node --test)\nEND()\n")
+        self.write("README.md", "check inputs\n")
+        self.write("src/nested/a.ts", "export {};\n")
+        self.write("src/nested-extra.ts", "export {};\n")
+
+        graph = self.graph("-t")
+        self.assertEqual(self.check_files(graph, "checks/test-results/ts_test_unit/meta.json"),
+                         ["README.md", "checks/ya.make", "src/nested-extra.ts", "src/nested/a.ts", "ya.make"])
 
     def test_package_uses_epilogue_override_before_escaping_spaces(self):
         self.configure(
