@@ -37,6 +37,11 @@ class TypescriptRuntimeInputsTest(MakeTest):
         self.assertEqual(executable, f"$(B)/{NOTS}/{tool}")
         self.assertIn(executable, node["inputs"])
 
+    def assert_action_environment(self, node, command, name, value):
+        self.assertEqual(node["env"].get(name), value)
+        for other in node["cmds"]:
+            self.assertEqual(other["env"].get(name), value if other is command else None)
+
     def require_current_tool_plugin(self):
         conf = (self.root / TS_CONF).read_text()
         if "TS_NOTS_BUILDER_IMPL=" in conf or "_NOTS_TOOL_CONFIGURE()" not in conf:
@@ -49,6 +54,67 @@ class TypescriptRuntimeInputsTest(MakeTest):
         lines = plugin.splitlines(keepends=True)
         lines.insert(configure.end_lineno, "\n".join("    " + line for line in statements.splitlines()) + "\n")
         self.write_tree(NOTS_PLUGIN, "".join(lines))
+
+    def test_archiver_environment_is_declared_on_nots_nodes(self):
+        self.require_current_tool_plugin()
+        self.package(nested=True)
+        self.write("ya.make", "RECURSE(pkg lib schema)\n")
+        self.write("lib/ya.make", "TS_LIBRARY()\nTS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\nEND()\n")
+        manifest = json.loads((self.project / "pkg/package.json").read_text())
+        manifest.update(name="@e2e/runtime-library", files=["dist"], scripts={"nots:build": "node index.js"})
+        self.write("lib/package.json", json.dumps(manifest))
+        self.write("lib/index.js", "console.log(42);\n")
+        self.write("schema/ya.make", "PROTO_LIBRARY()\nONLY_TAGS(TS_PROTO TS_PREPARE_DEPS)\n"
+                   "TS_PROTO_PACKAGE_NAME(@e2e/runtime-schema)\nSRCS(answer.proto)\nEND()\n")
+        self.write("schema/answer.proto", 'syntax = "proto3"; message Answer { int32 value = 1; }\n')
+
+        graph = self.graph()
+        actions = [(directory + "/pnpm-workspace.yaml", "prepare-deps") for directory in ("pkg", "lib", "schema")]
+        actions += [("pkg/output.tar", "build-package"), ("lib/output.tar", "build-library"),
+                    ("schema/output.tar", "build-ts-proto")]
+        for output, action in actions:
+            with self.subTest(output=output):
+                node = self.node(graph, output)
+                command, = [cmd for cmd in node["cmds"] if action in cmd["cmd_args"]]
+                name = "NOTS_BSDTAR_PATH"
+                archiver = command["env"].get(name, "")
+                self.assertRegex(archiver, r"^\$(?:\(BSDTAR(?:-[^)]+)?\)|\((?:B|BUILD_ROOT)\)/resources/BSDTAR)/bsdtar$")
+                self.assert_action_environment(node, command, name, archiver)
+
+    def test_node_environment_follows_the_configured_archiver_assignment(self):
+        self.require_current_tool_plugin()
+        self.package()
+        self.extend_tool_plugin('''if unit.get("E2E_ARCHIVER_ENV") == "override":
+    unit.set(["_NOTS_BSDTAR_ENV", "NOTS_BSDTAR_PATH=$BSDTAR_RESOURCE_GLOBAL/custom-archive"])
+else:
+    unit.set(["_NOTS_BSDTAR_ENV", ""])''')
+
+        for mode in ("override", "empty"):
+            graph = self.graph(f"-DE2E_ARCHIVER_ENV={mode}")
+            for action, node, command in self.actions(graph):
+                with self.subTest(mode=mode, action=action):
+                    name = "NOTS_BSDTAR_PATH"
+                    if mode == "override":
+                        value = command["env"].get(name, "")
+                        self.assertTrue(value.endswith("/custom-archive"), value)
+                    else:
+                        value = None
+                    self.assert_action_environment(node, command, name, value)
+
+    def test_static_tool_environment_comes_from_its_command(self):
+        conf = (self.root / TS_CONF).read_text()
+        definition = next((line for line in conf.splitlines() if line.startswith("NOTS_TOOL=${tool:")), None)
+        if definition is None:
+            self.skipTest("requires a static NOTS_TOOL declaration")
+        self.package()
+        for action, node, command in self.actions(self.graph()):
+            with self.subTest(action=action, configured=False):
+                self.assert_action_environment(node, command, "NOTS_BSDTAR_PATH", None)
+        self.write_tree(TS_CONF, conf.replace(definition, definition + ' ${env:"E2E_COMMAND_ENV=static"}', 1))
+        for action, node, command in self.actions(self.graph()):
+            with self.subTest(action=action, configured=True):
+                self.assert_action_environment(node, command, "E2E_COMMAND_ENV", "static")
+                self.assert_action_environment(node, command, "NOTS_BSDTAR_PATH", None)
 
     def test_tier0_runtime_files_are_inputs_to_both_actions(self):
         self.package()
@@ -233,9 +299,7 @@ unit.set(["NOTS_TOOL", tool + ' ${env:E2E_NOTS_TOOL_ENV}'])''')
                     self.assertRegex(root, r"^\$\(E2E_ARCHIVER-[^)]+\)$")
                     descriptor, = [r for r in graph["conf"]["resources"] if r["pattern"] == root[2:-1]]
                 self.assertIn(host_uri, {r["resource"] for r in descriptor["resources"]})
-                for other in node["cmds"]:
-                    if other is not command:
-                        self.assertNotIn("E2E_ARCHIVER_PATH", other["env"])
+                self.assert_action_environment(node, command, "E2E_ARCHIVER_PATH", executable)
 
     def test_python_builder_keeps_its_configured_tool_inputs(self):
         if "TS_NOTS_BUILDER_IMPL=" not in (self.root / TS_CONF).read_text():
