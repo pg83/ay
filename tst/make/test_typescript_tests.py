@@ -3,7 +3,7 @@ import base64
 import json
 import shlex
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
+from tst.make.lib import MakeTest, PROJECT, TS_CONFIG, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
 class TypescriptTests(MakeTest):
@@ -149,6 +149,28 @@ class TypescriptTests(MakeTest):
                 recipes = self.suite_recipes(graph, output)
                 self.assertEqual([args[1] for args in recipes], expected)
                 self.assertEqual(recipes[-1 if setup_first else 0], [recipe, "--answer", "42"])
+
+    def test_build_and_check_share_the_configured_bootstrap(self):
+        config = (self.root / TS_CONFIG).read_text()
+        if "TS_NOTS_BUILDER_IMPL=" in config or "_NOTS_BOOTSTRAP_MODULES=" not in config:
+            self.skipTest("requires the unified nots bootstrap configuration")
+        flags = ("-DTS_USE_PREBUILT_NOTS_TOOL=no", f"-D_NOTS_BOOTSTRAP_MODULES={PROJECT} {PROJECT}/tests")
+        self.script_checks(nodejs_version(self.root), "")
+        graph = self.graph(*flags)
+        bootstrap = "devtools/frontend_build_platform/nots/bootstrap"
+        for output, action in (("pnpm-workspace.yaml", "prepare-deps"), ("output.tar", "build-package")):
+            with self.subTest(action=action):
+                node = self.node(graph, output)
+                command, = [c["cmd_args"] for c in node["cmds"] if action in c["cmd_args"]]
+                self.assertEqual(command[0].replace("$(BUILD_ROOT)", "$(B)"), f"$(B)/{bootstrap}/builder")
+        graph = self.graph("-t", *flags)
+        producer, = [node for node in graph["graph"] if f"$(B)/{bootstrap}/nots-recipe" in node["outputs"]]
+        for output in ("test-results/ts_lint_lint/meta.json", "tests/test-results/ts_test_test/meta.json"):
+            with self.subTest(output=output):
+                recipes = self.suite_recipes(graph, output)
+                self.assertEqual([(script, action) for script, action, *_ in recipes],
+                                 [(f"{bootstrap}/nots-recipe", action) for action in ("install-node-modules", "extract-output-tars")])
+                self.assertIn(producer["uid"], self.node(graph, output)["deps"])
 
     def test_legacy_jest_recipes_run_after_setup(self):
         self.require_legacy_ts_module("TS_TEST_JEST_FOR")
