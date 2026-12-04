@@ -73,17 +73,20 @@ class ImplibOptionsTest(MakeTest):
     def option_args(self, callback="_"):
         return ["--target", "x86_64", "--dlopen-callback", callback, "--outdir", f"$(B)/{PROJECT}"]
 
+    def assert_configured_implib_command(self, graph, node, options):
+        args = self.implib_args(graph, node)
+        prefix = [IMPLIB]
+        macro = IMPLIB_MACRO.search((self.root / "build/ymake.core.conf").read_text()).group()
+        if "--readelf" in macro:
+            clang = self.resource_root(graph, node, args, "CLANG", "/bin/llvm-readelf")
+            prefix += ["--readelf", f"{clang}/bin/llvm-readelf", "--cxxfilt", f"{clang}/bin/llvm-cxxfilt"]
+        self.assertEqual(args, prefix + options)
+
     def test_external_import_library_uses_the_configured_clang_resource(self):
         self.write("ya.make", "LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/libanswer.so)\nEND()\n")
         graph = self.graph()
         node = self.node(graph, "libanswer.so.init.c")
-        args = self.implib_args(graph, node)
-        clang = self.resource_root(graph, node, args, "CLANG", "/bin/llvm-readelf")
-        self.assertEqual(args, [
-            IMPLIB, "--readelf", f"{clang}/bin/llvm-readelf", "--cxxfilt", f"{clang}/bin/llvm-cxxfilt",
-            "--target", "x86_64", "--dlopen-callback", "_", "--outdir", f"$(B)/{PROJECT}",
-            "/usr/lib/libanswer.so",
-        ])
+        self.assert_configured_implib_command(graph, node, self.option_args() + ["/usr/lib/libanswer.so"])
         self.assertEqual(node["inputs"], [IMPLIB])
 
     def test_bundled_libraries_are_inputs_of_import_library_generation(self):
@@ -93,13 +96,7 @@ class ImplibOptionsTest(MakeTest):
         graph = self.graph()
         generated = self.node(graph, "libanswer.so.init.c")
         self.assert_bundle_input(graph, generated)
-        args = self.implib_args(graph, generated)
-        prefix = [IMPLIB]
-        macro = IMPLIB_MACRO.search((self.root / "build/ymake.core.conf").read_text()).group()
-        if "--readelf" in macro:
-            clang = self.resource_root(graph, generated, args, "CLANG", "/bin/llvm-readelf")
-            prefix += ["--readelf", f"{clang}/bin/llvm-readelf", "--cxxfilt", f"{clang}/bin/llvm-cxxfilt"]
-        self.assertEqual(args, prefix + self.option_args("load_answer") + [
+        self.assert_configured_implib_command(graph, generated, self.option_args("load_answer") + [
             "--library-load-name", "libanswer.so.1", f"$(B)/{PROJECT}/libanswer.so",
         ])
 
@@ -179,7 +176,7 @@ class ImplibOptionsTest(MakeTest):
         self.write("llvm/ya.make", "RESOURCES_LIBRARY()\n"
                    "DECLARE_EXTERNAL_HOST_RESOURCES_BUNDLE_BY_JSON(E2E_ELF_TOOLS tools.json)\nEND()\n")
         self.write("llvm/tools.json", json.dumps({"by_platform": {"linux-x86_64": {"uri": uri}}}))
-        self.write("generator/ya.make", "PROGRAM(generate)\nSRCS(main.cpp)\nEND()\n")
+        self.write("generator/ya.make", "PROGRAM(generate)\nNO_PLATFORM()\nSRCS(main.cpp)\nEND()\n")
         self.write("generator/main.cpp", "int main() { return 0; }\n")
         self.configure_implib(
             f'${{tool:"{PROJECT}/generator"}} --target $HARDWARE_TYPE '
@@ -188,7 +185,7 @@ class ImplibOptionsTest(MakeTest):
             "--dlopen-callback $DLOPEN_CALLBACK --outdir $BINDIR ${pre=--library-load-name :SONAME}",
             f"{PROJECT}/llvm",
         )
-        self.write("ya.make", "LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/liborder.so)\nEND()\n")
+        self.write("ya.make", "LIBRARY()\nNO_PLATFORM()\nGENERATE_IMPLIB(answer /usr/lib/liborder.so)\nEND()\n")
         graph = self.graph("--host-platform=default-linux-x86_64", "--target-platform=default-linux-aarch64")
         node = self.node(graph, "liborder.so.init.c")
         tool = f"$(B)/{PROJECT}/generator/generate"
