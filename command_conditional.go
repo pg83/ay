@@ -747,6 +747,10 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 
 	for i := 0; i < values.count(); i++ {
 		value := b.operand(values, i)
+		if induced && value.vfs() == 0 && strHasDollar(value) {
+			// Module assignments defer root bindings until the producing command.
+			value = internAny(substMacroDeeply(value.string(), b.locals, b.env, nil, substCommand))
+		}
 
 		if (ref.ext != "" || ref.skipExt != "") && !ref.matchesExtension(value.relOrSelf().string()) {
 			continue
