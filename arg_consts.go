@@ -37,7 +37,6 @@ var (
 	argContribToolsBison                                    = internArg("contrib/tools/bison")
 	argContribToolsGperf                                    = internArg("contrib/tools/gperf")
 	argContribToolsIjar                                     = internArg("contrib/tools/ijar")
-	argContribToolsImplib                                   = internArg("contrib/tools/implib")
 	argContribToolsM4                                       = internArg("contrib/tools/m4")
 	argContribToolsProtoc                                   = internArg("contrib/tools/protoc")
 	argContribToolsProtocOld                                = internArg("contrib/tools/protoc_old")
