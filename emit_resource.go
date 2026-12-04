@@ -874,26 +874,25 @@ func (e *EmitContext) emitResourceFile(entries []ResourceEntry, moduleTag STR) (
 	return refs, outs
 }
 
+func (e *EmitContext) emitsPythonResources() bool {
+	d := e.d
+
+	return !e.producersOnly() && (!isProgramModuleType(d.moduleStmt.Name) || d.unit.Tag != 0 || len(e.resources) > 0 || d.pythonSourceCallback)
+}
+
 func (e *EmitContext) emitPySourceGroup(gi int) {
 	group := e.d.pySrcGroups[gi]
 	first := len(e.pySrcsReg)
 	hasProto, rewriteProto := e.collectPySrcGroup(gi, group)
 
-	if e.producersOnly() {
+	if !e.emitsPythonResources() || e.d.unit.Tag == unitTagPy3Bin {
 		return
 	}
 
-	if isProgramModuleType(e.d.moduleStmt.Name) && e.d.unit.Tag == 0 && len(e.resources) == 0 && !e.d.pythonSourceCallback {
-		return
-	}
+	sources := e.pySrcsReg[first:]
+	packed := e.emitPyResfsSources(sources, group)
 
-	if e.d.unit.Tag == unitTagPy3Bin {
-		return
-	}
-
-	packed := e.emitPyResfsSources(e.pySrcsReg[first:], group)
-
-	e.emitPySrcGroupObjcopy(gi, group, packed)
+	e.emitPySrcGroupObjcopy(sources, group, packed)
 
 	e.emitResourceFile(e.d.pyPyiResources[group.PyiStart:group.PyiEnd], e.d.unit.HashTag)
 

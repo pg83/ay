@@ -180,7 +180,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			positions = append(positions, ProducerPos{kind: prodPyRegister, index: i})
 		}
 
-		if !isProgramModuleType(e.d.moduleStmt.Name) || e.d.unit.Tag != 0 || len(e.resources) > 0 || e.d.pythonSourceCallback {
+		if e.emitsPythonResources() {
 			if len(e.d.noCheckImports) > 0 {
 				positions = append(positions, ProducerPos{kind: prodPyNoCheck})
 			}
@@ -200,16 +200,15 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			for si := range group.Srcs {
 				decl := &group.Srcs[si]
 				src := decl.Token
-
-				decl.Resolved = e.resolvePythonDeclaration(src, group.SourceRoot)
+				resolved := e.resolvePyGroupSource(decl, group.SourceRoot)
 
 				if srcExtClassOf(src) == srcExtProto || srcExtClassOf(src) == srcExtEv {
-					outs, ins := e.srcPosition(SrcMeta{Source: src, Resolved: decl.Resolved})
+					outs, ins := e.srcPosition(SrcMeta{Source: src, Resolved: resolved})
 
 					outputs = append(outputs, outs...)
 					inputs = append(inputs, ins...)
 				} else {
-					inputs = append(inputs, e.schedulingSourceANY(src, decl.Resolved))
+					inputs = append(inputs, e.schedulingSourceANY(src, resolved))
 				}
 			}
 

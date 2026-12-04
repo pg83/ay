@@ -1045,6 +1045,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	if len(d.pySrcs) > 0 || len(d.swigC) > 0 || isPythonProtoModule(d) {
+		d.pyBuildNoPY = env.stringLen(envPybuildNoPy) > 0
+		d.pyBuildNoPYC = env.stringLen(envPybuildNoPyc) > 0
+
 		if !d.usePython2 {
 			d.bindPyResfs(env, instance.Platform.conf)
 		}
@@ -1201,7 +1204,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.protoCmdPeers = protoCmdPeers(d)
 	}
 
-	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || d.pythonSourcesNeedResourcePeer() {
+	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 {
 		ensureResourcePeer(modulePath, d)
 	}
 
@@ -4552,10 +4555,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			setupPythonImportMask(env, d)
 		case strMuslLite:
 			d.muslLite = d.muslLite || enabled
-		case strPybuildNoPyc:
-			d.pyBuildNoPYC = d.pyBuildNoPYC || enabled
-		case strPybuildNoPy:
-			d.pyBuildNoPY = d.pyBuildNoPY || enabled
 		case strPythonSqlite3:
 			d.pythonSQLite3 = enabled
 		case strUseLightPy2cc:

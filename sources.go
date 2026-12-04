@@ -32,6 +32,10 @@ func resolveSourceVFS(ctx *GenCtx, instance ModuleInstance, src string, dirs []V
 }
 
 func resolveSource(ctx *GenCtx, srcInstance ModuleInstance, srcRel string, srcDirs []VFS) ResolvedSource {
+	return resolveSourceInDirs(ctx, srcInstance, srcRel, srcDirs, false)
+}
+
+func resolveSourceInDirs(ctx *GenCtx, srcInstance ModuleInstance, srcRel string, srcDirs []VFS, deferGenerated bool) ResolvedSource {
 	if strings.IndexByte(srcRel, '$') >= 0 {
 		if vfs, ok := moduleRootedVFS(srcInstance.Path.relString(), srcRel); ok {
 			return ResolvedSource{Path: vfs, Existing: vfs.isSource() && ctx.fs.isFileVFS(vfs), Fixed: true}
@@ -56,10 +60,12 @@ func resolveSource(ctx *GenCtx, srcInstance ModuleInstance, srcRel string, srcDi
 
 	for i := 1; i < len(srcDirs); i++ {
 		if srcDirs[i].isBuild() {
-			candidate := buildJoinClean(srcDirs[i].relString(), srcRel)
+			if !deferGenerated {
+				candidate := buildJoinClean(srcDirs[i].relString(), srcRel)
 
-			if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
-				return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
+				if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
+					return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
+				}
 			}
 
 			generatedDirs = i + 1
@@ -116,16 +122,20 @@ func resolveSourceANY(ctx *GenCtx, srcInstance ModuleInstance, src ANY, srcDirs 
 }
 
 func resolveSourceID(ctx *GenCtx, srcInstance ModuleInstance, src STR, srcDirs []VFS) ResolvedSource {
+	return resolveSourceIDInDirs(ctx, srcInstance, src, srcDirs, false)
+}
+
+func resolveSourceIDInDirs(ctx *GenCtx, srcInstance ModuleInstance, src STR, srcDirs []VFS, deferGenerated bool) ResolvedSource {
 	if strHasDollar(src.any()) {
 		if vfs, ok := rootedPathSTR(srcInstance.Path, src); ok {
 			return ResolvedSource{Path: vfs, Existing: vfs.isSource() && ctx.fs.isFileVFS(vfs), Fixed: true}
 		}
 
-		return resolveSource(ctx, srcInstance, src.string(), srcDirs)
+		return resolveSourceInDirs(ctx, srcInstance, src.string(), srcDirs, deferGenerated)
 	}
 
 	if !src.cleanPath() {
-		return resolveSource(ctx, srcInstance, src.string(), srcDirs)
+		return resolveSourceInDirs(ctx, srcInstance, src.string(), srcDirs, deferGenerated)
 	}
 
 	moduleRel := srcInstance.Path.rel()
@@ -142,10 +152,12 @@ func resolveSourceID(ctx *GenCtx, srcInstance ModuleInstance, src STR, srcDirs [
 
 	for i := 1; i < len(srcDirs); i++ {
 		if srcDirs[i].isBuild() {
-			candidate := buildJoinClean(srcDirs[i].relString(), src.string())
+			if !deferGenerated {
+				candidate := buildJoinClean(srcDirs[i].relString(), src.string())
 
-			if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
-				return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
+				if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
+					return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
+				}
 			}
 
 			generatedDirs = i + 1

@@ -1900,6 +1900,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genPrebuiltProgram()
 	}
 
+	if e.pythonResourcesNeedPeer() {
+		ensureResourcePeer(instance.Path.relString(), d)
+	}
+
 	applyImplicitPeerdirs(ctx, instance, d)
 
 	if isGoModuleType(d.moduleStmt.Name) {

@@ -37,40 +37,67 @@ func (d *ModuleData) bindPyResfs(env Environment, conf *Conf) {
 	d.pyResfs.available = commands[pyResfsPackMacro] != nil
 	rewrite := commands[pyAssertRewriteMacro] != nil
 
-	if !d.pyResfs.available && !rewrite {
-		return
-	}
-
 	d.pyResfs.static = d.pyResfs.available && env.is(envPy3ResfsStatic, strYes)
 	d.pyResfs.selectivePack = commands["_PY3_RESFS_PACK_SELECTIVE"] != nil
 	d.pyResfs.groupSize = env.str(envPy3ResfsPackGroup)
 	d.pyResfs.external = env.stringLen(envExternalPyFiles) > 0 || env.stringLen(envYaIdeVenv) > 0
-	d.pyBuildNoPY = env.stringLen(envPybuildNoPy) > 0
-	d.pyBuildNoPYC = env.stringLen(envPybuildNoPyc) > 0
 	d.pyResfs.assertRewrite = rewrite && !d.pyBuildNoPYC && !d.pyResfs.external && !env.is(envPy3AssertRewrite, strNo)
 }
 
-func (d *ModuleData) packsPythonSources() bool {
-	return d.pyResfs.static && (!d.pyBuildNoPY || !d.pyBuildNoPYC)
+func (d *ModuleData) hasPythonPayload() bool {
+	return !d.pyBuildNoPY || !d.pyBuildNoPYC
 }
 
-func (d *ModuleData) pythonSourcesNeedResourcePeer() bool {
-	if len(d.pySrcs) == 0 {
+func (d *ModuleData) packsPythonSources() bool {
+	return d.pyResfs.static && d.hasPythonPayload()
+}
+
+func (e *EmitContext) pythonResourcesNeedPeer() bool {
+	d := e.d
+
+	if !e.emitsPythonResources() {
 		return false
 	}
 
-	// Static packs reach the linker through the resfs plugin. Legacy registrations,
-	// external source metadata, entry points and rewritten bytecode use RESOURCE.
-	if !d.packsPythonSources() || d.pyResfs.external || d.pyMain != nil || d.importMask.resource != nil {
+	if d.pyMain != nil || d.importMask.resource != nil {
 		return true
 	}
 
-	if !d.pyResfs.assertRewrite {
+	if d.unit.Tag == unitTagPy3Bin || len(d.pySrcs) == 0 && len(d.swigC) == 0 {
 		return false
 	}
 
-	return slices.ContainsFunc(d.pySrcGroups, func(group PySrcGroup) bool { return group.HasTestSources }) ||
-		slices.ContainsFunc(d.swigC, func(src SwigSrc) bool { return strings.HasPrefix(src.Module, pyTestModulePrefix) })
+	if !d.pyResfs.static && d.hasPythonPayload() {
+		return true
+	}
+
+	if d.pyResfs.assertRewrite && (slices.ContainsFunc(d.pySrcGroups, func(group PySrcGroup) bool { return group.HasTestSources }) ||
+		slices.ContainsFunc(d.swigC, func(src SwigSrc) bool { return strings.HasPrefix(src.Module, pyTestModulePrefix) })) {
+		return true
+	}
+
+	if d.pyNamespacePython2 || d.noExtendedPySearch || d.packsPythonSources() && !d.pyResfs.external {
+		return false
+	}
+
+	// An external file record always uses RESOURCE. Namespace records do so when
+	// they have no pack to carry them. If all sources are external, the file
+	// records already require the peer.
+	for _, group := range d.pySrcGroups {
+		for i := range group.Srcs {
+			decl := &group.Srcs[i]
+			if srcExtClassOf(decl.Token) != srcExtPy || !d.pyResfs.external && group.Scopes[i].ModuleName != nil {
+				continue
+			}
+
+			e.resolvePyGroupSource(decl, group.SourceRoot)
+			if d.pyExtendedSource(*decl) != 0 {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func (na *NodeArenas) selectivePyExtra(enabled bool) *NodeExtra {
@@ -159,24 +186,36 @@ func pyResfsDestination(arg, namespace string, scope PyScope) string {
 	return "py/" + strings.ReplaceAll(name, ".", "/") + ".py"
 }
 
-func (e *EmitContext) pyExtendedSourceSearch(ps PySrc) bool {
-	path := ps.Path.relString()
+func (d *ModuleData) pyExtendedSource(decl DeclaredSource) VFS {
+	resolved := decl.Resolved
 
-	if !ps.Path.isSource() || e.d.noExtendedPySearch || strings.HasPrefix(path, "contrib/python") || strings.HasPrefix(path, "contrib/tools/python3") {
-		return false
+	if d.pyNamespacePython2 || d.noExtendedPySearch || !resolved.Path.isSource() {
+		return 0
 	}
 
-	if ps.Existing {
-		return true
+	path := resolved.Path.relString()
+	if strings.HasPrefix(path, "contrib/python") || strings.HasPrefix(path, "contrib/tools/python3") {
+		return 0
 	}
 
-	arg := ps.pythonArgument()
+	if resolved.Existing || decl.Token.vfs() != 0 && decl.Token.vfs().isSource() {
+		return resolved.Path
+	}
 
-	return strings.HasPrefix(arg, "${ARCADIA_ROOT}/") || strings.HasPrefix(arg, "${CURDIR}/")
+	arg := decl.Argument.string()
+	if arg == "" {
+		arg = decl.Token.string()
+	}
+
+	if strings.HasPrefix(arg, "${ARCADIA_ROOT}/") || strings.HasPrefix(arg, "${CURDIR}/") {
+		return resolved.Path
+	}
+
+	return 0
 }
 
-func (e *EmitContext) pyExternalSource(ps PySrc) bool {
-	return e.d.pyResfs.external && e.pyExtendedSourceSearch(ps)
+func (d *ModuleData) pyExternalSource(extended VFS) bool {
+	return d.pyResfs.external && extended != 0
 }
 
 func pyResfsNamespaceRoot(rel, arg string) STR {
@@ -218,8 +257,7 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 		}
 
 		test := rewrite && ps.Scope.TestModule
-		extended := (pack || d.pyResfs.external) && e.pyExtendedSourceSearch(ps)
-		external := d.pyResfs.external && extended
+		external := d.pyExternalSource(ps.ExtendedSource)
 
 		if !pack && !test && !external {
 			continue
@@ -236,20 +274,20 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 		arg := ps.pythonArgument()
 		dest := pyResfsDestination(arg, namespace, scope)
 
-		if pack && extended && scope.ModuleName == nil {
+		if pack && ps.ExtendedSource != 0 && scope.ModuleName == nil {
 			value := namespace
 
 			if value == "" {
 				value = "."
 			}
 
-			root := pyResfsNamespaceRoot(pyRootRelativeSourceName(module, arg, ps.Path), arg)
+			root := pyResfsNamespaceRoot(pyRootRelativeSourceName(module, arg, ps.ExtendedSource), arg)
 
 			namespaces = append(namespaces, pyNamespaceEntry{root, internStr(value)})
 		}
 
 		if external {
-			kv := "resfs/src/resfs/file/" + dest + "=" + pyRootRelativeSourceName(module, arg, ps.Path)
+			kv := "resfs/src/resfs/file/" + dest + "=" + pyRootRelativeSourceName(module, arg, ps.ExtendedSource)
 
 			mocks = append(mocks, ResourceItem{Path: "-", Key: kv, Cmd: internStr(kv)})
 		} else {
@@ -416,7 +454,7 @@ func pyResfsGroups(items []PyResfsItem, size uint64) iter.Seq[[]PyResfsItem] {
 func (e *EmitContext) emitPyResfsPacks(items []PyResfsItem, records []string, selective bool) {
 	d := e.d
 
-	if len(items) == 0 || d.pyBuildNoPY && d.pyBuildNoPYC {
+	if len(items) == 0 || !d.hasPythonPayload() {
 		return
 	}
 

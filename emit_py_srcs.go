@@ -28,15 +28,16 @@ const (
 type PySourceKind uint8
 
 type PySourceMeta struct {
-	Module    STR
-	Yapyc     VFS
-	Scope     PyScope
-	Token     ANY
-	Argument  STR
-	Group     int
-	Kind      PySourceKind
-	Event     bool
-	Selective bool
+	Module         STR
+	Yapyc          VFS
+	Scope          PyScope
+	Token          ANY
+	Argument       STR
+	Group          int
+	Kind           PySourceKind
+	Event          bool
+	Selective      bool
+	ExtendedSource VFS
 }
 
 func (e *EmitContext) addPyMeta(meta PySourceMeta) uint32 {
@@ -183,8 +184,10 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 
 		token, argument := src, decl.Argument
 		resolved := decl.Resolved
+		extendedSource := d.pyExtendedSource(decl)
+		external := d.pyExternalSource(extendedSource)
 
-		if resolved.GeneratedDirs > 1 {
+		if !external && resolved.GeneratedDirs > 1 {
 			resolved.Path = resolved.withGeneratedDirs(e.codegen, src.string(), d.srcDirs)
 			resolved.Existing = resolved.Existing && resolved.Path.isSource()
 		}
@@ -199,7 +202,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 			if argument == 0 && (d.pyResfs.static || d.pyResfs.selectiveBytecode || d.pyResfs.assertRewrite && scope.TestModule) {
 				argument = internStr(pluginArgLiteral(src))
 			}
-		} else if !resolved.Existing && !resolved.Fixed {
+		} else if !external && !resolved.Existing && !resolved.Fixed {
 			rel := src.str()
 
 			if !pathIsClean(rel.string()) {
@@ -220,13 +223,14 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 		e.emitOneSource(SrcMeta{
 			Source: path.any(), Resolved: ResolvedSource{Path: path, Existing: resolved.Existing, Fixed: true}, Prio: stmtPrioDefault,
 			PyMeta: e.addPyMeta(PySourceMeta{
-				Module:    resourceKey,
-				Scope:     scope,
-				Token:     token,
-				Argument:  argument,
-				Group:     gi,
-				Kind:      kind,
-				Selective: group.SelectiveInputs,
+				Module:         resourceKey,
+				Scope:          scope,
+				Token:          token,
+				Argument:       argument,
+				Group:          gi,
+				Kind:           kind,
+				Selective:      group.SelectiveInputs,
+				ExtendedSource: extendedSource,
 			}),
 		})
 	}
@@ -336,26 +340,33 @@ func pyYapycPath(module, src string, clean bool, suffix ...string) VFS {
 func (e *EmitContext) appendPyResEntries(out []PyGenResEntry, ps PySrc) []PyGenResEntry {
 	d := e.d
 
+	if !d.hasPythonPayload() {
+		return out
+	}
+
 	switch ps.Kind {
 	case pySourceProto:
-		rel := ps.Path.relString()
-
 		if e.codegen.use(ps.Path) == nil {
 			throwFmt("appendPyResEntries: unregistered proto producer for %q", ps.Path.string())
 		}
 
 		token := ps.Token.string()
-		yapycOut := e.pyYapycOf(ps)
 
-		if !strings.HasPrefix(token, "${ARCADIA_BUILD_ROOT}/") {
-			return append(out,
-				PyGenResEntry{token: token, key: ps.Module, path: ps.Path},
-				PyGenResEntry{token: e.resStr2(token, strings.TrimPrefix(yapycOut.relString(), rel)), key: ps.Module, yapyc: true, path: yapycOut})
+		if !d.pyBuildNoPY {
+			out = append(out, PyGenResEntry{token: token, key: ps.Module, path: ps.Path})
 		}
 
-		return append(out,
-			PyGenResEntry{token: token, key: ps.Module, path: ps.Path},
-			PyGenResEntry{token: e.resStr2("${ARCADIA_BUILD_ROOT}/", yapycOut.relString()), key: ps.Module, yapyc: true, path: yapycOut})
+		if !d.pyBuildNoPYC {
+			yapycOut := e.pyYapycOf(ps)
+			if strings.HasPrefix(token, "${ARCADIA_BUILD_ROOT}/") {
+				token = e.resStr2("${ARCADIA_BUILD_ROOT}/", yapycOut.relString())
+			} else {
+				token = e.resStr2(token, strings.TrimPrefix(yapycOut.relString(), ps.Path.relString()))
+			}
+			out = append(out, PyGenResEntry{token: token, key: ps.Module, yapyc: true, path: yapycOut})
+		}
+
+		return out
 	case pySourceGenerated:
 		info := e.codegen.use(ps.Path)
 
@@ -363,7 +374,9 @@ func (e *EmitContext) appendPyResEntries(out []PyGenResEntry, ps PySrc) []PyGenR
 			throwFmt("appendPyResEntries: unregistered producer for %q", ps.Path.string())
 		}
 
-		out = append(out, PyGenResEntry{token: ps.Token.string(), key: ps.Module, path: ps.Path})
+		if !d.pyBuildNoPY {
+			out = append(out, PyGenResEntry{token: ps.Token.string(), key: ps.Module, path: ps.Path})
+		}
 
 		if !d.pyBuildNoPYC {
 			yapycOut := e.pyYapycOf(ps)
@@ -377,7 +390,7 @@ func (e *EmitContext) appendPyResEntries(out []PyGenResEntry, ps PySrc) []PyGenR
 	srcRel := ps.Token.string()
 	suffix := e.pyYapycExt()
 
-	if d.usePython2 && ps.Path.isBuild() && (!d.pyBuildNoPY || !d.pyBuildNoPYC) {
+	if d.usePython2 && ps.Path.isBuild() {
 		e.pySourceProducer(ps)
 	}
 
@@ -588,22 +601,14 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 	})
 }
 
-func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup, namespacePacked bool) {
-	_, instance, d := e.ctx, e.instance, e.d
+func (e *EmitContext) emitPySrcGroupObjcopy(sources []PySrc, group PySrcGroup, namespacePacked bool) {
+	d := e.d
 
-	if len(d.pySrcs) == 0 {
-		return
+	if !namespacePacked {
+		e.emitPyNamespaceForGroup(sources, group)
 	}
 
-	namespaceEnabled := !d.pyNamespacePython2 && !d.noExtendedPySearch &&
-		!strings.HasPrefix(instance.Path.relString(), "contrib/python") &&
-		!strings.HasPrefix(instance.Path.relString(), "contrib/tools/python3")
-
-	if namespaceEnabled && !namespacePacked {
-		e.emitPyNamespaceForGroup(gi, group)
-	}
-
-	if d.pyResfs.static {
+	if d.pyResfs.static || !d.hasPythonPayload() {
 		return
 	}
 
@@ -621,8 +626,8 @@ func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup, namespaceP
 		rows = 0
 	}
 
-	for _, ps := range e.pySrcsReg {
-		if ps.Kind != pySourcePlain || ps.Group != gi || e.pyExternalSource(ps) {
+	for _, ps := range sources {
+		if ps.Kind != pySourcePlain || d.pyExternalSource(ps.ExtendedSource) {
 			continue
 		}
 
@@ -685,6 +690,10 @@ func (e *EmitContext) packPyProtoResEntries(entries []PyGenResEntry) ([]NodeRef,
 }
 
 func (e *EmitContext) emitPyProtoGroupResources(group, first int, rewrite bool) ([]NodeRef, []VFS) {
+	if !e.d.hasPythonPayload() {
+		return nil, nil
+	}
+
 	if e.d.pyResfs.static || rewrite {
 		e.emitPyResfsProtos(e.pySrcsReg[first:], rewrite)
 	}
@@ -727,32 +736,17 @@ func sortPyNamespaces(namespaces []pyNamespaceEntry) {
 	})
 }
 
-func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) ([]NodeRef, []VFS) {
+func (e *EmitContext) emitPyNamespaceForGroup(sources []PySrc, group PySrcGroup) ([]NodeRef, []VFS) {
 	instance := e.instance
-	h := md5.New()
 	namespaces := e.pyNamespaces[:0]
-	hasPy := false
-
-	for si, decl := range group.Srcs {
-		src := decl.Token
-		srcRel := src.string()
-
-		if !extIsPy(srcRel) {
-			continue
-		}
-
-		hasPy = true
-
-		h.Write([]byte(group.Scopes[si].moduleName(instance.Path.relString(), srcRel)))
-	}
 
 	var nsValue STR
 	var nsScope *ANY
 
 	nsKnown, nsTop := false, false
 
-	for _, ps := range e.pySrcsReg {
-		if ps.Group != groupIndex || ps.Kind != pySourcePlain || !ps.Path.isSource() || srcExtClassOf(ps.Token) != srcExtPy || ps.Scope.ModuleName != nil {
+	for _, ps := range sources {
+		if ps.ExtendedSource == 0 || ps.Scope.ModuleName != nil {
 			continue
 		}
 
@@ -767,9 +761,8 @@ func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) 
 			}
 		}
 
-		resolvedRel := ps.Path.relString()
-		root := resolvedRel[:max(len(resolvedRel)-len(srcRel)-1, 0)]
-		entry := pyNamespaceEntry{internDirText(root), nsValue}
+		root := pyResfsNamespaceRoot(ps.ExtendedSource.relString(), srcRel)
+		entry := pyNamespaceEntry{root, nsValue}
 
 		if !slices.Contains(namespaces, entry) {
 			namespaces = append(namespaces, entry)
@@ -778,8 +771,15 @@ func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) 
 
 	e.pyNamespaces = namespaces
 
-	if !hasPy || len(namespaces) == 0 {
+	if len(namespaces) == 0 {
 		return nil, nil
+	}
+
+	h := md5.New()
+	for si, decl := range group.Srcs {
+		if srcExtClassOf(decl.Token) == srcExtPy {
+			h.Write([]byte(group.Scopes[si].moduleName(instance.Path.relString(), decl.Token.string())))
+		}
 	}
 
 	var digest [md5.Size]byte
@@ -1048,8 +1048,14 @@ func (e *EmitContext) resolvePythonDeclaration(src ANY, sourceRoot bool) Resolve
 		src = internClean(src.string()).any()
 	}
 
-	if e.d.pyResfs.static || src.vfs() != 0 || srcExtClassOf(src) == srcExtProto || srcExtClassOf(src) == srcExtEv {
+	if src.vfs() != 0 || srcExtClassOf(src) == srcExtProto || srcExtClassOf(src) == srcExtEv {
 		return e.resolveDeclaredSource(src)
+	}
+
+	if e.d.pyResfs.static {
+		// The plugin resolves source-tree metadata before ymake binds pack inputs
+		// to generated outputs in SRCDIRs.
+		return resolveSourceIDInDirs(e.ctx, e.instance, src.str(), e.d.srcDirs, true)
 	}
 
 	if e.d.usePython2 {
@@ -1063,6 +1069,14 @@ func (e *EmitContext) resolvePythonDeclaration(src ANY, sourceRoot bool) Resolve
 	}
 
 	return e.resolvePythonSource(src.string())
+}
+
+func (e *EmitContext) resolvePyGroupSource(decl *DeclaredSource, sourceRoot bool) ResolvedSource {
+	if decl.Resolved.Path == 0 {
+		decl.Resolved = e.resolvePythonDeclaration(decl.Token, sourceRoot)
+	}
+
+	return decl.Resolved
 }
 
 func (e *EmitContext) duplicatePySource(ps PySrc) bool {

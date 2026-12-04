@@ -777,8 +777,6 @@ var (
 	strPyProtoFromSchema                                                                     = internStr("PY_PROTO_FROM_SCHEMA")
 	strPyProtoGlobal                                                                         = internStr("py_proto_global")
 	strPySrcs                                                                                = internStr("PY_SRCS")
-	strPybuildNoPy                                                                           = internStr("PYBUILD_NO_PY")
-	strPybuildNoPyc                                                                          = internStr("PYBUILD_NO_PYC")
 	strPycc                                                                                  = internStr("--pycc")
 	strPytest                                                                                = internStr("pytest")
 	strPython                                                                                = internStr("--python")
