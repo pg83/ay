@@ -43,6 +43,47 @@ class ResourceChunksTest(MakeTest):
         self.assertGreaterEqual(len(copied), 2)
         self.assertLess(raw[0], copied[-1])
 
+    def test_mixed_resource_archive_preserves_submission_order(self):
+        self.write("module.py", "VALUE = 42\n")
+        self.write("templates/conftest.py.in", "VALUE = {{ value }}\n")
+        files = [f"template{index:02d}.txt" for index in reversed(range(34))]
+        for name in files:
+            self.write(name, "resource template\n")
+        # Long keys split the objcopy inputs into two commands in the same RESOURCE call.
+        resources = "\n".join(f"{name} /{name}/" + "x" * 80 for name in files)
+        for option, suffix in (("", ".auxcpp.o"), ("DONT_COMPRESS", "_raw.auxcpp.o")):
+            with self.subTest(option=option or "compressed"):
+                self.write("ya.make", f"""PY3_LIBRARY()
+PY_SRCS(module.py)
+RESOURCE(
+    {option}
+    {resources}
+    templates/conftest.py.in /test/config
+)
+END()
+""")
+                graph = self.graph("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=no")
+                build_prefix = f"$(B)/{PROJECT}/"
+                source_prefix = f"$(S)/{PROJECT}/"
+                nodes = [node for node in graph["graph"] if node["outputs"] and node["outputs"][0].startswith(build_prefix)]
+                copies = [node for node in nodes if node["outputs"][0].startswith(build_prefix + "objcopy_")]
+                first, = [node for node in copies if source_prefix + files[0] in node["inputs"]]
+                second, = [node for node in copies if source_prefix + files[-1] in node["inputs"]]
+                compiled, = [node for node in nodes if node["outputs"][0].endswith(suffix)]
+                namespace, = [node for node in copies if any(arg.startswith("py/namespace/") for arg in node["cmds"][0]["cmd_args"])]
+                payload, = [node for node in copies if source_prefix + "module.py" in node["inputs"]]
+                members = [first, second, compiled, namespace, payload]
+
+                archive = self.node(graph, f"libpy3{PROJECT}.global.a")
+                output, = archive["outputs"]
+                args, = [command["cmd_args"] for command in archive["cmds"]
+                         if any(arg.endswith("/build/scripts/link_lib.py") for arg in command["cmd_args"])]
+                args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in args]
+                self.assertEqual(args[args.index(output) + 1:], [node["outputs"][0] for node in members])
+                self.assertCountEqual(archive["inputs"], ["$(S)/build/scripts/link_lib.py", *(node["outputs"][0] for node in members)])
+                fixture_uids = {node["uid"] for node in nodes}
+                self.assertCountEqual([uid for uid in archive["deps"] if uid in fixture_uids], [node["uid"] for node in members])
+
     def test_multiple_resource_chunks(self):
         self.write("value.txt", "42\n")
         resources = " ".join(f"value.txt /value/{i:04d}/" + "x" * 90 for i in range(160))
