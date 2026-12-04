@@ -5,23 +5,26 @@ import (
 	"strings"
 )
 
-type yqlPrebuiltSources struct {
-	srcs          []ANY
-	peers         []ANY
-	registrations []yqlPythonRegistration
-}
-
 var (
-	strYqlPrebuiltPythonKind = internStr("PYTHON_UDF")
-	yqlPythonUdfABI          = UnknownStmt{Name: tokYqlAbiVersion, Raw: tokYqlAbiVersion.str(), Args: internAnys([]string{"2", "45", "0"})}
+	strYqlPrebuiltFinalize     = internStr("_YQL_PREBUILT_FINALIZE")
+	strYqlPythonSourceFinalize = internStr("_YQL_PYTHON_UDF_SOURCE_FINALIZE")
+	strYqlAddUdfDepsContrib    = internStr("_ADD_YQL_UDF_DEPS_CONTRIB")
+	strYqlPrebuiltToolCmd      = internStr("$_YQL_PREBUILT_TOOL_CMD")
+	strYqlPrebuiltPythonKind   = internStr("PYTHON_UDF")
+	yqlPythonUdfABI            = UnknownStmt{Name: tokYqlAbiVersion, Raw: tokYqlAbiVersion.str(), Args: internAnys([]string{"2", "45", "0"})}
+	envYqlSourceSrcs           = internEnv("_YQL_SOURCE_SRCS")
+	envYqlSourcePeers          = internEnv("_YQL_SOURCE_PEERS")
+	envYqlSourceSuppressions   = internEnv("_YQL_SOURCE_SUPPRESSIONS")
+	envYqlProgramLinkCmd       = internEnv("_YQL_PROGRAM_LINK_CMD")
+	envYqlUdfLinkCmd           = internEnv("YQL_UDF_LINK_CMD")
+	envYqlStaticPrebuiltPath   = internEnv("_YQL_STATIC_PREBUILT_PATH")
 )
 
-func setupYqlModule(d *ModuleData, name TOK, env Environment) {
+func setupYqlModule(d *ModuleData, name TOK, env Environment, conf *Conf) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
 
-	if name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll ||
-		name == tokPrebuiltYqlPythonUdf || name == tokPrebuiltYqlPython3Udf {
-		d.yqlPrebuilt = &yqlPrebuiltSources{}
+	if name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) {
+		d.yqlConfigEpilogue = conf.moduleProperty(d.confModule, moduleEpilogue)
 	}
 
 	setupYqlUdfModule(d, name, env)
@@ -71,23 +74,124 @@ func finishYqlModule(instance ModuleInstance, env Environment, d *ModuleData) {
 	finishYqlUdfModule(instance.Path.relString(), d, env)
 }
 
-func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
-	sources := d.yqlPrebuilt
+func (d *ModuleData) collectYqlAlias(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, stmt Stmt, env Environment, onWarn func(Warn), platform *Platform) bool {
+	var name STR
+	var args []ANY
+	var line int
 
-	d.yqlPrebuilt = nil
-
-	if d.yqlPythonUdf {
-		d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: internStr("_YQL_PREBUILT_EPILOGUE")}, env, onWarn, platform)
-
-		if !env.is(envYqlPrebuiltResourceID, strNone) {
-			d.yqlPrebuiltResource = env.string(envYqlPrebuiltResourceID)
+	switch s := stmt.(type) {
+	case *SrcsStmt:
+		name, args, line = kwSRCS, s.Sources, s.Line
+	case *PeerdirStmt:
+		if s.Implicit {
+			return false
 		}
-	} else {
-		d.yqlPrebuiltResource = selectYqlPrebuiltResource(modulePath, env, d)
+
+		name, args, line = kwPEERDIR, s.Paths, s.Line
+	case *UnknownStmt:
+		if s.Name != tokSuppressions {
+			return false
+		}
+
+		name, args, line = s.Raw, s.Args, s.Line
+	default:
+		return false
 	}
 
-	if d.yqlPrebuiltResource == "" {
-		if d.yqlPythonUdf && env.is(envYqlPrebuiltKind, strYqlPrebuiltPythonKind) {
+	alias := platform.conf.moduleAlias(d.confModule, name)
+
+	if alias == name {
+		return false
+	}
+
+	if !dropsMacro(d, modulePath, alias, onWarn) {
+		d.callYqlConfig(ctx, modulePath, kind, language, alias, expandStmtTokens(args, env), line, env, onWarn, platform)
+	}
+
+	return true
+}
+
+func (d *ModuleData) yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, onWarn func(Warn), platform *Platform) {
+	if d.yqlConfigEpilogue == 0 {
+		return
+	}
+
+	epilogue := d.yqlConfigEpilogue
+
+	d.yqlConfigEpilogue = 0
+	d.callYqlConfig(ctx, modulePath, kind, language, epilogue, nil, 0, env, onWarn, platform)
+	d.yqlPythonRegistrations = nil
+
+	command := platform.conf.moduleProperty(d.confModule, moduleCommand).string()
+
+	for _, variable := range [...]ENV{envPrimaryOutputValue, envYqlStaticPrebuiltPath} {
+		if input := env.string(variable); input != "" && commandVariableUsage(command, env, variable) == commandVariableActive {
+			d.yqlPrebuiltInput = copyFileOutputVFS(modulePath, input)
+
+			return
+		}
+	}
+}
+
+func (d *ModuleData) callYqlConfig(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) {
+	conf := platform.conf
+	interpreting := d.interpreting
+
+	d.interpreting = true
+
+	defer func() { d.interpreting = interpreting }()
+
+	collect := func(name STR, args []ANY) {
+		var scratch [1]Stmt
+
+		stmts := appendMacroCallStmts(scratch[:0], name, args, args, line, func(format string, a ...any) {
+			throwFmt("%s: %s: "+format, append([]any{modulePath, name.string()}, a...)...)
+		})
+
+		markImplicitPeers(stmts)
+		collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
+	}
+
+	var run func(STR, []ANY)
+
+	run = func(name STR, args []ANY) {
+		switch name {
+		case strYqlPrebuiltFinalize:
+			// The plug-in consumes the selection made by the configured epilogue.
+			program := env.string(envYqlPrebuiltKind) == "PROGRAM"
+
+			if resource := env.str(envYqlPrebuiltResourceID); resource != strEmpty && resource != strNone {
+				instance := ModuleInstance{Path: parseModulePathVFS(modulePath), Kind: kind, Language: language, Platform: platform}
+				prebuilt := internStr(path.Base(yqlPrebuiltOutput(instance, d).relString()) + ".prebuilt")
+
+				collect(strFromSandbox, []ANY{kwFILE.any(), resource.any(), kwRENAME.any(), kwRESOURCE.any(), kwOUT_NOAUTO.any(), prebuilt.any(), kwEXECUTABLE.any()})
+				env.setVFS(envPrimaryOutputValue, copyFileOutputVFS(modulePath, prebuilt.string()))
+
+				link := envYqlUdfLinkCmd
+
+				if program {
+					link = envYqlProgramLinkCmd
+				}
+
+				env.setStringID(link, strYqlPrebuiltToolCmd)
+
+				return
+			}
+
+			python := env.is(envYqlPrebuiltKind, strYqlPrebuiltPythonKind)
+
+			if python {
+				run(strYqlPythonSourceFinalize, nil)
+			}
+
+			if !program {
+				run(strYqlAddUdfDepsContrib, nil)
+			}
+
+			run(tokSuppressions.str(), ctx.varWords(env.str(envYqlSourceSuppressions)))
+			collect(kwSRCS, ctx.varWords(env.str(envYqlSourceSrcs)))
+			collectStmts(ctx, modulePath, kind, language, []Stmt{&PeerdirStmt{Paths: ctx.varWords(env.str(envYqlSourcePeers)), Implicit: python}}, env, d, onWarn, platform)
+		case strYqlPythonSourceFinalize:
 			setup := internStr("_MAKE_YQL_PYTHON_UDF")
 
 			if env.string(envYqlPrebuiltPythonVersion) == "3" {
@@ -97,86 +201,49 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: setup}, env, onWarn, platform)
 			applyVarsAsMacros(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
-			for _, registration := range sources.registrations {
-				d.callConfMacro(ctx, modulePath, kind, language, yqlPythonUdfABI, env, onWarn, platform)
-				registration.apply(modulePath, d, env, onWarn)
+			if registrations := d.yqlPythonRegistrations; registrations != nil {
+				for _, registration := range registrations.items {
+					d.callConfMacro(ctx, modulePath, kind, language, yqlPythonUdfABI, env, onWarn, platform)
+					registration.apply(modulePath, d, env, onWarn)
+				}
+			}
+		case strAssert:
+			assertMacro(modulePath, args, env, onWarn)
+		case tokSuppressions.str():
+			if yqlSourceSuppressions(modulePath, args, env, onWarn) {
+				collect(kwGLOBAL_SRCS, args)
+			}
+		default:
+			if macro := conf.alias(name); macro != nil && stmtKindOf(name) == 0 && !baseMacro(name) && !dirStatement(name) && !handledMacroTokens[internTokMaybeSTR(name)] {
+				conf.macroCalls(macro, UnknownStmt{Raw: name, Args: args, Line: line}, env, &d.confMacroDepth, onWarn, modulePath, run)
+				conf.setGuard(env, macro, &d.setVars)
+			} else {
+				collect(name, args)
 			}
 		}
-
-		if d.yqlPythonUdf {
-			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: internStr("_ADD_YQL_UDF_DEPS_CONTRIB")}, env, onWarn, platform)
-		} else if d.yqlUdfShared {
-			d.peerdirs = append(d.peerdirs, internAnys(yqlUdfImplicitPeers())...)
-		}
-
-		collectStmts(ctx, modulePath, kind, language, []Stmt{
-			&SrcsStmt{Sources: sources.srcs},
-			&PeerdirStmt{Paths: sources.peers, Implicit: d.yqlPythonUdf},
-		}, env, d, onWarn, platform)
-
-		return
 	}
 
-	if !d.yqlPythonUdf {
-		collectStmts(ctx, modulePath, kind, language, []Stmt{
-			&UnknownStmt{Name: tokNoPlatform, Raw: tokNoPlatform.str()},
-			&SetStmt{Name: "NEED_PLATFORM_PEERDIRS", NameEnv: envNeedPlatformPeerdirs, Value: strNo, Plain: true},
-			&UnknownStmt{Name: tokDisable, Args: []ANY{strCommonLinkSettings.any()}},
-			&UnknownStmt{Name: tokAllocator, Raw: tokAllocator.str(), Args: []ANY{strFAKE.any()}},
-		}, env, d, onWarn, platform)
-	}
-
-	instance := ModuleInstance{Path: parseModulePathVFS(modulePath), Kind: kind, Language: language, Platform: platform}
-	prebuilt := path.Base(yqlPrebuiltOutput(instance, d).relString()) + ".prebuilt"
-
-	d.fromSandboxes = append(d.fromSandboxes, &FromSandboxStmt{
-		DeclSeq:    d.nextDeclSeq(),
-		ResourceId: internStr(d.yqlPrebuiltResource).any(), File: true,
-		ArchiveExtraction: ArchiveExtraction{
-			Executable: true, Prefix: ".",
-			Renames: []ANY{kwRESOURCE.any()}, OUTNoAutoFiles: []ANY{internStr(prebuilt).any()},
-		},
-	})
+	run(conf.program.specializeCall(name, args), args)
 }
 
-func selectYqlPrebuiltResource(modulePath string, env Environment, d *ModuleData) string {
-	if env.bool(envOPENSOURCE) || env.bool(envBuildYqlFromSources) {
-		return ""
-	}
-
-	variant := "DEFAULT"
-
-	switch sanitizer := env.string(envSANITIZER_TYPE); sanitizer {
-	case "":
-	case "address":
-		variant = "ASAN"
-	case "memory":
-		variant = "MSAN"
-	case "thread":
-		variant = "TSAN"
-	case "undefined":
-		variant = "UBSAN"
+func yqlSourceSuppressions(modulePath string, args []ANY, env Environment, onWarn func(Warn)) bool {
+	switch env.string(envSANITIZER_TYPE) {
+	case "leak", "address", "thread", "undefined":
 	default:
-		return ""
+		return false
 	}
 
-	name := path.Base(modulePath)
+	for _, arg := range args {
+		switch path.Base(arg.string()) {
+		case "asan.supp", "tsan.supp", "lsan.supp", "ubsan.supp":
+		default:
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Invalid suppression filename: " + arg.string() + " (any of the following is expected: ('asan.supp', 'tsan.supp', 'lsan.supp', 'ubsan.supp'))"})
 
-	if d.yqlUdfShared {
-		name = javaRealPrjName(modulePath, javaNameTwoDirs)
+			return false
+		}
 	}
 
-	if len(d.moduleStmt.Args) > 0 {
-		name = d.moduleStmt.Args[0].string()
-	}
-
-	resource := env.string(internEnv(strings.ToUpper(name) + "_RESOURCE_" + variant))
-
-	if resource == "" || resource == "None" {
-		return ""
-	}
-
-	return resource
+	return len(args) != 0
 }
 
 func yqlPrebuiltOutput(instance ModuleInstance, d *ModuleData) VFS {
@@ -210,7 +277,24 @@ func (e *EmitContext) genYqlPrebuiltTool() *ModuleEmitResult {
 }
 
 func (e *EmitContext) genYqlPrebuiltCopy(src, out VFS, globals []ResourceDecl, toolchainSbom bool) *ModuleEmitResult {
-	ctx, d, na := e.ctx, e.d, e.ctx.na
+	ref := e.emitYqlPrebuiltCopy(src, out, toolchainSbom)
+
+	result := &ModuleEmitResult{
+		ModuleStmtName: e.d.moduleStmt.Name, LDRef: ref, LDPath: ptr(out),
+		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals),
+	}
+
+	if !e.d.yqlUdfShared {
+		result.ARRef, result.ARPath, result.isPROGRAM = ref, ptr(out), true
+	}
+
+	e.ctx.memoPut(e.instance, result)
+
+	return result
+}
+
+func (e *EmitContext) emitYqlPrebuiltCopy(src, out VFS, toolchainSbom bool) NodeRef {
+	ctx, na := e.ctx, e.ctx.na
 
 	var refs []NodeRef
 
@@ -245,20 +329,7 @@ func (e *EmitContext) genYqlPrebuiltCopy(src, out VFS, globals []ResourceDecl, t
 		Env:      envVarsVCS, KV: &resourcesKV, Outputs: na.vfsList(out), Inputs: inputs, DepRefs: refs, Resources: usesPython3,
 	}
 
-	ref := e.emitModuleNode(NodeSpec{Node: node}, true)
-
-	result := &ModuleEmitResult{
-		ModuleStmtName: d.moduleStmt.Name, LDRef: ref, LDPath: ptr(out),
-		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals),
-	}
-
-	if !d.yqlUdfShared {
-		result.ARRef, result.ARPath, result.isPROGRAM = ref, ptr(out), true
-	}
-
-	ctx.memoPut(e.instance, result)
-
-	return result
+	return e.emitModuleNode(NodeSpec{Node: node}, true)
 }
 
 func isYqlPythonUdfModule(name TOK) bool {
@@ -320,6 +391,10 @@ type yqlPythonRegistration struct {
 	line     int
 }
 
+type yqlPythonRegistrations struct {
+	items []yqlPythonRegistration
+}
+
 func registerYqlPythonUdf(modulePath string, stmt UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) {
 	registration := yqlPythonRegistration{name: "CustomPython", line: stmt.Line}
 
@@ -353,8 +428,13 @@ func registerYqlPythonUdf(modulePath string, stmt UnknownStmt, d *ModuleData, en
 	}
 
 	if env.is(envYqlPrebuiltKind, strYqlPrebuiltPythonKind) {
-		if d.yqlPrebuilt != nil {
-			d.yqlPrebuilt.registrations = append(d.yqlPrebuilt.registrations, registration)
+		if d.yqlConfigEpilogue != 0 {
+			if d.yqlPythonRegistrations == nil {
+				d.yqlPythonRegistrations = &yqlPythonRegistrations{}
+			}
+
+			items := &d.yqlPythonRegistrations.items
+			*items = append(*items, registration)
 		}
 
 		return

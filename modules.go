@@ -162,8 +162,9 @@ type ModuleData struct {
 	yqlCurrent              bool
 	dynamicLink             bool
 	macroCalls              []UnknownStmt
-	yqlPrebuiltResource     string
-	yqlPrebuilt             *yqlPrebuiltSources
+	yqlConfigEpilogue       STR
+	yqlPrebuiltInput        VFS
+	yqlPythonRegistrations  *yqlPythonRegistrations
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt
@@ -1595,8 +1596,8 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
-	if d.yqlPrebuilt != nil && !d.yqlPythonUdf {
-		yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	if !d.yqlPythonUdf {
+		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	}
 
 	if entry := ctx.entryOf(d); entry != nil && entry.compileVariant != nil {
@@ -1727,15 +1728,21 @@ func multiStatement(name STR) bool {
 }
 
 func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, s Stmt, env Environment, onWarn func(Warn), platform *Platform) bool {
+	name := stmtMacroNameID(s)
+
+	if d.yqlConfigEpilogue != 0 && d.collectYqlAlias(ctx, modulePath, kind, language, s, env, onWarn, platform) {
+		return true
+	}
+
 	if v, ok := s.(*UnknownStmt); ok {
 		if policyDrops(d, v.macroName()) {
 			return false
 		}
-	} else if dropsMacro(d, modulePath, stmtMacroNameID(s), onWarn) {
+	} else if dropsMacro(d, modulePath, name, onWarn) {
 		return true
 	}
 
-	statement := platform.conf.statementKey(platform.conf.moduleAlias(d.confModule, stmtMacroNameID(s)))
+	statement := platform.conf.statementKey(platform.conf.moduleAlias(d.confModule, name))
 
 	if statement.parse {
 		d.deferGuard(platform, statement.name)
@@ -2097,9 +2104,9 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 
 	d.pending = d.pending[:0]
 
-	if d.yqlPrebuilt != nil {
+	if d.yqlPythonUdf {
 		// The Python plugin collects registrations before the prebuilt epilogue selects sources.
-		yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	}
 
 	d.interpreting = false
@@ -2536,7 +2543,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			} else {
 				env.setStringID(envModuleKind, configured.sub)
 			}
-			setupYqlModule(d, v.Name, env)
+			setupYqlModule(d, v.Name, env, platform.conf)
 			setupUdfBaseModule(v, d, env)
 			setupPythonDllModule(v, env)
 
@@ -2713,12 +2720,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if yql := d.yqlPrebuilt; yql != nil {
-				yql.srcs = append(yql.srcs, expandStmtTokens(v.Sources, env)...)
-
-				continue
-			}
-
 			if isPythonProtoModule(d) || d.multimodule == tokFbsLibrary && language == LangPy {
 				stmt := UnknownStmt{Name: tokPySrcs, Args: expandRootDeferredTokens(v.Sources, env, tokenExpandPathArguments)}
 
@@ -2808,12 +2809,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 		case *PeerdirStmt:
-			if yql := d.yqlPrebuilt; yql != nil {
-				yql.peers = append(yql.peers, expandStmtTokens(v.Paths, env)...)
-
-				continue
-			}
-
 			addInclNext := false
 
 			var fromID STR
@@ -6106,13 +6101,6 @@ func isYqlUdfStaticModule(name TOK) bool {
 	}
 
 	return false
-}
-
-func yqlUdfImplicitPeers() []string {
-	return []string{
-		"yql/essentials/public/udf",
-		"yql/essentials/public/udf/support",
-	}
 }
 
 func isPyLibraryType(name TOK) bool {

@@ -2964,10 +2964,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return result
 	}
 
-	if d.yqlPrebuiltResource != "" {
-		out := yqlPrebuiltOutput(instance, d)
-
-		return e.genYqlPrebuiltCopy(build(out.relString(), ".prebuilt"), out, resourceGlobalsClosure, false)
+	if d.yqlPrebuiltInput != 0 && (d.yqlUdfShared || d.moduleStmt.Name == tokYqlPrebuiltProgram) {
+		return e.genYqlPrebuiltCopy(d.yqlPrebuiltInput, yqlPrebuiltOutput(instance, d), resourceGlobalsClosure, false)
 	}
 
 	if isProgramModuleType(d.moduleStmt.Name) || isDllModuleType(d.moduleStmt.Name) {
@@ -3135,6 +3133,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		arRef = goRef
 		arPath = ptr(goPath)
+	} else if d.yqlPrebuiltInput != 0 {
+		out := buildJoined(instance.Path.relString(), arBaseName)
+
+		arRef = e.emitYqlPrebuiltCopy(d.yqlPrebuiltInput, out, false)
+		arPath = ptr(out)
 	} else if len(local.refs) > 0 && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 			arRef = e.emitCudaDeviceLink(arBaseName, local)

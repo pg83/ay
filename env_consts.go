@@ -49,7 +49,6 @@ var (
 	envBuildPython3Bin                        = internEnv("BUILD_PYTHON3_BIN")
 	envBuildRelease                           = internEnv("_BUILD_RELEASE")
 	envBuildSizeOptimized                     = internEnv("_BUILD_SIZE_OPTIMIZED")
-	envBuildYqlFromSources                    = internEnv("BUILD_YQL_FROM_SOURCES")
 	envCATBOOST_OPENSOURCE                    = internEnv("CATBOOST_OPENSOURCE")
 	envCAsCxxFlags                            = internEnv("C_AS_CXX_FLAGS")
 	envCC                                     = internEnv("CC")
