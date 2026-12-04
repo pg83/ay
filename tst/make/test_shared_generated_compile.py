@@ -235,11 +235,120 @@ END()
         self.explicit_generated_native_source("")
         self.assert_explicit_generated_native_source(self.graph(), "")
 
+    def test_go_event_registration_keeps_the_native_compile_in_cpp_scope(self):
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO GO_PROTO)
+SRCS(answer.ev)
+IF (MODULE_TAG == CPP_PROTO)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == GO_PROTO)
+    CFLAGS(-DOTHER_OWNER)
+ENDIF()
+END()
+""")
+        self.write("answer.ev", 'syntax = "proto2"; message Answer { optional int32 value = 1; }\n')
+        graph = self.graph()
+        generated = self.node(graph, "answer.ev.pb.cc")
+        compiled = self.node(graph, "answer.ev.pb.cc.o")
+        self.assertIn(generated["uid"], compiled["deps"])
+        flags = [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+                 if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}]
+        self.assertEqual(flags, ["-DNATIVE_OWNER"])
+
     def test_other_language_variant_can_name_a_generated_native_source_of_a_peer(self):
         self.explicit_generated_native_source("proto/")
         self.write("ya.make", f"PROGRAM()\nPEERDIR({PROJECT}/proto)\nSRCS(main.cpp)\nEND()\n")
         self.write("main.cpp", "int main() { return 0; }\n")
         self.assert_explicit_generated_native_source(self.graph(), "proto/")
+
+    def test_inherited_srcs_alias_can_submit_a_registered_source_through_a_specialization(self):
+        config = "build/conf/proto.conf"
+        prefix, descriptor = (self.root / config).read_text().split("module _DESC_PROTO:", 1)
+        old_alias = ".ALIASES=SRCS=_SRCS_NO_GLOBAL"
+        self.assertIn(old_alias, descriptor)
+        self.write_tree(config, prefix + "module _DESC_PROTO:" + descriptor.replace(
+            old_alias, ".ALIASES=SRCS=_FORWARD_SCHEMA_SOURCES", 1,
+        ) + """
+
+CLAIM_GENERATED_SOURCE=no
+
+macro _FORWARD_SCHEMA_SOURCES(GLOBAL[], Files...) {
+    SRCS($GLOBAL $Files)
+    _SELECT_SHARED_SOURCE($CLAIM_GENERATED_SOURCE $Files)
+}
+
+macro _SELECT_SHARED_SOURCE(Enabled, Files...) {
+}
+
+macro _SELECT_SHARED_SOURCE("no", Files...) {
+    SET(_SHARED_SOURCE_SKIPPED yes)
+}
+
+macro _SELECT_SHARED_SOURCE("yes", Files...) {
+    _REGISTER_SHARED_SOURCE(${suf=.pb.cc;noext:Files})
+}
+
+macro _REGISTER_SHARED_SOURCE(Files...) {
+    SRCS(${pre=${ARCADIA_BUILD_ROOT}/${MODDIR}/:Files})
+}
+""")
+        self.write("ya.make", "RECURSE(claim ignore)\n")
+        for directory, enabled in (("claim", "yes"), ("ignore", "no")):
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO DESC_PROTO)
+SET(CLAIM_GENERATED_SOURCE {enabled})
+IF (OS_LINUX)
+    IF (MODULE_TAG == CPP_PROTO)
+        CFLAGS(-DNATIVE_OWNER)
+    ELSEIF (MODULE_TAG == DESC_PROTO)
+        CFLAGS(-DOTHER_OWNER)
+    ENDIF()
+    SRCS(answer.proto)
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+
+        graph = self.graph()
+        for directory, owner in (("claim", "-DOTHER_OWNER"), ("ignore", "-DNATIVE_OWNER")):
+            with self.subTest(directory=directory):
+                self.assert_explicit_generated_native_source(graph, f"{directory}/", owner=owner)
+
+    def test_selected_extension_command_can_submit_a_registered_source_in_another_variant(self):
+        config = "build/internal/conf/project_specific/apphost.conf"
+        self.write_tree(config, (self.root / config).read_text() + """
+
+macro _COPY_SCHEMA_FOR_COMPILATION(File) {
+    .CMD=$COPY_CMD ${input=TEXT:File} ${norel;output;suf=.pb.cc;nopath;noext:File} ${hide;kv:"p CP"} ${hide;kv:"pc light-cyan"}
+}
+
+_COPY_SCHEMA_FOR_COMPILATION_CMD=$_COPY_SCHEMA_FOR_COMPILATION($SRC)
+""")
+        self.write("ya.make", "RECURSE(copy descriptor)\n")
+        for directory in ("copy", "descriptor"):
+            command = "    SET(_PROTO_CMDLINE $_COPY_SCHEMA_FOR_COMPILATION_CMD)" if directory == "copy" else ""
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO DESC_PROTO)
+SRCS(answer.proto)
+IF (MODULE_TAG == CPP_PROTO)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == DESC_PROTO)
+    CFLAGS(-DOTHER_OWNER)
+{command}
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+
+        graph = self.graph()
+        for directory, owner in (("copy", "-DOTHER_OWNER"), ("descriptor", "-DNATIVE_OWNER")):
+            with self.subTest(directory=directory):
+                self.assert_explicit_generated_native_source(graph, f"{directory}/", owner=owner)
 
     def test_explicit_generated_source_uses_the_same_owner_in_pic_and_non_pic(self):
         self.explicit_generated_native_source("proto/")
@@ -267,7 +376,7 @@ END()
 """)
         self.write(directory + "answer.proto", 'syntax = "proto3"; message Answer {}\n')
 
-    def assert_explicit_generated_native_source(self, graph, directory, suffix=".o"):
+    def assert_explicit_generated_native_source(self, graph, directory, suffix=".o", *, owner="-DOTHER_OWNER"):
         compiled = self.node(graph, directory + "answer.pb.cc" + suffix)
         source = f"$(B)/{PROJECT}/{directory}answer.pb.cc"
         generators = [node for node in graph["graph"]
@@ -277,7 +386,7 @@ END()
             arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
             if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}
         }
-        self.assertEqual(flags, {"-DOTHER_OWNER"})
+        self.assertEqual(flags, {owner})
 
     def test_configured_module_input_does_not_submit_an_extension_command(self):
         config = "build/internal/conf/project_specific/apphost.conf"
