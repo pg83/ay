@@ -452,6 +452,60 @@ class ExecutorTest(MakeTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.install / PROJECT / "result.txt").read_text(), "source root\n")
 
+    def test_sandbox_preserves_source_file_types_and_generated_inputs(self):
+        self.write("ya.make", (
+            "UNION(answer)\nCOPY_FILE(value.txt generated.txt)\n"
+            "RUN_PYTHON3(inspect.py ${BINDIR}/generated.txt "
+            "IN tools/run.sh tools/run.sh value.txt tools/alias.txt tools/hidden-link.txt "
+            "${BINDIR}/generated.txt STDOUT inputs.json)\n"
+            "EXPLICIT_OUTPUTS(${BINDIR}/inputs.json)\nEND()\n"
+        ))
+        self.write("value.txt", "declared value\n")
+        (self.project / "value.txt").chmod(0o640)
+        self.write("hidden.txt", "undeclared value\n")
+        self.write("tools/run.sh", "#!/bin/sh\nprintf 'runs\\n'\n")
+        (self.project / "tools/run.sh").chmod(0o751)
+        (self.project / "tools/alias.txt").symlink_to("../value.txt")
+        (self.project / "tools/hidden-link.txt").symlink_to("../hidden.txt")
+        self.write("inspect.py", (
+            "from pathlib import Path\nimport json, stat, subprocess, sys\n"
+            "root = Path(__file__).parent\n"
+            "value = root / 'value.txt'\n"
+            "alias = root / 'tools/alias.txt'\n"
+            "hidden = root / 'tools/hidden-link.txt'\n"
+            "tool = root / 'tools/run.sh'\n"
+            "info = value.lstat()\n"
+            "print(json.dumps({\n"
+            "    'inode': [info.st_dev, info.st_ino],\n"
+            "    'regular': stat.S_ISREG(info.st_mode),\n"
+            "    'mode': stat.S_IMODE(info.st_mode),\n"
+            "    'tool_mode': stat.S_IMODE(tool.lstat().st_mode),\n"
+            "    'runs': subprocess.check_output([tool], text=True),\n"
+            "    'link': str(alias.readlink()),\n"
+            "    'linked_contents': alias.read_text(),\n"
+            "    'hidden_link': str(hidden.readlink()),\n"
+            "    'hidden_target_visible': hidden.exists(),\n"
+            "    'generated': Path(sys.argv[1]).read_text(),\n"
+            "}))\n"
+        ))
+        result = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        staged = json.loads((self.install / PROJECT / "inputs.json").read_text())
+        original = (self.project / "value.txt").stat()
+        self.assertNotEqual(staged.pop("inode"), [original.st_dev, original.st_ino])
+        self.maxDiff = None
+        self.assertEqual(staged, {
+            "regular": True,
+            "mode": 0o640,
+            "tool_mode": 0o751,
+            "runs": "runs\n",
+            "link": "../value.txt",
+            "linked_contents": "declared value\n",
+            "hidden_link": "../hidden.txt",
+            "hidden_target_visible": False,
+            "generated": "declared value\n",
+        })
+
     def test_cache_restoration_across_filesystems_uses_symlinks(self):
         if not os.path.isdir("/dev/shm"):
             self.skipTest("requires a second filesystem for the content cache")
