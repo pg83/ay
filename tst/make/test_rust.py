@@ -4,6 +4,7 @@ from tst.make.lib import MakeTest
 
 class RustTest(MakeTest):
     project_name = upstream_rust.PROJECT
+    templates = ("config.h.in", "MANIFEST.in")
 
     def setUp(self):
         super().setUp()
@@ -16,6 +17,18 @@ class RustTest(MakeTest):
     def crate(self, directory, name, macros="", module="CRATE"):
         self.write(f"{directory}/ya.make", f"{module}({name})\n{macros}\nEND()\n")
         self.write(f"{directory}/src/lib.rs", "pub fn answer() -> u32 { 42 }\n")
+
+    def crate_with_text_inputs(self):
+        self.crate("leaf", "leaf", "CRATE_INPUTS(config.h.in MANIFEST.in data.txt)")
+        self.write("leaf/config.h.in", '#include "private.h"\n#define ANSWER @ANSWER@\n')
+        self.write("leaf/private.h", "#define PRIVATE 1\n")
+        self.write("leaf/MANIFEST.in", "include *.toml\n")
+        self.write("leaf/data.txt", "42\n")
+
+    def assert_leaf_inputs(self, node, *files):
+        prefix = f"$(S)/{self.project_name}/leaf/"
+        inputs = {path.removeprefix(prefix) for path in node["inputs"] if path.startswith(prefix)}
+        self.assertEqual(inputs, set(files), node["outputs"][0])
 
     def args(self, node):
         return [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)")
@@ -130,17 +143,74 @@ CRATE_BUILD_TOOL(HELPER {self.project_name}/tool)
 
     def test_direct_template_inputs(self):
         self.consumer("top")
-        self.crate("leaf", "leaf", "CRATE_INPUTS(config.h.in data.txt)")
-        self.write("leaf/config.h.in", "#define ANSWER @ANSWER@\n")
-        self.write("leaf/data.txt", "42\n")
+        self.crate_with_text_inputs()
         self.crate("middle", "middle", f"PEERDIR({self.project_name}/leaf)")
         self.crate("top", "top", f"PEERDIR({self.project_name}/middle)")
         graph = self.graph()
+        leaf = self.node(graph, "leaf/libleaf.a")
         middle = self.node(graph, "middle/libmiddle.a")
         top = self.node(graph, "top/libtop.a")
-        self.assertIn(f"$(S)/{self.project_name}/leaf/config.h.in", middle["inputs"])
-        self.assertNotIn(f"$(S)/{self.project_name}/leaf/config.h.in", top["inputs"])
-        self.assertNotIn(f"$(S)/{self.project_name}/leaf/data.txt", middle["inputs"])
+        self.assert_leaf_inputs(leaf, "src/lib.rs", "data.txt", *self.templates)
+        self.assert_leaf_inputs(middle, *self.templates)
+        self.assert_leaf_inputs(top)
+        self.assertIn(leaf["uid"], top["deps"])
+
+    def test_native_link_inputs_from_rust_peers(self):
+        self.crate_with_text_inputs()
+        self.write("ya.make", "RECURSE(direct indirect rust_indirect)\n")
+        self.write("bridge/ya.make", f"LIBRARY(bridge)\nSRCS(bridge.cpp)\nPEERDIR({self.project_name}/leaf)\nEND()\n")
+        self.write("bridge/bridge.cpp", "int answer() { return 42; }\n")
+        for directory, peer in (("direct", "leaf"), ("indirect", "bridge")):
+            self.write(f"{directory}/ya.make",
+                       f"PROGRAM({directory})\nSRCS(main.cpp)\nPEERDIR({self.project_name}/{peer})\nEND()\n")
+            self.write(f"{directory}/main.cpp", "int main() { return 0; }\n")
+        self.crate("rust_indirect", "indirect", f"PEERDIR({self.project_name}/bridge)")
+        graph = self.graph()
+        leaf = self.node(graph, "leaf/libleaf.a")
+        self.assert_leaf_inputs(self.node(graph, "bridge/libbridge.a"))
+        for output, files in (("direct/direct", self.templates), ("indirect/indirect", ()),
+                              ("rust_indirect/libindirect.a", ())):
+            with self.subTest(output=output):
+                node = self.node(graph, output)
+                self.assertIn(leaf["uid"], node["deps"])
+                self.assert_leaf_inputs(node, *files)
+
+    def test_python_peers_do_not_export_rust_template_inputs(self):
+        self.crate_with_text_inputs()
+        self.write("binding/ya.make", f"PY3_LIBRARY()\nPY_REGISTER(test_binding)\nPEERDIR({self.project_name}/leaf)\nEND()\n")
+        self.write("facade/ya.make", f"PY3_LIBRARY()\nPY_SRCS(facade.py)\nPEERDIR({self.project_name}/binding)\nEND()\n")
+        self.write("facade/facade.py", "VALUE = 42\n")
+        self.write("ya.make", f"PY3_PROGRAM(consumer)\nPY_SRCS(MAIN main.py)\nPEERDIR({self.project_name}/facade)\nEND()\n")
+        self.write("main.py", "print(42)\n")
+        graph = self.graph()
+        leaf = self.node(graph, "leaf/libleaf.a")
+        link = self.node(graph, "consumer")
+        self.assertIn(leaf["uid"], link["deps"])
+        self.assert_leaf_inputs(link)
+
+    def test_generator_inputs_from_rust_archive(self):
+        self.crate_with_text_inputs()
+        archive = f"${{ARCADIA_BUILD_ROOT}}/{self.project_name}/leaf/libleaf.a"
+        self.write("ya.make", f"""PROGRAM(consumer)
+RUN_PYTHON3(generate.py {archive} generated.cpp IN {archive} OUT generated.cpp)
+PEERDIR({self.project_name}/leaf)
+END()
+""")
+        self.write("generate.py", """from pathlib import Path
+import sys
+
+with open(sys.argv[1], 'rb') as archive:
+    assert archive.read(8) == b'!<arch>\\n'
+Path(sys.argv[2]).write_text('int main() { return 0; }\\n')
+""")
+        graph = self.graph()
+        leaf = self.node(graph, "leaf/libleaf.a")
+        generated = self.node(graph, "generated.cpp")
+        compiled = self.node(graph, "generated.cpp.o")
+        self.assertIn(leaf["uid"], generated["deps"])
+        self.assertIn(generated["uid"], compiled["deps"])
+        self.assert_leaf_inputs(compiled)
+        self.assert_leaf_inputs(generated, *self.templates)
 
     def test_memory_sanitizer_runtime_peer(self):
         self.host_fixture()
