@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -510,7 +509,12 @@ func (p *Platform) allowPeer(from, to STR, onWarn func(Warn)) bool {
 		return true
 	}
 
-	onWarn(Warn{Kind: WarnModuleFailed, Message: fmt.Sprintf("PEERDIR from %s to %s is prohibited by peerdir policy and skipped", from.string(), to.string())})
+	onWarn(Warn{
+		Kind:  WarnModuleFailed,
+		Where: makeFileWhere(from.string()),
+		Error: "[[alt1]]PEERDIR[[rst]] from [[imp]]$S/" + from.string() + "[[rst]] to [[imp]]$S/" + to.string() +
+			"[[rst]] is prohibited by peerdir policy and skipped.\nSee https://docs.yandex-team.ru/ya-make/manual/common/peerdir_rules#policy for details",
+	})
 
 	return false
 }

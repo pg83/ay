@@ -163,9 +163,7 @@ type ModuleData struct {
 	dynamicLink             bool
 	macroCalls              []UnknownStmt
 	yqlPrebuiltResource     string
-	yqlPrebuiltAliases      bool
-	yqlSourceSrcs           []ANY
-	yqlSourcePeers          []ANY
+	yqlPrebuilt             *yqlPrebuiltSources
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt
@@ -1588,7 +1586,10 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
-	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+
+	if d.yqlPrebuilt != nil && !d.yqlPythonUdf {
+		yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	}
 
 	if d.nots != nil {
 		if d.confModule != nil {
@@ -2077,6 +2078,12 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 	}
 
 	d.pending = d.pending[:0]
+
+	if d.yqlPrebuilt != nil {
+		// The Python plugin collects registrations before the prebuilt epilogue selects sources.
+		yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	}
+
 	d.interpreting = false
 }
 
@@ -2656,8 +2663,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if d.yqlPrebuiltAliases {
-				d.yqlSourceSrcs = append(d.yqlSourceSrcs, expandStmtTokens(v.Sources, env)...)
+			if yql := d.yqlPrebuilt; yql != nil {
+				yql.srcs = append(yql.srcs, expandStmtTokens(v.Sources, env)...)
 
 				continue
 			}
@@ -2751,8 +2758,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 		case *PeerdirStmt:
-			if d.yqlPrebuiltAliases {
-				d.yqlSourcePeers = append(d.yqlSourcePeers, expandStmtTokens(v.Paths, env)...)
+			if yql := d.yqlPrebuilt; yql != nil {
+				yql.peers = append(yql.peers, expandStmtTokens(v.Paths, env)...)
 
 				continue
 			}
@@ -3562,9 +3569,9 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 		return ModuleUnit{Type: name, Tag: unitTagPy3, HashTag: unitTagPy3Native, CCTag: tagPy3Native, ObjSuf: tagPy3, ARPrefix: "libpy3c", GlobalARTag: tagPy3NativeGlobal, SbomLang: unitSbomCpp}
 	case tokYqlPrebuiltTool, tokNotsBundleRunner:
 		return ModuleUnit{Type: tokPrebuiltProgram, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
-	case tokYqlPythonUdf:
+	case tokYqlPythonUdf, tokPrebuiltYqlPythonUdf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy2, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy2}
-	case tokYqlPython3Udf:
+	case tokYqlPython3Udf, tokPrebuiltYqlPython3Udf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy3, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy3}
 	case tokYqlUdf, tokYqlUdfContrib:
 		if kind != KindLib {
@@ -4354,7 +4361,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokProtoToNamespace:
 		collectProtoToNamespace(fs, modulePath, v, d, env, onWarn)
 	case tokRegisterYqlPythonUdf:
-		registerYqlPythonUdf(fs, modulePath, v, d, env, onWarn)
+		registerYqlPythonUdf(modulePath, v, d, env, onWarn)
 	case tokClangWarnings:
 		args := expandStmtTokens(v.Args, env)
 
