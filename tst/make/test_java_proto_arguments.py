@@ -138,6 +138,22 @@ class JavaProtoArgumentsTest(MakeTest):
                 if name == "gen":
                     self.assertIn(self.node(graph, "schema/gen.proto")["uid"], node["deps"])
 
+    def test_prefixed_outputs_keep_each_proto_directory(self):
+        self.edit_protoc_command(lambda cmd: cmd.replace(
+            "norel;output;suf=.jsrc", "norel;output;pre=generated/;suf=.jsrc",
+        ))
+        self.schema("SRCS(first/detail.proto second/detail.proto)")
+        self.write("schema/first/detail.proto", 'syntax = "proto3"; package e2e; message First {}\n')
+        self.write("schema/second/detail.proto", 'syntax = "proto3"; package e2e; message Second {}\n')
+        graph = self.graph()
+        for directory in ("first", "second"):
+            with self.subTest(directory=directory):
+                name = f"{directory}/generated/detail"
+                node, _, args = self.protoc_command(graph, name)
+                output = f"$(B)/{PROJECT}/schema/{name}.jsrc"
+                self.assertEqual(args[args.index("--tar-output") + 1], output)
+                self.assertIn(f"$(S)/{PROJECT}/schema/{directory}/detail.proto", node["inputs"])
+
     def test_appends_preserve_order_and_duplicates(self):
         self.schema(
             "SET(PROTO_OPTION first)\n"
