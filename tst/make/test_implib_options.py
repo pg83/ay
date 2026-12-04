@@ -59,10 +59,10 @@ class ImplibOptionsTest(MakeTest):
         self.write("shared/ya.make", "DLL(answer)\nSRCS(answer.cpp)\nEND()\n")
         self.write("shared/answer.cpp", 'extern "C" int answer() { return 42; }\n')
 
-    def write_import_library_pair(self, bundled_options=""):
+    def write_import_library_pair(self, bundled_options="", later=""):
         self.write("ya.make", "LIBRARY(imports)\nGENERATE_IMPLIB(external /usr/lib/libexternal.so)\n"
                    f"GENERATE_IMPLIB(answer libanswer.so FROM_BUNDLE {bundled_options})\n"
-                   f"BUNDLE({PROJECT}/shared NAME libanswer.so)\nEND()\n")
+                   f"BUNDLE({PROJECT}/shared NAME libanswer.so)\n{later}END()\n")
         self.write_bundled_dll()
 
     def assert_bundle_input(self, graph, generated):
@@ -139,9 +139,9 @@ class ImplibOptionsTest(MakeTest):
             f'$IF(${{empty:SONAME}} THEN {IMPLIB_TOOL} '
             f'ELSE $IF(${{not;empty:SONAME}} THEN ${{tool:"{PROJECT}/generator"}})) '
             f'{IMPLIB_OPTIONS} $IF(${{empty:SONAME}} ELSE ${{pre=--library-load-name :SONAME}} '
-            '${hide;input:"symbols.txt"})',
+            '${hide;input:"symbols.txt"} ${hide;input:"symbols.list"})',
         )
-        self.write_import_library_pair("SONAME libanswer.so.1")
+        self.write_import_library_pair("SONAME libanswer.so.1", "COPY_FILE(symbols.txt symbols.list)\n")
         graph = self.graph()
         external = self.node(graph, "libexternal.so.init.c")
         bundled = self.node(graph, "libanswer.so.init.c")
@@ -151,7 +151,12 @@ class ImplibOptionsTest(MakeTest):
         self.assertEqual(self.implib_args(graph, bundled, tool), [
             tool, *self.option_args(), "--library-load-name", "libanswer.so.1", f"$(B)/{PROJECT}/libanswer.so",
         ])
-        self.assertCountEqual(bundled["inputs"], [tool, f"$(S)/{PROJECT}/symbols.txt", f"$(B)/{PROJECT}/libanswer.so"])
+        self.assertCountEqual(bundled["inputs"], [
+            tool, f"$(S)/{PROJECT}/symbols.txt", f"$(B)/{PROJECT}/symbols.list", f"$(B)/{PROJECT}/libanswer.so",
+        ])
+        copied = self.node(graph, "symbols.list")
+        self.assertIn(copied["uid"], bundled["deps"])
+        self.assertNotIn(copied["uid"], external["deps"])
         self.assert_bundle_input(graph, bundled)
 
     def test_import_library_conditional_can_be_part_of_an_argument(self):
