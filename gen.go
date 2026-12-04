@@ -163,6 +163,7 @@ type ModuleEmitResult struct {
 	InducedDeps                     []TypedInclude
 	ModuleStmtName                  TOK
 	persisted                       bool
+	moduleTag                       STR
 	DescClosure                     []DescProtoPeer
 	ResourceGlobalClosure           []ResourceDecl
 	privateResourceGlobals          []ResourceDecl
@@ -1456,11 +1457,15 @@ func newModuleScanContext(ctx *GenCtx, instance ModuleInstance, d *ModuleData, c
 	return scanCtx
 }
 
-func genModule(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
+func genModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 	if instance.Peer != 0 {
 		return genRequestedPeer(ctx, instance)
 	}
 
+	return genConfiguredModule(ctx, instance, 0)
+}
+
+func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *ModuleEmitResult) {
 	at := ctx.enterExport()
 
 	defer func() { ctx.leaveExport(at, result) }()
@@ -1473,7 +1478,11 @@ func genModule(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) 
 
 		defer func() { ctx.warningSink = parent }()
 
-		r := genModuleRecover(ctx, instance)
+		r := genModuleRecover(ctx, instance, peerTags)
+
+		if r == nil {
+			return nil
+		}
 
 		if len(warnings.own) != 0 || len(warnings.dependencies) != 0 {
 			if r.deferredWarnings != nil {
@@ -1493,13 +1502,18 @@ func genModule(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) 
 	var r *ModuleEmitResult
 
 	if ctx.keepGoing {
-		r = genModuleRecover(ctx, instance)
+		r = genModuleRecover(ctx, instance, peerTags)
 	} else {
-		r = genModuleImpl(ctx, instance)
-		persistResult(ctx, instance, r)
+		r = genModuleImpl(ctx, instance, peerTags)
+
+		if r != nil {
+			persistResult(ctx, instance, r)
+		}
 	}
 
-	ctx.consumeModuleWarnings(r)
+	if r != nil {
+		ctx.consumeModuleWarnings(r)
+	}
 
 	return r
 }
@@ -1514,13 +1528,15 @@ func (ctx *GenCtx) consumeModuleWarnings(result *ModuleEmitResult) {
 	}
 }
 
-func genModuleRecover(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
+func genModuleRecover(ctx *GenCtx, instance ModuleInstance, peerTags STR) *ModuleEmitResult {
 	var r *ModuleEmitResult
 
 	exc := try(func() {
-		r = genModuleImpl(ctx, instance)
+		r = genModuleImpl(ctx, instance, peerTags)
 
-		persistResult(ctx, instance, r)
+		if r != nil {
+			persistResult(ctx, instance, r)
+		}
 	})
 
 	if exc != nil {
@@ -1550,8 +1566,12 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 	return genModule(ctx, instance)
 }
 
-func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
+func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *ModuleEmitResult) {
 	if existing := ctx.memoGet(instance); existing != nil {
+		if existing.ModuleStmtName != 0 && !existing.excluded && !ctx.matchesPeerTag(peerTags, existing.moduleTag) {
+			return nil
+		}
+
 		return existing
 	}
 
@@ -1640,6 +1660,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	defer func() {
 		if result != nil && frame.entry.redirect == moduleEntered {
 			if result.java == nil {
+				result.moduleTag = frame.d.unit.HashTag
 				result.peerPolicies = frame.d.peerPolicies
 			}
 
@@ -1683,7 +1704,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		return result
 	case moduleReentered:
-		r := genModule(ctx, frame.entry.target)
+		r := genConfiguredModule(ctx, frame.entry.target, peerTags)
+
+		if r == nil {
+			return nil
+		}
 
 		if frame.entry.fatAsLibrary && frame.entry.target.Platform != instance.Platform && r.ARPath != nil {
 			if instance.Demand == demandLinked && ctx.warningSink == nil {
@@ -1760,6 +1785,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		ctx.memoPut(instance, result)
 
 		return result
+	}
+
+	if d.moduleStmt != nil && !ctx.matchesPeerTag(peerTags, d.unit.HashTag) {
+		ctx.generatedModules--
+
+		return nil
 	}
 
 	if moduleName == tokSandboxTask && instance.Kind == KindBin && env.is(envFAIL_PY2, strYes) {
@@ -2058,6 +2089,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			peerInstance.Peer |= peerOptional
 		} else if slices.Contains(d.explicitPeers, peerVFS.rel().any()) {
 			peerInstance.Peer |= peerExplicit
+
+			if !d.unit.HashTag.isEmpty() && peerInstance.PeerTags != 0 {
+				peerInstance.Peer |= peerCheckStandaloneTag
+			}
 		}
 
 		explicit := kind == peerKindUserPeer && peerInstance.Peer&peerExplicit != 0

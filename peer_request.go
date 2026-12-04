@@ -12,6 +12,7 @@ const (
 	peerOptional
 	peerExplicit
 	peerAllowNonLibrary
+	peerCheckStandaloneTag
 )
 
 func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
@@ -188,6 +189,12 @@ func (ctx *GenCtx) resolvePeerInstance(request ModuleInstance, declaration *Modu
 
 	peer = ctx.finishPeerInstance(peer, rules, name)
 
+	// ymake checks tags on standalone providers only for explicit peers of
+	// tagged consumers. Multimodule selection checks tags separately.
+	if rules&peerCheckStandaloneTag != 0 {
+		return peer, genConfiguredModule(ctx, peer, request.PeerTags)
+	}
+
 	return peer, genModule(ctx, peer)
 }
 
@@ -273,4 +280,16 @@ func (ctx *GenCtx) peerTagSet(tags STR) []STR {
 	ctx.peerTagSets[tags] = set
 
 	return set
+}
+
+func (ctx *GenCtx) matchesPeerTag(tags STR, tag STR) bool {
+	if tags == 0 {
+		return true
+	}
+
+	if tag.isEmpty() {
+		tag = strEmptyTag
+	}
+
+	return slices.Contains(ctx.peerTagSet(tags), tag)
 }
