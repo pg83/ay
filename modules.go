@@ -1780,12 +1780,6 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 	}
 
 	for _, call := range d.confModule.dirs {
-		if call.name == tokPyProgramPlugin.str() {
-			d.deferStmt(ctx, modulePath, kind, language, &UnknownStmt{Name: tokPyProgramPlugin, Raw: call.name}, env, onWarn, platform)
-
-			continue
-		}
-
 		text := call.args
 
 		if strHasDollar(text.any()) {
@@ -1794,7 +1788,7 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 
 		args := platform.conf.state.macroArgs(text)
 		name := platform.conf.program.specializeCall(call.name, args)
-		if dirStatement(name) || name == strAddCheckPyImports {
+		if moduleBodyStatement(name) {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform)
 		} else if platform.conf.program.expandBodies.has(uint32(name)) {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, platform.conf.alias(name), args, env, onWarn, platform)
@@ -1809,12 +1803,19 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 				return
 			}
 
-			if dirStatement(callee) || callee == strAddCheckPyImports {
+			if moduleBodyStatement(callee) {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
 			} else if platform.conf.program.expandBodies.has(uint32(callee)) {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, platform.conf.alias(callee), args, env, onWarn, platform)
 			}
 		})
+
+		return
+	}
+
+	if name == tokPyProgramPlugin.str() {
+		// The plugin reads the module variables after the makefile is parsed.
+		d.deferStmt(ctx, modulePath, kind, language, &UnknownStmt{Name: tokPyProgramPlugin, Raw: name, Args: args}, env, onWarn, platform)
 
 		return
 	}

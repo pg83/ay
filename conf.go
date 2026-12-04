@@ -1533,10 +1533,10 @@ func (p *confProgram) markMacroBodies() {
 			continue
 		}
 
-		dirs, policy := false, false
+		body, policy := false, false
 
 		for _, call := range macro.calls {
-			dirs = dirs || dirStatement(call.name)
+			body = body || moduleBodyStatement(call.name)
 			policy = policy || call.name == strPeerPolicy
 			if outputBindingAssignment(call.name) {
 				for key := range strings.FieldsSeq(call.args.string()) {
@@ -1548,7 +1548,7 @@ func (p *confProgram) markMacroBodies() {
 			}
 		}
 
-		if dirs {
+		if body {
 			p.expandBodies.add(uint32(name))
 		}
 
@@ -1690,7 +1690,7 @@ func (p *confProgram) markPeerPolicyCallers(pending []STR) {
 }
 
 func (p *confProgram) callNeedsExpansion(name STR) bool {
-	return name == strAddCheckPyImports || p.expandBodies.has(uint32(name)) || p.dispatchCalls.has(uint32(name))
+	return moduleBodyStatement(name) || p.expandBodies.has(uint32(name)) || p.dispatchCalls.has(uint32(name))
 }
 
 func (t *confTables) build() {
@@ -2021,16 +2021,8 @@ func (t *confTables) bodyDirs(module *confModule) []ConfMacroCall {
 
 	for i := len(chain) - 1; i >= 0; i-- {
 		for _, call := range chain[i].body {
-			switch {
-			case call.name == tokPyProgramPlugin.str():
+			if call.name != strGhostPeerdir && !module.limits.ignored.has(call.name) && t.program.callNeedsExpansion(call.name) {
 				dirs = append(dirs, call)
-			case call.name == strGhostPeerdir || module.limits.ignored.has(call.name):
-			case dirStatement(call.name):
-				dirs = append(dirs, call)
-			default:
-				if t.program.callNeedsExpansion(call.name) {
-					dirs = append(dirs, call)
-				}
 			}
 		}
 	}
@@ -2654,6 +2646,10 @@ func dirStatement(name STR) bool {
 	}
 
 	return false
+}
+
+func moduleBodyStatement(name STR) bool {
+	return dirStatement(name) || name == strAddCheckPyImports || name == tokPyProgramPlugin.str()
 }
 
 func builtinStatement(name STR) bool {
