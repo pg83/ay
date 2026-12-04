@@ -1,6 +1,18 @@
 import json
+import re
 
+from tst.make.arcmount import ArcMount
 from tst.make.lib import MakeTest, PROJECT
+
+
+ADS_STYLE_CONF = "build/internal/conf/project_specific/ads.conf"
+LINT_FIELDS = "build/plugins/_dart_fields.py"
+LINT_CONSTANTS = "build/plugins/lib/test_const/__init__.py"
+
+
+def lint_option(node, flag):
+    args = next(cmd["cmd_args"] for cmd in node["cmds"] if "run_custom_lint" in cmd["cmd_args"])
+    return [value.replace("$(SOURCE_ROOT)", "$(S)") for option, value in zip(args, args[1:]) if option == flag]
 
 
 class MapsStyleGraphsTest(MakeTest):
@@ -44,11 +56,158 @@ class MapsStyleGraphsTest(MakeTest):
         self.write("answer.cpp", "int answer() { return 42; }\n")
         graph = self.graph("-t")
         node = self.node(graph, "test-results/clang_format_18_vanilla/meta.json")
-        args = [arg for command in node["cmds"] for arg in command["cmd_args"]]
-        self.assertTrue(any("custom_clang_format_bin=clang-format" in arg for arg in args))
+        self.assertEqual(lint_option(node, "--extra-param"), [
+            "custom_clang_format=maps/tools/clang-format", "custom_clang_format_bin=clang-format",
+        ])
+
+
+class YtCppStyleGraphsTest(MakeTest):
+    project_name = "yabs__ay_e2e__"
+
+    def setUp(self):
+        super().setUp()
+        self.write("format/.clang-format", "BasedOnStyle: WebKit\n")
+        self.style = f"SET(MODULE_COMMON_CONFIGS_DIR {self.project_name}/format)\nSTYLE_CPP_YT(CONFIG_TYPE .clang-format)\n"
+
+    def assert_tool(self, graph, module, artifact, params):
+        prefix = f"{module}/" if module else ""
+        module_path = f"{self.project_name}/{module}" if module else self.project_name
+        node = self.node(graph, prefix + "test-results/clang_format_yt/meta.json")
+        self.assertEqual(lint_option(node, "--config"), [f"$(S)/{self.project_name}/format/.clang-format"])
+        with self.subTest(field="parameters"):
+            self.assertEqual(lint_option(node, "--extra-param"), params)
+        with self.subTest(field="tool dependency"):
+            self.assertEqual(lint_option(node, "--depends"), sorted([module_path, artifact]))
+            producers = [candidate for candidate in graph["graph"] if f"$(B)/{artifact}" in candidate["outputs"]]
+            self.assertEqual(len(producers), 1, artifact)
+            self.assertIn(producers[0]["uid"], node["deps"])
+        return node
+
+    def test_yt_style_uses_upstream_dependency(self):
+        self.write("ya.make", f"LIBRARY()\nSRCS(answer.cpp)\n{self.style}END()\n")
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        graph = self.graph("-t")
+        packaged = "ads/core/tools/clang_format"
+        if (self.root / packaged / "ya.make").is_file():
+            self.assert_tool(graph, "", f"{packaged}/core-tools-clang_format.final.pkg.fake", [
+                f"custom_clang_format={packaged}", "custom_clang_format_bin=clang-format",
+            ])
+        else:
+            compiled = "ads/core/contrib/libs/clang16/tools/clang-format"
+            self.assert_tool(graph, "", f"{compiled}/clang-format", [f"custom_clang_format={compiled}"])
+
+    def test_configured_tool_dependency_and_parameters_reach_cpp_and_java(self):
+        conf = (self.root / ADS_STYLE_CONF).read_text()
+        conf, changes = re.subn(r"(?m)^    _ADD_CPP_LINTER_CHECK\(.*\)$", "    E2E_FORMAT_CHECK($CONFIG_TYPE)", conf)
+        self.assertEqual(changes, 1)
+        self.write_tree(ADS_STYLE_CONF, conf + """
+macro E2E_FORMAT_CHECK(Type) {
+    _ADD_CPP_LINTER_CHECK(NAME clang_format_yt WRAPPER_SCRIPT tools/cpp_style_checker/wrapper.py DEPENDS $E2E_FORMAT_TOOL CONFIG_TYPE $Type EXTRA_PARAMS custom_clang_format=$E2E_FORMAT_TOOL custom_clang_format_bin=$E2E_FORMAT_BIN mode=strict)
+}
+""")
+        self.write("ya.make", "RECURSE(cpp java)\n")
+        self.write("cpp/answer.cpp", "int answer() { return 42; }\n")
+        self.write("java/Answer.java", "public class Answer {}\n")
+        self.write("java/answer.h", "#pragma once\n")
+        modules = {
+            "cpp": ("LIBRARY()\nSRCS(answer.cpp)\n", "answer.cpp"),
+            "java": ("JAVA_LIBRARY(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Answer.java)\n", "answer.h"),
+        }
+        for module, (declaration, _) in modules.items():
+            tool = f"tool-{module}"
+            name = f"format-{module}"
+            self.write(f"{module}/ya.make", declaration + f"SET(E2E_FORMAT_TOOL {self.project_name}/{tool})\n"
+                       f"SET(E2E_FORMAT_BIN {name})\n" + self.style + "END()\n")
+            self.write(f"{tool}/ya.make", f"PROGRAM({name})\nSRCS(main.cpp)\nEND()\n")
+            self.write(f"{tool}/main.cpp", "int main() { return 0; }\n")
+        graph = self.graph("-t")
+        for module, (_, file) in modules.items():
+            with self.subTest(module=module):
+                tool = f"{self.project_name}/tool-{module}"
+                name = f"format-{module}"
+                params = [f"custom_clang_format={tool}", f"custom_clang_format_bin={name}", "mode=strict"]
+                node = self.assert_tool(graph, module, f"{tool}/{name}", params)
+                self.assertIn(f"$(S)/{self.project_name}/{module}/{file}", node["inputs"])
+
+
+class WebfreshCppStylePolicyTest(MakeTest):
+    project_name = "quality/webfresh__ay_e2e__"
+
+    def test_custom_path_uses_configured_prefixes(self):
+        project = self.project_name
+        self.write("ya.make", f"LIBRARY()\nSRCS(answer.cpp)\nSET(CPP_LINTERS_DEFAULT_CONFIGS {project}/configs.json)\nSTYLE_CPP_MAPS()\nEND()\n")
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        self.write("configs.json", json.dumps({"clang_format_18_vanilla": project + "/.clang-format"}))
+        self.write(".clang-format", "BasedOnStyle: WebKit\n")
+        policy = (self.root / LINT_FIELDS).read_text().split("_CUSTOM_CLANG_FORMAT_ALLOWED_PATHS = (", 1)[1].split(")", 1)[0]
+        result = self.make("-t")
+        if "quality/webfresh" in policy:
+            node = self.node(self.read_graph(result), "test-results/clang_format_18_vanilla/meta.json")
+            self.assertEqual(lint_option(node, "--config"), [f"$(S)/{project}/.clang-format"])
+            self.assertIn("maps/tools/clang-format/maps-tools-clang-format.final.pkg.fake", lint_option(node, "--depends"))
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("custom clang-format is not allowed", result.stderr.lower())
+            self.assertIn(project, result.stderr)
+
+
+class CppStylePolicyEditTest(MakeTest):
+    tree_index_compared = False
+
+    def test_prefix_edits_change_the_verdict_with_a_warm_tree_index(self):
+        self.write("ya.make", f"LIBRARY()\nSRCS(answer.cpp)\nSET(CPP_LINTERS_DEFAULT_CONFIGS {PROJECT}/configs.json)\nSTYLE_CPP_MAPS()\nEND()\n")
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        self.write("configs.json", json.dumps({"clang_format_18_vanilla": PROJECT + "/.clang-format"}))
+        self.write(".clang-format", "BasedOnStyle: WebKit\n")
+        original = (self.root / LINT_FIELDS).read_text()
+        self.write_tree(LINT_FIELDS, original)
+        flags = ["-t"]
+        env = {}
+        if self.backend == "ay":
+            mount = ArcMount(self.root, self.work)
+            mount.commit(self.project)
+            mount.edit(self.root, self.root / LINT_FIELDS)
+            flags += ["--tree-index", str(self.work / "index")]
+            env = {**mount.environment, "AY_TREE_READS": "1"}
+
+        def assert_denied():
+            result = self.make(*flags, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("custom clang-format is not allowed", result.stderr.lower())
+
+        assert_denied()
+        assignment = "_CUSTOM_CLANG_FORMAT_ALLOWED_PATHS = ("
+        self.assertIn(assignment, original)
+        self.write_tree(LINT_FIELDS, original.replace(assignment, assignment + f'\n        "{PROJECT}",', 1))
+        if self.backend == "ay":
+            mount.edit(self.root, self.root / LINT_FIELDS)
+        for _ in range(2):
+            result = self.make(*flags, env=env)
+            node = self.node(self.read_graph(result), "test-results/clang_format_18_vanilla/meta.json")
+            self.assertIn("custom_clang_format_bin=clang-format", lint_option(node, "--extra-param"))
+        if self.backend == "ay":
+            self.assertNotIn(f"tree: read {LINT_FIELDS}", result.stderr)
+        self.write_tree(LINT_FIELDS, original)
+        if self.backend == "ay":
+            mount.edit(self.root, self.root / LINT_FIELDS)
+        assert_denied()
 
 
 class StyleGraphsTest(MakeTest):
+    def test_cpp_style_uses_configured_global_resources(self):
+        constants = (self.root / LINT_CONSTANTS).read_text()
+        constants, changes = re.subn(
+            r"(?m)^    CppLinterName\.ClangFormat: .*CLANG_FORMAT_RESOURCE.*,$",
+            "    CppLinterName.ClangFormat: (('build/external_resources/black', BLACK_RESOURCE),),",
+            constants,
+        )
+        self.assertEqual(changes, 1)
+        self.write_tree(LINT_CONSTANTS, constants)
+        self.write("ya.make", "LIBRARY()\nSRCS(answer.cpp)\nPEERDIR(build/platform/clang/clang-format)\nSTYLE_CPP()\nEND()\n")
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        node = self.node(self.graph("-t"), "test-results/clang_format/meta.json")
+        self.assertEqual({resource.split("::")[0] for resource in lint_option(node, "--global-resource")}, {"BLACK_RESOURCE_GLOBAL"})
+
     def test_uservices_current_directory_linters(self):
         self.write_tree("build/conf/autoincludes.json", json.dumps([PROJECT]))
         self.write("linters.make.inc", "USRV_STYLE_JSON_CURRENT_DIRECTORY()\nUSRV_STYLE_YAML_CURRENT_DIRECTORY()\n")
