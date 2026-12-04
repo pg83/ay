@@ -1,3 +1,4 @@
+from tst.make import toolchains
 from tst.make.lib import MakeTest
 
 
@@ -93,3 +94,58 @@ END()
                     [arg for arg in args if arg.startswith("-DE2E_CORE_OPTIMIZATION=")],
                     [f"-DE2E_CORE_OPTIMIZATION={optimize}"],
                 )
+
+    def test_toolchain_presets_and_command_root_overlays(self):
+        files = toolchains.cxx_files(self)
+        for _, _, chain in toolchains.cxx_entries(files):
+            extra = chain.setdefault("params", {}).setdefault("extra_flags", {})
+            extra["E2E_TOOLCHAIN_LITERAL"] = "left==right&&right!=left"
+        toolchains.write(self, files)
+        self.import_config('''
+E2E_CONFIG_SOURCE_ROOT = unset
+E2E_CONFIG_BUILD_ROOT = unset
+when ($ARCADIA_ROOT) {
+    E2E_CONFIG_SOURCE_ROOT = set
+}
+when ($ARCADIA_BUILD_ROOT) {
+    E2E_CONFIG_BUILD_ROOT = set
+}
+when ($E2E_TOOLCHAIN_LITERAL=="left==right&&right!=left") {
+    E2E_LITERAL = toolchain
+}
+elsewhen ($E2E_TOOLCHAIN_LITERAL!="left==right&&right!=left") {
+    E2E_LITERAL = platform
+}
+''')
+        self.write("ya.make", """LIBRARY()
+CFLAGS(
+    -DE2E_CONFIG_SOURCE_ROOT=${E2E_CONFIG_SOURCE_ROOT}
+    -DE2E_CONFIG_BUILD_ROOT=${E2E_CONFIG_BUILD_ROOT}
+    -DE2E_LITERAL=${E2E_LITERAL}
+    -DE2E_SOURCE_ROOT=${ARCADIA_ROOT}
+    -DE2E_BUILD_ROOT=${ARCADIA_BUILD_ROOT}
+)
+SRCS(answer.c)
+END()
+""")
+        self.write("answer.c", "int answer(void) { return 42; }\n")
+
+        cases = (
+            ((), "unset", "toolchain"),
+            (("--target-platform-flag=E2E_TOOLCHAIN_LITERAL=override",), "unset", "platform"),
+            (("-DARCADIA_BUILD_ROOT=preset",), "set", "toolchain"),
+        )
+        for flags, config_build_root, literal in cases:
+            with self.subTest(flags=flags):
+                node = self.node(self.graph(LINUX, *flags), "answer.c.o")
+                args = [
+                    arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)")
+                    for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg.startswith("-DE2E_")
+                ]
+                self.assertEqual(args, [
+                    "-DE2E_CONFIG_SOURCE_ROOT=unset",
+                    f"-DE2E_CONFIG_BUILD_ROOT={config_build_root}",
+                    f"-DE2E_LITERAL={literal}",
+                    "-DE2E_SOURCE_ROOT=$(S)",
+                    "-DE2E_BUILD_ROOT=$(B)",
+                ])
