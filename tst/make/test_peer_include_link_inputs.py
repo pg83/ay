@@ -39,8 +39,42 @@ SRCS(api.cpp{header})
 END()
 """)
 
+    def producer(self, graph, *outputs):
+        node = self.node(graph, outputs[0])
+        self.assertCountEqual(node["outputs"], [f"$(B)/{PROJECT}/{output}" for output in outputs])
+        return node
+
+    def assert_input_edge(self, consumer, producer, *outputs):
+        self.assertIn(producer["uid"], consumer["deps"])
+        for output in outputs:
+            self.assertIn(f"$(B)/{PROJECT}/{output}", consumer["inputs"])
+
+    def unpack_producer(self, graph):
+        unpack = self.producer(
+            graph, "bundle/selected.inl", "bundle/facade.hpp", "bundle/generated.cpp", "bundle/spare.inl",
+        )
+        self.assertEqual(unpack["outputs"][0], f"$(B)/{PROJECT}/bundle/facade.hpp")
+        pack = self.node(graph, "bundle/gen/data.tar")
+        self.assertEqual(pack["outputs"], [f"$(B)/{PROJECT}/bundle/gen/{name}" for name in ("manifest", "data.tar")])
+        self.assert_input_edge(unpack, pack, "bundle/gen/manifest", "bundle/gen/data.tar")
+        return unpack
+
+    def assert_search_inputs(self, consumer, unpack, expected):
+        included = {f"$(B)/{PROJECT}/bundle/{name}" for name in ("facade.hpp", "selected.inl")}
+        self.assertEqual(
+            (set(unpack["outputs"]).intersection(consumer["inputs"]), unpack["uid"] in consumer["deps"]),
+            (included if expected else set(), expected),
+            consumer["outputs"],
+        )
+
+    def assert_native_archive_inputs(self, graph, consumer, unpack):
+        for peer in ("middle", "api", "bundle"):
+            output = f"{peer}/lib{PROJECT}-{peer}.a"
+            archive = self.producer(graph, output)
+            self.assert_input_edge(consumer, archive, output)
+            self.assert_search_inputs(archive, unpack, False)
+
     def test_declared_peer_header_passes_generated_includes_to_link(self):
-        build = f"$(B)/{PROJECT}"
         self.write_peers()
         self.write("ya.make", f"""\
 PROGRAM(driver)
@@ -55,34 +89,68 @@ END()
             with self.subTest(declared=declared):
                 self.write_api(declared)
                 graph = self.graph("--target-platform=default-linux-x86_64")
-                facade, selected, spare, implementation = (f"{build}/bundle/{name}" for name in (
-                    "facade.hpp", "selected.inl", "spare.inl", "generated.cpp",
-                ))
-                unpack = self.node(graph, "bundle/selected.inl")
-                self.assertEqual(unpack["outputs"][0], facade)
-                self.assertCountEqual(unpack["outputs"], [facade, selected, spare, implementation])
-                pack = self.node(graph, "bundle/gen/data.tar")
-                self.assertEqual(pack["outputs"], [f"{build}/bundle/gen/manifest", f"{build}/bundle/gen/data.tar"])
-                self.assertIn(pack["outputs"][1], unpack["inputs"])
-                self.assertIn(pack["uid"], unpack["deps"])
+                unpack = self.unpack_producer(graph)
+                compiled = self.producer(graph, "api/api.cpp.o")
+                self.assert_search_inputs(compiled, unpack, True)
 
-                compiled = self.node(graph, "api/api.cpp.o")
-                self.assertIn(selected, compiled["inputs"])
-                self.assertIn(unpack["uid"], compiled["deps"])
-                self.assertNotIn(spare, compiled["inputs"])
-
-                api_archive = next(node for node in graph["graph"] if node["kv"]["p"] == "AR" and compiled["uid"] in node["deps"])
-                self.assertNotIn(selected, api_archive["inputs"])
-                self.assertNotIn(unpack["uid"], api_archive["deps"])
+                api_archive = self.producer(graph, f"api/lib{PROJECT}-api.a")
+                self.assertEqual(api_archive["kv"]["p"], "AR")
+                self.assert_input_edge(api_archive, compiled, "api/api.cpp.o")
+                self.assert_search_inputs(api_archive, unpack, False)
 
                 link = self.node(graph, "driver")
-                actual = (facade in link["inputs"], selected in link["inputs"], unpack["uid"] in link["deps"])
-                self.assertEqual(actual, (declared, declared, declared))
-                self.assertNotIn(spare, link["inputs"])
-                self.assertNotIn(implementation, link["inputs"])
+                self.assert_search_inputs(link, unpack, declared)
+                selected = f"$(B)/{PROJECT}/bundle/selected.inl"
                 for command in link["cmds"]:
                     args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
                     self.assertFalse(any(selected in arg for arg in args))
+
+    def test_build_from_search_inputs_reach_the_go_archive(self):
+        self.write_peers()
+        self.write("ya.make", f"""\
+GO_LIBRARY(driver)
+PEERDIR({PROJECT}/middle)
+CGO_SRCS(bridge.go)
+END()
+""")
+        self.write("bridge.go", '''\
+package driver
+/* static int value() { return 42; } */
+import "C"
+
+func value() int { return int(C.value()) }
+''')
+
+        for declared in (False, True):
+            with self.subTest(declared=declared):
+                self.write_api(declared)
+                graph = self.graph("--target-platform=default-linux-x86_64", "-DGO_VET=no")
+                unpack = self.unpack_producer(graph)
+                archive = self.producer(graph, "driver.a")
+                self.assertEqual(archive["kv"]["p"], "GO")
+                self.assertIn(archive["uid"], graph["result"])
+                self.assert_native_archive_inputs(graph, archive, unpack)
+
+                cgo = self.producer(
+                    graph, "bridge.cgo1.go", "bridge.cgo2.c",
+                    "_cgo_export.h", "_cgo_export.c", "_cgo_gotypes.go", "_cgo_main.c",
+                )
+                cgo_import = self.producer(graph, "_cgo_import.go", "_cgo_main.c.o", "_cgo_.o")
+                self.assert_input_edge(cgo_import, cgo, "_cgo_export.h", "_cgo_main.c")
+                self.assert_input_edge(archive, cgo, "bridge.cgo1.go", "_cgo_gotypes.go")
+                self.assert_input_edge(archive, cgo_import, "_cgo_import.go", "_cgo_main.c.o")
+                self.assert_search_inputs(cgo, unpack, False)
+                self.assert_search_inputs(cgo_import, unpack, False)
+
+                for source in ("bridge.cgo2.c", "_cgo_export.c"):
+                    output = f"{source}.o"
+                    compiled = self.producer(graph, output)
+                    self.assert_input_edge(compiled, cgo, source)
+                    self.assert_input_edge(cgo_import, compiled, output)
+                    self.assert_input_edge(archive, compiled, output)
+                    self.assert_search_inputs(compiled, unpack, False)
+
+                self.assert_search_inputs(archive, unpack, declared)
 
     def test_build_from_search_inputs_follow_the_configured_module_command(self):
         config_path = "build/conf/project_specific/yql_udf.conf"
@@ -107,18 +175,13 @@ END()
         self.write("driver.cpp", 'extern "C" int driver() { return 0; }\n')
 
         graph = self.graph("--target-platform=default-linux-x86_64")
-        archive = self.node(graph, "driver.a")
+        unpack = self.unpack_producer(graph)
+        archive = self.producer(graph, "driver.a", "driver_internalized.a")
         self.assertIs(archive, self.node(graph, "driver_internalized.a"))
-        self.assertCountEqual(archive["outputs"], [f"$(B)/{PROJECT}/driver.a", f"$(B)/{PROJECT}/driver_internalized.a"])
         self.assertEqual(archive["kv"]["p"], "AR")
+        self.assert_native_archive_inputs(graph, archive, unpack)
 
-        compiled = self.node(graph, "driver.cpp.pic.o")
-        self.assertIn(compiled["outputs"][0], archive["inputs"])
-        self.assertIn(compiled["uid"], archive["deps"])
-        unpack = self.node(graph, "bundle/selected.inl")
-        self.assertIn(unpack["uid"], archive["deps"])
-        self.assertNotIn(unpack["uid"], compiled["deps"])
-        for name in ("facade.hpp", "selected.inl"):
-            included = f"$(B)/{PROJECT}/bundle/{name}"
-            self.assertIn(included, archive["inputs"])
-            self.assertNotIn(included, compiled["inputs"])
+        compiled = self.producer(graph, "driver.cpp.pic.o")
+        self.assert_input_edge(archive, compiled, "driver.cpp.pic.o")
+        self.assert_search_inputs(compiled, unpack, False)
+        self.assert_search_inputs(archive, unpack, True)
