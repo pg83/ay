@@ -2,6 +2,8 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 LINUX = "--target-platform=default-linux-x86_64"
+LD_CONF = "build/conf/linkers/ld.conf"
+PLUGIN_RECIPE = "    _LD_ARCHIVER_KV_PLUGIN=--plugin ${input:_AR_PLUGIN}"
 
 
 class ArchivePluginsTest(MakeTest):
@@ -26,6 +28,13 @@ for arg in sys.argv[1:]:
     path.write_text("# Generated archive plugin\\n")
 """)
 
+    def configure_archives(self, *changes):
+        config = (self.root / LD_CONF).read_text()
+        for original, replacement in changes:
+            self.assertEqual(config.count(original), 1, original)
+            config = config.replace(original, replacement)
+        self.write_tree(LD_CONF, config)
+
     @staticmethod
     def command(node):
         args, = [command["cmd_args"] for command in node["cmds"]
@@ -33,11 +42,24 @@ for arg in sys.argv[1:]:
         return [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in args]
 
     def assert_archive(self, archive, output, obj, plugin, *extra_inputs):
-        args = self.command(archive)
         options = ["--plugin", plugin] if plugin else []
+        inputs = [plugin] if plugin else []
+        self.assert_archive_recipe(archive, output, obj, options, [*inputs, *extra_inputs])
+
+    def assert_archive_recipe(self, archive, output, obj, options, recipe_inputs):
+        args = self.command(archive)
         self.assertEqual(args[args.index("--"):], ["--", *options, "--", output, obj])
         inputs = [p for p in archive["inputs"] if f"/{PROJECT}/" in p]
-        self.assertCountEqual(inputs, [obj, *([plugin] if plugin else []), *extra_inputs])
+        self.assertCountEqual(inputs, [obj, *recipe_inputs])
+
+    def assert_library_recipe(self, graph, options, inputs):
+        for output, member in (("libanswer.a", "value.cpp.o"),
+                               ("libanswer.global.a", "registration.cpp.o")):
+            with self.subTest(output=output):
+                archive = self.node(graph, output)
+                obj = self.node(graph, member)
+                self.assert_archive_recipe(archive, archive["outputs"][0], obj["outputs"][0], options, inputs)
+                self.assertIn(obj["uid"], archive["deps"])
 
     def assert_library(self, graph, plugin):
         for output, member in (("libanswer.a", "value.cpp.o"),
@@ -138,3 +160,90 @@ END()
     def test_inactive_plugin_declaration_leaves_both_archives_unchanged(self):
         self.library("IF (OS_WINDOWS)\n    AR_PLUGIN(absent)\nENDIF()")
         self.assert_library(self.graph(LINUX), None)
+
+    def test_configured_plugin_preserves_argument_order(self):
+        self.configure_archives((
+            PLUGIN_RECIPE,
+            "    _LD_ARCHIVE_FILTER_FLAG=--archive-filter\n"
+            "    _LD_ARCHIVER_KV_PLUGIN=--before $_LD_ARCHIVE_FILTER_FLAG ${input:_AR_PLUGIN} --after",
+        ))
+        self.library("AR_PLUGIN(scripts/adjust)")
+        self.write("scripts/adjust.pyplugin", "# Archive postprocessing\n")
+        plugin = f"$(S)/{PROJECT}/scripts/adjust.pyplugin"
+        self.assert_library_recipe(self.graph(LINUX), ["--before", "--archive-filter", plugin, "--after"], [plugin])
+
+    def test_configured_plugin_resolves_aliased_and_independent_inputs(self):
+        self.configure_archives((
+            PLUGIN_RECIPE,
+            "    _LD_ARCHIVE_FILTER=$_AR_PLUGIN\n"
+            "    _LD_ARCHIVE_FILTER_OPTIONS=scripts/options.txt\n"
+            "    _LD_ARCHIVE_FILTER_STAMP=scripts/stamp.txt\n"
+            "    _LD_ARCHIVER_KV_PLUGIN=--plugin ${input:_LD_ARCHIVE_FILTER} "
+            "--options=${input:_LD_ARCHIVE_FILTER_OPTIONS} ${hide;input:_LD_ARCHIVE_FILTER_STAMP}",
+        ))
+        self.library("AR_PLUGIN(scripts/adjust)")
+        self.write("scripts/adjust.pyplugin", "# Archive postprocessing\n")
+        self.write("scripts/options.txt", "format=gnu\n")
+        self.write("scripts/stamp.txt", "policy\n")
+        plugin = f"$(S)/{PROJECT}/scripts/adjust.pyplugin"
+        options = f"$(S)/{PROJECT}/scripts/options.txt"
+        stamp = f"$(S)/{PROJECT}/scripts/stamp.txt"
+        self.assert_library_recipe(self.graph(LINUX), ["--plugin", plugin, f"--options={options}"], [plugin, options, stamp])
+
+    def test_hidden_generated_plugin_adds_its_producer(self):
+        self.configure_archives((PLUGIN_RECIPE, "    _LD_ARCHIVER_KV_PLUGIN=${hide;input:_AR_PLUGIN}"))
+        self.generator()
+        self.library(f"PEERDIR({PROJECT}/generator)\nAR_PLUGIN(${{ARCADIA_BUILD_ROOT}}/{PROJECT}/generator/adjust)")
+        self.write("generator/ya.make", """LIBRARY(generator)
+NO_PLATFORM()
+SRCS(generator.cpp)
+RUN_PYTHON3(../generate.py notes.txt adjust.pyplugin OUT_NOAUTO notes.txt adjust.pyplugin)
+END()
+""")
+        self.write("generator/generator.cpp", "int generator() { return 9; }\n")
+
+        graph = self.graph(LINUX)
+        producer = self.node(graph, "generator/adjust.pyplugin")
+        self.assertCountEqual(producer["outputs"], [f"$(B)/{PROJECT}/generator/{name}" for name in ("notes.txt", "adjust.pyplugin")])
+        self.assert_library_recipe(graph, [], producer["outputs"])
+        for output in ("libanswer.a", "libanswer.global.a"):
+            self.assertEqual(self.node(graph, output)["deps"].count(producer["uid"]), 1)
+
+    def test_configured_archive_recipe_can_use_an_independent_condition(self):
+        self.configure_archives(
+            ('when ($_AR_PLUGIN != "" && $SYSTEM_STATIC_ANALYZE != "yes")',
+             'when ($ARCHIVE_FILTER_CONFIG != "" && $SYSTEM_STATIC_ANALYZE != "yes")'),
+            (PLUGIN_RECIPE, "    _LD_ARCHIVER_KV_PLUGIN=--config ${input:ARCHIVE_FILTER_CONFIG}"),
+        )
+        self.library("SET(ARCHIVE_FILTER_CONFIG scripts/options.txt)")
+        self.write("scripts/options.txt", "format=gnu\n")
+        options = f"$(S)/{PROJECT}/scripts/options.txt"
+        self.assert_library_recipe(self.graph(LINUX), ["--config", options], [options])
+
+    def check_archive_recipe_scope(self, *, regular):
+        regular_options = "$_LD_ARCHIVER_KV_PLUGIN " if regular else ""
+        global_options = "" if regular else "$_LD_ARCHIVER_KV_PLUGIN "
+        self.configure_archives(
+            ("$_LD_AR_PLUGIN -- $_LD_ARCHIVER_KV_PLUGIN --", "$_LD_AR_PLUGIN --"),
+            ("LINK_LIB=$_LD_LIB_GENERATE_MF $_LD_ARCHIVER $TARGET",
+             f"LINK_LIB=$_LD_LIB_GENERATE_MF $_LD_ARCHIVER {regular_options}-- $TARGET"),
+            ("GLOBAL_LINK_LIB=$_LD_ARCHIVER $GLOBAL_TARGET",
+             f"GLOBAL_LINK_LIB=$_LD_ARCHIVER {global_options}-- $GLOBAL_TARGET"),
+        )
+        self.library("AR_PLUGIN(scripts/adjust)")
+        self.write("scripts/adjust.pyplugin", "# Archive postprocessing\n")
+
+        graph = self.graph(LINUX)
+        plugin = f"$(S)/{PROJECT}/scripts/adjust.pyplugin"
+        for output, member, consumes in (("libanswer.a", "value.cpp.o", regular),
+                                         ("libanswer.global.a", "registration.cpp.o", not regular)):
+            with self.subTest(output=output):
+                archive = self.node(graph, output)
+                obj = self.node(graph, member)
+                self.assert_archive(archive, archive["outputs"][0], obj["outputs"][0], plugin if consumes else None)
+
+    def test_only_the_regular_archive_consumes_the_plugin_recipe(self):
+        self.check_archive_recipe_scope(regular=True)
+
+    def test_only_the_global_archive_consumes_the_plugin_recipe(self):
+        self.check_archive_recipe_scope(regular=False)
