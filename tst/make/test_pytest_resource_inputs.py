@@ -154,6 +154,29 @@ class PytestResourceInputsTest(MakeTest):
         self.assert_resource(graph, CONFTEST, REWRITTEN, producer, raw=True, companion=[main])
         self.assert_objcopy_payload(graph, producer, [(main, "a_first"), (main, "z_alias")])
 
+    def test_repeated_import_name_keeps_one_resource_in_the_partial_graph(self):
+        self.require_rewrite()
+        alias = f"{SHARED}=__tests__.repeat"
+        self.write_source_groups((alias, TEST_SOURCE, alias))
+        flags = ("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
+        message = "Duplicate(s) is found in the PY_SRCS macro: {'__tests__.repeat'}"
+
+        result = self.make(*flags)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, plain_stderr(result))
+        self.assertEqual(result.stdout, "")
+
+        result = self.make(*flags, "-k")
+        self.assertIn(message, plain_stderr(result))
+        graph = self.read_graph(result)
+        shared = self.archive(SHARED, REWRITTEN)
+        value = self.archive(TEST_SOURCE, REWRITTEN)
+        producer = self.node(graph, shared.removeprefix(BUILD))
+        self.assert_objcopy_payload(graph, producer, [(shared, "repeat"), (value, "tests/test_value")])
+        self.assert_rewrite(graph, SHARED, SHARED, TEST_SOURCE)
+        self.assertIn(f"Duplicated resource file {shared.removeprefix(BUILD)} in RESOURCE_FILES() macro. Skipped it.",
+                      plain_stderr(result))
+
     def test_a_collision_rejects_all_outputs_of_the_later_action(self):
         self.require_rewrite()
         shared = self.archive(SHARED, REWRITTEN)
