@@ -129,6 +129,48 @@ END()
         self.assertIn("-DCOW_VARIANT", args)
         self.assertNotIn("-DNATIVE_VARIANT", args)
 
+    def test_run_python_output_uses_the_selected_automatic_output_flag(self):
+        self.require_cow_variant()
+        config = "build/ymake.core.conf"
+        prefix, run_python = (self.root / config).read_text().split("macro RUN_PYTHON3(", 1)
+        operand = "${hide;output:OUT}"
+        self.assertIn(operand, run_python)
+        self.write_tree(config, prefix + "macro RUN_PYTHON3(" + run_python.replace(
+            operand,
+            "$IF(${parse_bool:SHARED_PYTHON_NO_AUTO} THEN ${hide;noauto;output:OUT} ELSE " + operand + ")",
+            1,
+        ))
+        self.write("ya.make", "RECURSE(automatic noauto)\n")
+        for directory in ("automatic", "noauto"):
+            flag = "yes" if directory == "noauto" else "no"
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)
+SET(SHARED_PYTHON_NO_AUTO no)
+RUN_PYTHON3(generate.py shared.cpp OUT shared.cpp)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == CPP_COW_PROTO)
+    SET(SHARED_PYTHON_NO_AUTO {flag})
+    CFLAGS(-DCOW_OWNER)
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+            self.write(f"{directory}/generate.py", 'import sys\nopen(sys.argv[1], "w").write("int answer;\\n")\n')
+
+        graph = self.graph()
+        for directory, expected in (("automatic", "-DCOW_OWNER"), ("noauto", "-DNATIVE_OWNER")):
+            with self.subTest(directory=directory):
+                generated = self.node(graph, f"{directory}/shared.cpp")
+                compiled = self.node(graph, f"{directory}/shared.cpp.o")
+                self.assertIn(generated["uid"], compiled["deps"])
+                args = [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+                        if arg in {"-DNATIVE_OWNER", "-DCOW_OWNER"}]
+                self.assertEqual(args, [expected])
+
     def test_non_clang_mode_omits_clang_warnings(self):
         self.write("ya.make", """\
 LIBRARY()
