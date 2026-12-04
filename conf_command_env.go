@@ -142,3 +142,20 @@ func setCommandEnvironment(values map[string]string, text string) {
 		}
 	}
 }
+
+func appendCommandKV(kv *KV, exts []KVExt, text string) []KVExt {
+	key, value, _ := strings.Cut(text, " ")
+	switch key {
+	case "p":
+		if index := slices.Index(procKindStr[:], value); index >= 0 {
+			kv.P = ProcKind(index)
+			return exts
+		}
+	case "pc":
+		if index := slices.Index(pColorStr[:], value); index >= 0 {
+			kv.PC = PColor(index)
+			return exts
+		}
+	}
+	return append(exts, KVExt{Key: key, Val: value})
+}

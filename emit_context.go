@@ -42,7 +42,7 @@ type EmitContext struct {
 	commandQueueActive bool
 	producerOutputs    map[VFS]int
 	pendingProducers   int
-	rosArgs            []ANY
+	ros                *rosEmission
 	deferCC            bool
 	ccPending          []CCPending
 	filePending        []func()

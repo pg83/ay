@@ -39,6 +39,9 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 
 	// These macros validate their arguments against the configured signature.
 	tokGenerateImplib: {},
+	tokRosMsgCmd:      {}, tokRosZeroCopyMsgCmd: {}, tokRosSrvCmd: {},
+	// ROS_SRCS validates inputs using the active plugin's keywords.
+	tokRosSrcs: {},
 
 	tokTaskletReg:    {},
 	tokTaskletRegExt: {},

@@ -51,7 +51,7 @@ func (e *EmitContext) configuredImplib(stmt ImplibStmt) (structuredCommand, comm
 		throwFmt("GENERATE_IMPLIB: missing configured command")
 	}
 
-	return conf.state.structuredCommand(command), commandBindings{locals: stmt.Locals, env: Environment{s: &e.frame.ifEnv}}
+	return conf.state.structuredCommand(command), commandBindings{locals: stmt.Locals, env: Environment{s: &e.frame.ifEnv}, conf: conf}
 }
 
 func (e *EmitContext) implibCommand(stmt ImplibStmt) (Cmd, InputChunks, []NodeRef) {

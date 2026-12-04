@@ -1236,7 +1236,7 @@ func (e *EmitContext) configuredFailModule(output VFS) NodeSpec {
 	var inputs []VFS
 	var resources []STR
 	var kv KV
-	var extra *NodeExtra
+	var exts []KVExt
 	valid := true
 
 	policy := substPolicy{command: true, emptyUnknown: true, literal: rootVar, rewrite: func(_ string, ref macroRef) (string, int) {
@@ -1275,28 +1275,7 @@ func (e *EmitContext) configuredFailModule(output VFS) NodeSpec {
 				value = env.expand(env.string(internEnv(ref.name)))
 			}
 
-			key, value, _ := strings.Cut(value, " ")
-
-			switch key {
-			case "p":
-				if index := slices.Index(procKindStr[:], value); index >= 0 {
-					kv.P = ProcKind(index)
-
-					return "", ref.end
-				}
-			case "pc":
-				if index := slices.Index(pColorStr[:], value); index >= 0 {
-					kv.PC = PColor(index)
-
-					return "", ref.end
-				}
-			}
-
-			if extra == nil {
-				extra = &NodeExtra{}
-			}
-
-			extra.KVExts = append(extra.KVExts, KVExt{Key: key, Val: value})
+			exts = appendCommandKV(&kv, exts, value)
 
 			return "", ref.end
 		case ref.flags&modHide != 0:
@@ -1334,7 +1313,7 @@ func (e *EmitContext) configuredFailModule(output VFS) NodeSpec {
 	flush()
 
 	return NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS,
-		Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(output), KV: &kv, Extra: extra, Resources: resources}}
+		Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(output), KV: &kv, Extra: nodeExtraKVExts(exts), Resources: resources}}
 }
 
 func notsEscapeSpaces(value string) string {

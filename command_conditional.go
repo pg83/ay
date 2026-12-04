@@ -51,35 +51,46 @@ func parseStructuredCommand(text string) structuredCommand {
 	return p.arguments(false)
 }
 
+type structuredTemplateKey struct {
+	text      string
+	macroBody bool
+}
+
 func (s *ConfState) structuredCommand(command *confCommand) structuredCommand {
-	return cachedStructuredCommand(&s.structuredCommands, command, command.cmd)
+	return s.structuredTemplate(command.cmd)
 }
 
 func (s *ConfState) structuredMacroBody(command *confCommand) structuredCommand {
-	if parsed, ok := s.structuredMacroBodies[command]; ok {
-		return parsed
-	}
-
-	// A command macro's body is substituted before it enters the caller's
-	// command expression. This makes escaped command modifiers active.
-	text := substMacroDeeply(command.cmd, nil, Environment{}, nil, &substPolicy{makefile: true})
-
-	return cachedStructuredCommand(&s.structuredMacroBodies, command, text)
+	return s.parseStructuredTemplate(structuredTemplateKey{command.cmd, strings.ContainsRune(command.cmd, '\\')})
 }
 
-func cachedStructuredCommand(cache *map[*confCommand]structuredCommand, command *confCommand, text string) structuredCommand {
-	if parsed, ok := (*cache)[command]; ok {
+func (s *ConfState) structuredTemplate(text string) structuredCommand {
+	return s.parseStructuredTemplate(structuredTemplateKey{text: text})
+}
+
+func (s *ConfState) parseStructuredTemplate(key structuredTemplateKey) structuredCommand {
+	if parsed, ok := s.structuredTemplates[key]; ok {
 		return parsed
 	}
-
-	parsed := parseStructuredCommand(text)
-
-	if *cache == nil {
-		*cache = make(map[*confCommand]structuredCommand)
+	text := key.text
+	if key.macroBody {
+		// Macro bodies pass through makefile unescaping before command parsing.
+		// Leave all variable references to the binding scope.
+		var body strings.Builder
+		body.Grow(len(text))
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\\' && i+1 < len(text) {
+				i++
+			}
+			body.WriteByte(text[i])
+		}
+		text = body.String()
 	}
-
-	(*cache)[command] = parsed
-
+	parsed := parseStructuredCommand(text)
+	if s.structuredTemplates == nil {
+		s.structuredTemplates = make(map[structuredTemplateKey]structuredCommand)
+	}
+	s.structuredTemplates[key] = parsed
 	return parsed
 }
 
@@ -98,7 +109,8 @@ func (p *structuredCommandParser) arguments(inCall bool) structuredCommand {
 
 			return args
 		case strings.HasPrefix(text, "&&"):
-			throwFmt("expected a single structured command: %s", p.text)
+			args = append(args, commandArgument{keyword: "&&"})
+			p.pos += 2
 		default:
 			args = append(args, p.argument(inCall))
 		}
@@ -293,10 +305,31 @@ type commandBindings struct {
 	locals  []confMacroBinding
 	env     Environment
 	resolve func(macroFlags, ANY) ANY
-	output  func(string) VFS
 	setEnv  func(string)
 	conf    *Conf
+	effects *commandEffects
 	depth   int
+	// Planning resolves input candidates while their producers are unavailable.
+	// Nested call arguments still need values to bind the selected command.
+	planning    bool
+	discardArgs bool
+}
+
+type commandEffects struct {
+	attribute  func(macroFlags, ANY) ANY
+	endCommand func()
+	bindings   *BumpAllocator[confMacroBinding]
+	argCache   *commandArgCache
+}
+
+// Some configured commands repeat a long, immutable list of search paths.
+// Keep its rendered arguments available to share the same chunk across nodes.
+type commandArgCache struct {
+	name   string
+	values []ANY
+	arena  *BumpAllocator[ANY]
+	prefix string
+	args   []ANY
 }
 
 func (b commandBindings) value(ref *macroRef) macroValues {
@@ -391,27 +424,28 @@ func (b commandBindings) selected(choice *commandIf) structuredCommand {
 // Visit the same selected input operands during scheduling, before their
 // producers have registered the resolved paths.
 func (b commandBindings) visitInputs(command structuredCommand, visit func(ANY)) {
-	for _, arg := range command {
-		for _, term := range arg.terms {
-			switch {
-			case term.choice != nil:
-				b.visitInputs(b.selected(term.choice), visit)
-			case term.ref != nil && term.ref.flags&modInput != 0:
-				values := b.lookup(term.ref)
-
-				for i := 0; i < values.count(); i++ {
-					visit(b.operand(values, i))
-				}
-			}
-		}
+	b.planning, b.discardArgs = true, true
+	b.resolve = func(_ macroFlags, operand ANY) ANY {
+		visit(operand)
+		return operand
 	}
+	b.appendArgs(nil, command)
 }
 
 func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY {
 	for _, arg := range command {
-		if len(arg.terms) == 1 {
+		switch len(arg.terms) {
+		case 0: // &&
+			if !b.discardArgs {
+				if b.effects == nil || b.effects.endCommand == nil {
+					throwFmt("expected a single structured command")
+				}
+				b.effects.endCommand()
+				out = append(out, 0)
+			}
+			continue
+		case 1:
 			out = b.appendTerm(out, arg.terms[0], false)
-
 			continue
 		}
 
@@ -419,6 +453,9 @@ func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY 
 
 		for _, term := range arg.terms {
 			out = b.appendTerm(out, term, true)
+		}
+		if b.discardArgs {
+			continue
 		}
 
 		var scratch [128]byte
@@ -457,9 +494,12 @@ func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []
 	case term.call != nil:
 		return b.appendCall(out, term.call)
 	case term.ref == nil:
-		return append(out, internAny(term.literal))
+		if !b.discardArgs {
+			return append(out, internAny(term.literal))
+		}
+		return out
 	case term.test.op != "":
-		if b.boolean(term) {
+		if !b.discardArgs && b.boolean(term) {
 			return append(out, strEmpty.any())
 		}
 
@@ -486,7 +526,9 @@ func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 
 	program := b.conf.program
 	var scratch [8]ANY
-	args := b.nested().appendArgs(scratch[:0], call.args)
+	argScope := b.nested()
+	argScope.discardArgs = false
+	args := argScope.appendArgs(scratch[:0], call.args)
 	name := internStr(call.name)
 	macro := program.macros[name]
 	command := program.commands[call.name]
@@ -499,38 +541,82 @@ func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 		throwFmt("unknown configured command %s", call.name)
 	}
 
-	binding := b.conf.state.bind(macro, args)
+	return b.appendMacroCommand(out, command, macro, args, call.name)
+}
 
-	if binding.failure != "" {
-		throwFmt("%s: %s", call.name, binding.failure)
+func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, macro *ConfMacro, args []ANY, name string) []ANY {
+	b = b.nested()
+	body := b.conf.state.structuredMacroBody(command)
+	if macro == nil {
+		return b.appendArgs(out, body)
 	}
 
-	b = b.nested()
-	b.locals = binding.locals
+	outer := b.locals
+	if b.effects != nil && b.effects.bindings != nil {
+		// Per-file calls have distinct operands. Keep their bindings only while
+		// expanding the body so they do not fill the configuration cache.
+		arena := b.effects.bindings
+		previous := *arena
+		defer func() { *arena = previous }()
+		n := len(macro.sig.positional) + len(macro.sig.keywords) + btoi(macro.sig.vararg != 0)
+		total := n + len(macro.locals) + len(outer)
+		block := arena.alloc(total)[:total:total]
+		clear(block[:n])
+		_, failure := macro.sig.bind(args, arena)
+		if failure != "" {
+			throwFmt("%s: %s", name, failure)
+		}
+		bound := block[:n]
+		for _, local := range macro.locals {
+			bound = append(bound, confMacroBinding{name: local.name, values: []ANY{local.value}, bound: true})
+		}
+		b.locals = append(bound, outer...)
+		arena.commit(total - n)
+		return b.appendArgs(out, body)
+	}
 
-	return b.appendArgs(out, b.conf.state.structuredMacroBody(command))
+	binding := b.conf.state.bind(macro, args)
+	if binding.failure != "" {
+		throwFmt("%s: %s", name, binding.failure)
+	}
+	b.locals = binding.locals
+	if len(outer) != 0 {
+		b.locals = append(b.locals[:len(b.locals):len(b.locals)], outer...)
+	}
+	return b.appendArgs(out, body)
 }
 
 func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
-	if b.setEnv != nil && ref.flags&modEnv != 0 {
+	flags := ref.flags
+	attributes := b.effects != nil && b.effects.attribute != nil
+	if b.discardArgs && flags != 0 && flags&(modInput|modOutput) == 0 {
+		return out
+	}
+	envAttribute := b.setEnv != nil && flags&modEnv != 0
+	if envAttribute || attributes && flags&modKeyValue != 0 {
 		values := b.value(ref)
 
-		for i := 0; i < values.count(); i++ {
-			b.setEnv(substMacroDeeply(values.at(i), b.locals, b.env, nil, substCommand))
+		if !b.planning {
+			for i := 0; i < values.count(); i++ {
+				value := substMacroDeeply(values.at(i), b.locals, b.env, nil, substCommand)
+				if envAttribute {
+					b.setEnv(value)
+				} else {
+					b.effects.attribute(flags, internAny(value))
+				}
+			}
 		}
 
 		return out
 	}
 
-	declaresOutput := b.output != nil && ref.flags&modOutput != 0
-
-	if ref.flags&modHide != 0 && ref.flags&(modInput|modTool) == 0 && !declaresOutput {
+	if flags&modHide != 0 && flags&(modInput|modTool) == 0 && (!attributes || flags&(modCwd|modOutput|modOutputInclude) == 0) {
 		return out
 	}
 
 	var values macroValues
 
-	if b.conf != nil && ref.flags == 0 && !ref.raw {
+	if b.conf != nil && flags == 0 && !ref.raw {
 		values = b.value(ref)
 
 		if values.one && values.vfs == 0 {
@@ -541,23 +627,52 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			}
 
 			if !strings.ContainsAny(text, "$ \\&\"'") && strings.IndexFunc(text, unicode.IsSpace) < 0 {
+				if b.discardArgs {
+					return out
+				}
 				return append(out, internAny(text))
 			}
 
+			if strings.ContainsAny(text, "$&") {
+				return b.nested().appendArgs(out, b.conf.state.structuredTemplate(text))
+			}
+			if b.discardArgs {
+				return out
+			}
 			return b.nested().appendArgs(out, parseStructuredCommand(text))
 		}
 	} else {
 		values = b.lookup(ref)
 
-		if b.conf != nil && ref.raw && ref.flags&(modInput|modTool) != 0 {
+		if b.conf != nil && ref.raw && flags&(modInput|modTool|modCwd|modOutput|modOutputInclude) != 0 {
 			values.single = substMacroDeeply(values.single, b.locals, b.env, nil, substCommand)
 		}
 	}
 
-	if values.count() == 0 {
+	if values.count() == 0 || b.discardArgs && flags == 0 {
 		return out
 	}
 
+	if b.effects != nil && b.effects.argCache != nil {
+		cache := b.effects.argCache
+		if ref.name == cache.name && flags == modPrefix && !strings.ContainsRune(ref.prefix, '$') &&
+			len(values.list) > 0 && len(values.list) == len(cache.values) && &values.list[0] == &cache.values[0] {
+			if cache.args == nil {
+				mark := len(out)
+				out = b.appendRefValues(out, ref, values, attributes)
+				cache.args, cache.prefix = cache.arena.list(out[mark:]...), ref.prefix
+				return out
+			}
+			if cache.prefix == ref.prefix {
+				return append(out, cache.args...)
+			}
+		}
+	}
+	return b.appendRefValues(out, ref, values, attributes)
+}
+
+func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes bool) []ANY {
+	flags := ref.flags
 	prefix, suffix := ref.affixes(b.locals, b.env, nil, substCommand)
 	head, separate := strings.CutSuffix(prefix, " ")
 
@@ -569,43 +684,39 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	for i := 0; i < values.count(); i++ {
 		value := b.operand(values, i)
 
-		if ref.flags&(modInput|modTool) != 0 {
-			value = b.resolve(ref.flags, value)
-		}
-
-		if ref.flags&modHide != 0 && !declaresOutput {
+		if (ref.ext != "" || ref.skipExt != "") && !ref.matchesExtension(value.relOrSelf().string()) {
 			continue
 		}
-
-		if file := value.vfs(); file != 0 && ref.flags&modRootRel != 0 {
-			value = file.rel().any()
+		if b.resolve != nil && (flags&modInput != 0 || !b.planning && flags&modTool != 0) {
+			value = b.resolve(flags, value)
 		}
-
-		if ref.flags&^(modInput|modTool) == 0 {
-			out = append(out, value)
-
+		if prefix != "" || suffix != "" || flags&(modCutExt|modCutAllExt|modLastExt|modCutPath|modDefaultExt|modToUpper|modToLower|modComma) != 0 {
+			modified, keep := applyMacroMods(ref, value.string(), prefix, suffix)
+			if !keep {
+				continue
+			}
+			value = internAny(modified)
+		}
+		if attributes && (flags&modOutput != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
+			value = b.effects.attribute(flags, value)
+		}
+		if b.discardArgs || flags&(modHide|modKeyValue|modRequirements) != 0 || attributes && flags&modCwd != 0 {
 			continue
 		}
-
-		if value, keep := applyMacroMods(ref, value.string(), prefix, suffix); keep {
-			var arg ANY
-
-			if declaresOutput {
-				arg = b.output(value).any()
-
-				if ref.flags&modHide != 0 {
-					continue
-				}
-			} else {
-				arg = internAny(value)
+		if flags&modRootRel != 0 {
+			if file := value.vfs(); file != 0 {
+				value = file.rel().any()
+			} else if text := value.string(); vfsHasPrefix(text) || strings.HasPrefix(text, "$S/") || strings.HasPrefix(text, "$B/") || text == "$(S)" || text == "$(B)" {
+				value = internAny(bytesString(appendResolvedMacroPath(nil, text, flags, false)))
 			}
-
-			if separate {
-				out = append(out, internAny(head))
-			}
-
-			out = append(out, arg)
+		} else if flags&modRootDir != 0 {
+			value = internAny(bytesString(appendResolvedMacroPath(nil, value.string(), flags, false)))
 		}
+
+		if separate {
+			out = append(out, internAny(head))
+		}
+		out = append(out, value)
 	}
 
 	return out

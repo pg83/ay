@@ -72,18 +72,19 @@ func (e *EmitContext) emitYqlFatArchive(env Environment, archives, globals []VFS
 
 			return file.any()
 		},
-		output: func(name string) VFS {
-			file := copyFileOutputVFS(dir, name)
-
-			if !slices.Contains(outputs, file) {
-				outputs = append(outputs, file)
+		effects: &commandEffects{attribute: func(flags macroFlags, operand ANY) ANY {
+			if flags&modOutput != 0 {
+				file := copyFileOutputVFS(dir, operand.string())
+				if !slices.Contains(outputs, file) {
+					outputs = append(outputs, file)
+				}
+				return file.any()
 			}
-
-			return file
-		},
+			return operand
+		}},
 	}
 
-	args := scope.appendArgs(make([]ANY, 0, len(e.outs)+len(archives)+len(globals)+24), parseStructuredCommand(text))
+	args := scope.appendArgs(make([]ANY, 0, len(e.outs)+len(archives)+len(globals)+24), conf.state.structuredTemplate(text))
 	toolEnv := ctx.host.toolEnv()
 	var vcsResources []STR
 	compileEnv := env

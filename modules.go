@@ -419,17 +419,19 @@ type CompileSpec struct {
 }
 
 type SrcMeta struct {
-	Resolved    ResolvedSource
-	Source      ANY
-	Prio        int
-	Seq         int
-	Stmt        int
-	Global      bool
-	RosZeroCopy bool
-	Auto        bool
-	Compile     CompileSpec
-	CompileRef  NodeRef
-	PyMeta      uint32
+	Resolved   ResolvedSource
+	Source     ANY
+	RosOptions STR
+	Prio       int
+	Seq        int
+	Stmt       int
+	Global     bool
+	RosFlags   rosSourceFlags
+	Auto       bool
+	RosCommand TOK
+	Compile    CompileSpec
+	CompileRef NodeRef
+	PyMeta     uint32
 }
 
 func (d *ModuleData) nextDeclSeq() int {
@@ -1890,6 +1892,10 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		// The plugin sees all the assignments made while configuring the module.
 		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
 
+		return
+	}
+
+	if d.addRosCommand(platform.conf, modulePath, call, onWarn) {
 		return
 	}
 
@@ -3452,7 +3458,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 					if expanded.Name == tokGenerateImplib {
 						d.addImplib(platform.conf, expanded.Args)
-					} else {
+					} else if !d.addRosCommand(platform.conf, modulePath, expanded, onWarn) {
 						handled = applyUnknownStmt(fs, ctx.autoincludeIdx, modulePath, expanded, d, env, onWarn)
 					}
 
@@ -4009,8 +4015,8 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 			warnUnmodelledMacro(onWarn, modulePath, v.Name)
 		}
-	case tokRosDir, tokRosPartial, tokRosSrcs, tokRosMsgCmd, tokRosZeroCopyMsgCmd, tokRosSrvCmd:
-		applyRosStmt(modulePath, v, env, d, onWarn)
+	case tokRosDir, tokRosPartial, tokRosSrcs:
+		applyRosStmt(fs, modulePath, v, env, d, onWarn)
 	case tokTaskletReg, tokTaskletRegExt:
 		applyTaskletRegistration(v, d, env)
 	case tokSdcInstall:

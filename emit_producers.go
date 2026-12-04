@@ -192,7 +192,11 @@ func (e *EmitContext) prodVFSTake(mark int) []VFS {
 }
 
 func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs int32) {
-	if srcExtClassOf(meta.Source) == srcExtGettext {
+	class := srcExtClassOf(meta.Source)
+	if class == srcExtRos {
+		return e.rosSourcePosition(meta)
+	}
+	if class == srcExtGettext {
 		input := meta.Resolved.Path
 		mark := len(e.prodVFS)
 
@@ -214,11 +218,6 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 	d := e.d
 	pyProto := isPythonProtoModule(d) && !meta.Auto && !meta.Global
 	tok := meta.Source
-	class := srcExtClassOf(tok)
-
-	if srcExtClassOf(tok) == srcExtProto {
-		class = srcExtProto
-	}
 
 	outsMark := len(e.prodVFS)
 
@@ -284,10 +283,6 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 		variant := flatcVariantForExt(tok.string())
 
 		e.prodVFS = append(e.prodVFS, build(input.relString(), ".h"), build(input.relString(), ".cpp"), build(strings.TrimSuffix(input.relString(), variant.srcExt), variant.bfbsExt))
-	case srcExtRos:
-		if d.ros != nil {
-			e.prodVFS = append(e.prodVFS, e.rosOutputPaths(tok.string(), meta.RosZeroCopy)...)
-		}
 	case srcExtProto:
 		base := strings.TrimSuffix(protoRel, ".proto")
 
@@ -1356,7 +1351,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 			meta := srcs[pos.index]
 
 			if srcExtClassOf(meta.Source) == srcExtRos {
-				e.emitRosSource(meta, pos.outs)
+				e.emitRosSource(meta)
 			} else if srcExtClassOf(meta.Source) == srcExtGettext {
 				input := pos.ins[len(pos.ins)-1]
 
