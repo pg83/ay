@@ -57,7 +57,7 @@ const (
 	prodPyRegister
 	prodPyNoCheck
 	prodPyMain
-	prodUsrvFile
+	prodConfiguredAction
 	prodKindCount
 )
 
@@ -440,7 +440,7 @@ func (d *ModuleData) hasProducerPositions(cythonPlans []CythonStmtPlan) bool {
 }
 
 func (d *ModuleData) hasStandaloneProducers() bool {
-	return d.hasProducerPositions(nil) || len(d.usrvFiles)+len(d.fromSandboxes)+len(d.bundles) != 0
+	return d.hasProducerPositions(nil) || len(d.configuredActions)+len(d.fromSandboxes)+len(d.bundles) != 0
 }
 
 func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]ProducerPos, []SrcMeta) {
@@ -1354,8 +1354,8 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		}
 
 		switch pos.kind {
-		case prodUsrvFile:
-			e.emitUsrvFile(e.d.usrvFiles[pos.index])
+		case prodConfiguredAction:
+			e.emitConfiguredAction(e.d.configuredActions[pos.index])
 		case prodResource:
 			e.emitResourceFile(e.resources[pos.index:pos.end], e.d.unit.HashTag)
 		case prodPyGroup:

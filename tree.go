@@ -86,13 +86,16 @@ type Tree struct {
 
 	unreadableDirs map[string]syscall.Errno
 
-	store       *TreeStore
-	dirIDs      Vec[[]ObjectID]
-	idPath      []byte
-	traceReads  bool
-	strictReads bool
-	stmtEnds    SparseMap[STR, []StmtEnd]
-	confRuns    []*YmakeConfRun
+	store           *TreeStore
+	dirIDs          Vec[[]ObjectID]
+	idPath          []byte
+	traceReads      bool
+	strictReads     bool
+	stmtEnds        SparseMap[STR, []StmtEnd]
+	confRuns        []*YmakeConfRun
+	sourcePrograms  SourceFactMemo[*sourceProgram]
+	sourceCallbacks map[STR]*registeredSourceCallback
+	usrvDocs        SourceFactMemo[*usrvDocument]
 }
 
 func newFS(srcRoot string) *Tree {

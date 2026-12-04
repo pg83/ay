@@ -94,7 +94,7 @@ type ModuleData struct {
 
 	styleChecks []StyleCheck
 
-	usrvFiles []UsrvFile
+	configuredActions []ConfiguredAction
 
 	yqlPrebuiltTool         bool
 	yqlUdfProbe             bool
@@ -1840,6 +1840,10 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 }
 
 func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
+	d.callConfMacroMode(ctx, modulePath, kind, language, call, env, onWarn, platform, nil)
+}
+
+func (d *ModuleData) callConfMacroMode(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform, actions *configuredActionCapture) {
 	if call.Raw == strEscapeSpaces && d.nots != nil && d.nots.ConfiguredInputs {
 		// The plugin sees all the assignments made while configuring the module.
 		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
@@ -1852,6 +1856,9 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 	}
 
 	name := platform.conf.moduleAlias(d.confModule, call.Raw)
+	if (name == strCuteDslKernelImpl || name == strGPUCodegenEnvironment) && d.collectGPUCodegen(ctx, modulePath, kind, language, name, call, env, onWarn, platform) {
+		return
+	}
 
 	if cppProtoPluginDeclaration(name) {
 		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
@@ -1862,7 +1869,7 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 	if macro := platform.conf.alias(name); macro != nil {
 		platform.conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if !baseMacro(callee) && !dirStatement(callee) {
-				d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args, Line: call.Line}, env, onWarn, platform)
+				d.callConfMacroMode(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args, Line: call.Line}, env, onWarn, platform, actions)
 
 				return
 			}
@@ -1883,6 +1890,26 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
 
 		return
+	}
+
+	if actions != nil {
+		if baseMacro(name) || builtinStatement(name) || dirStatement(name) {
+			var scratch [1]Stmt
+			stmts := appendMacroCallStmts(scratch[:0], name, call.Args, call.Args, call.Line, func(format string, a ...any) {
+				throwFmt("%s: %s: "+format, append([]any{modulePath, name.string()}, a...)...)
+			})
+			markImplicitPeers(stmts)
+			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
+
+			return
+		}
+
+		if command := platform.conf.program.commands[name.string()]; command != nil && command.cmd != "" {
+			d.addConfiguredAction(name.string(), command, call.Args, actions.snapshot(env))
+			d.statementCommandDirs(ctx, modulePath, kind, language, &call, env, onWarn, platform)
+
+			return
+		}
 	}
 
 	if call.Name == tokGenerateImplib {
@@ -3398,6 +3425,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 					if expanded.Name == tokCgoCflags && !policyDrops(d, expanded.Raw) {
 						d.collectCgoFlags(ctx, modulePath, kind, language, expanded, env, onWarn, platform)
+					} else if (expanded.Raw == strCuteDslKernelImpl || expanded.Raw == strGPUCodegenEnvironment) &&
+						d.collectGPUCodegen(ctx, modulePath, kind, language, expanded.Raw, expanded, env, onWarn, platform) {
+						handled = true
+					} else if expanded.Raw == strProcessUsrvFiles && d.collectUsrvActions(ctx, platform.conf, modulePath, expanded.Args, onWarn) {
+						handled = true
 					} else if expanded.Name == tokGenerateImplib {
 						d.addImplib(platform.conf, expanded.Args)
 					} else if !d.addRosCommand(platform.conf, modulePath, expanded, onWarn) {
@@ -4737,8 +4769,6 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		}
 
 		env.setString(envYamlLintSrcs, strings.Join(texts, " "))
-	case tokUsrvBuild:
-		d.collectUsrvFiles(v.Args)
 	case tokUsrvAllSrcs:
 		for _, f := range usrvAllSources(fs, modulePath, anyStrs(v.Args)) {
 			d.srcs = append(d.srcs, SrcMeta{Source: internStr(f).any(), Prio: stmtPrioSrcs, Seq: d.nextDeclSeq()})

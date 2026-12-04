@@ -555,7 +555,7 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 		case e.d.pyResfs.available:
 			module := instance.Path.relString()
 
-			sourceName = renderResourceKvCmd(pyRootRelativeSourceName(module, ps.pythonArgument(), ps.PluginPath), module)
+			sourceName = renderResourceKvCmd(pluginRootRelativeSourceName(module, ps.pythonArgument(), ps.PluginPath), module)
 		case ps.Kind == pySourceGenerated || genInfo == nil:
 			sourceName = srcAbs.relString()
 		default:

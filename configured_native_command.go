@@ -177,3 +177,104 @@ func (c *configuredNativeCommand) commandEnv(na *NodeArenas, defaults EnvVars) E
 
 	return env[:len(env):len(env)]
 }
+
+type ConfiguredActionOutput struct {
+	path  VFS
+	flags macroFlags
+}
+
+type ConfiguredActionStep struct {
+	cwd ANY
+	env EnvVars
+}
+
+type ConfiguredActionExpansion struct {
+	emit       *EmitContext
+	planning   bool
+	inputs     []VFS
+	tools      []VFS
+	toolRefs   []NodeRef
+	outputs    []ConfiguredActionOutput
+	includes   []IncludeDirective
+	resources  []STR
+	attributes []ConfiguredActionStep
+	cwd        ANY
+	vars       map[string]string
+	kv         KV
+	exts       []KVExt
+}
+
+func (r *ConfiguredActionExpansion) resolve(flags macroFlags, operand ANY) ANY {
+	e := r.emit
+	if flags&modTool != 0 {
+		name := operand.relOrSelf().string()
+		if rooted, ok := moduleRootedVFS(e.instance.Path.relString(), name); ok {
+			name = rooted.relString()
+		}
+		arg := internArg(cleanRel(name))
+		var ref NodeRef
+		var tool VFS
+		if e.ros != nil {
+			ref, tool = e.rosTool(arg)
+		} else {
+			ref, tool = e.tool(arg)
+		}
+		if !slices.Contains(r.tools, tool) {
+			r.tools = append(r.tools, tool)
+			r.toolRefs = append(r.toolRefs, ref)
+		}
+		return tool.any()
+	}
+
+	input := operand.vfs()
+	if input == 0 {
+		if r.planning {
+			input = e.sourceInputForSchedulingOf(operand)
+		} else {
+			input = e.runProgramInputVFSOf(operand)
+		}
+	}
+	if !slices.Contains(r.inputs, input) {
+		r.inputs = append(r.inputs, input)
+	}
+	return input.any()
+}
+
+func (r *ConfiguredActionExpansion) attribute(flags macroFlags, _ ANY, value ANY) ANY {
+	switch {
+	case flags&(modOutput|modTmp) != 0:
+		out := value.vfs()
+		if out != 0 && out.rel().cleanPath() {
+			out = out.rel().build()
+		} else {
+			out = copyFileOutputVFS(r.emit.instance.Path.relString(), value.string())
+		}
+		r.outputs = append(r.outputs, ConfiguredActionOutput{out, flags})
+		return out.any()
+	case flags&modOutputInclude != 0:
+		r.includes = append(r.includes, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(value)})
+	case flags&modCwd != 0:
+		r.cwd = value
+		if rooted, ok := moduleRootedVFS(r.emit.instance.Path.relString(), value.string()); ok {
+			r.cwd = rooted.any()
+		}
+	case flags&modEnv != 0:
+		r.setEnv(value.string())
+	case flags&modKeyValue != 0:
+		r.exts = appendCommandKV(&r.kv, r.exts, value.string())
+	}
+	return value
+}
+
+func (r *ConfiguredActionExpansion) setEnv(text string) {
+	if r.vars == nil {
+		r.vars = make(map[string]string)
+	}
+	setCommandEnvironment(r.vars, text)
+}
+
+func (r *ConfiguredActionExpansion) endCommand() {
+	r.attributes = append(r.attributes, ConfiguredActionStep{r.cwd, commandEnvironment(r.vars, r.emit.ctx.na, nil)})
+	r.cwd = 0
+	clear(r.vars)
+}

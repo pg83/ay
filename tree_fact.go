@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha1"
 	"encoding/binary"
 
 	"github.com/zeebo/xxh3"
@@ -171,4 +172,75 @@ func fact[T any](fs *Tree, f *Fact[T], file STR) T {
 	f.memo.put(file, v)
 
 	return v
+}
+
+// SourceFactMemo belongs to a Tree snapshot. The path table avoids repeatedly
+// resolving the same object, and the object table shares its immutable value.
+type SourceFactMemo[T any] struct {
+	paths   map[STR]T
+	objects map[ObjectID]T
+}
+
+// sourceFact is for facts whose extraction and decoding depend only on bytes.
+func sourceFact[T any](fs *Tree, f *Fact[T], memo *SourceFactMemo[T], file STR) T {
+	return sourceFactWith(fs, f, memo, file, f.extract)
+}
+
+func sourceFactWith[T any](fs *Tree, f *Fact[T], memo *SourceFactMemo[T], file STR, extract func(string, [][]byte, *FactWriter)) T {
+	if value, ok := memo.paths[file]; ok {
+		return value
+	}
+
+	if memo.paths == nil {
+		memo.paths, memo.objects = make(map[STR]T), make(map[ObjectID]T)
+	}
+
+	slot := FactSlot{rel: file.string()}
+
+	if fs.backend.hasIDs() {
+		slot.id = fs.fileObjectID(file)
+	}
+
+	id := slot.id
+	var data [][]byte
+
+	if id.known() {
+		fs.contentHashes.store(file, id.hash64())
+	} else {
+		data = fs.factRead(file, &slot)
+		id = sha1.Sum(concatChunks(data))
+	}
+
+	if value, ok := memo.objects[id]; ok {
+		memo.paths[file] = value
+
+		return value
+	}
+
+	if fs.store != nil && slot.id.known() {
+		slot.key, slot.keyed = f.kind.key("", &id), true
+
+		if words, index, ok := fs.store.find(slot.key); ok {
+			r := newFactReader(words, index)
+			value := f.decode(&r, slot.rel)
+			memo.paths[file], memo.objects[id] = value, value
+
+			return value
+		}
+	}
+
+	if data == nil && slot.id.known() {
+		data = fs.factRead(file, &slot)
+	}
+
+	w := factWriters.get()
+	defer factWriters.put(w)
+	extract(slot.rel, data, w)
+	words := w.finish()
+	fs.factPut(&slot, words)
+	r := newFactReader(words, nil)
+	value := f.decode(&r, slot.rel)
+	memo.paths[file], memo.objects[id] = value, value
+
+	return value
 }

@@ -30,6 +30,7 @@ const (
 	includeTypeScript
 	includeMacro
 	includeGoImport
+	includeCommandInduced
 )
 
 const (
@@ -63,7 +64,7 @@ func includeTarget(s ANY) ANY {
 }
 
 func (d IncludeDirective) quotedLike() bool {
-	return d.kind == includeQuoted || d.cythonProbe()
+	return d.kind == includeQuoted || d.kind == includeCommandInduced || d.cythonProbe()
 }
 
 func cythonRequiredImport(d IncludeDirective) IncludeDirective {
@@ -125,7 +126,7 @@ func (d IncludeDiagnostic) warn() Warn {
 		Kind:        WarnMissingInclude,
 		includer:    d.Includer,
 		target:      d.Directive.target,
-		quoted:      d.Directive.kind == includeQuoted || d.Directive.kind == includeMacro,
+		quoted:      d.Directive.kind == includeQuoted || d.Directive.kind == includeCommandInduced || d.Directive.kind == includeMacro,
 		ts:          d.Directive.kind == includeTypeScript,
 		includeText: message,
 	}
@@ -211,7 +212,7 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	}
 
 	appendDirective := func(d IncludeDirective) {
-		if d.kind != includeQuoted && d.kind != includeSystem {
+		if d.kind != includeQuoted && d.kind != includeSystem && d.kind != includeCommandInduced {
 			return
 		}
 
@@ -1483,6 +1484,15 @@ func (sc *ScanCtx) resolveSearchPath(out []VFS, includerAbs, incDir VFS, d Inclu
 	mark := len(out)
 	targetID := d.target.str()
 	quoted := d.quotedLike()
+
+	if d.kind == includeCommandInduced && includerAbs.isBuild() {
+		// A local typed dependency starts in the generated file's build directory.
+		// The usual include search below supplies any source roots.
+		if info := s.codegen.lookupIncludeSplit(incDir, targetID, splitKeyOf(targetID.string())); info != nil {
+			return append(out, info.OutputPath)
+		}
+		quoted = false
+	}
 
 	outHas := func(v VFS) bool {
 		for _, x := range out[mark:] {

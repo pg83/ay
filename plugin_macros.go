@@ -1,6 +1,8 @@
 package main
 
 var pluginMacroNames = map[STR]bool{
+	strCuteDslKernelImpl:        true,
+	strGPUCodegenEnvironment:    true,
 	kwRESOURCE:                  true,
 	internStr("ADD_CHECK"):      true,
 	strAddCheckPyImports:        true,
@@ -110,7 +112,7 @@ var pluginMacroNames = map[STR]bool{
 	internStr("_PEERDIR_TS_RESOURCE"):                       true,
 	internStr("_PREPARE_DEPS_CONFIGURE"):                    true,
 	internStr("_PROCESS_MAPS_MOBILE_IDL"):                   true,
-	internStr("_PROCESS_USRV_FILES"):                        true,
+	strProcessUsrvFiles:                                     true,
 	internStr("_PY_PROGRAM"):                                true,
 	internStr("_REGISTER_NO_CHECK_IMPORTS"):                 true,
 	internStr("_RUN_JAVASCRIPT_AFTER_BUILD_PROCESS_INPUTS"): true,

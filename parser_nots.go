@@ -28,36 +28,6 @@ func (pm *IncludeParserManager) parsedJSONID(key STR) ParsedJSON {
 	return fact(pm.fs, jsonFact, key)
 }
 
-func (pm *IncludeParserManager) usrvDeps(rel string) *UsrvDeps {
-	return pm.usrvDepsID(internStr(rel))
-}
-
-func (pm *IncludeParserManager) usrvDepsChecked(v VFS) (*UsrvDeps, string) {
-	if !pm.fs.isFileVFS(v) {
-		if pm.fs.isDir(srcRootRel, v.relString()) {
-			return nil, "IsADirectoryError(21, 'Is a directory')"
-		}
-
-		return nil, "FileNotFoundError(2, 'No such file or directory')"
-	}
-
-	if doc := fact(pm.fs, usrvFact, v.rel()); doc.err != "" {
-		return nil, doc.pyErr
-	} else {
-		return doc, ""
-	}
-}
-
-func (pm *IncludeParserManager) usrvDepsID(key STR) *UsrvDeps {
-	doc := fact(pm.fs, usrvFact, key)
-
-	if doc.err != "" {
-		throwFmt("%s", doc.err)
-	}
-
-	return doc
-}
-
 func (pm *IncludeParserManager) notsJSON(rel string) map[string]any {
 	return pm.notsJSONID(internStr(rel))
 }

@@ -93,8 +93,8 @@ func (e *EmitContext) producerSeq(pos ProducerPos, cythonPlans []CythonStmtPlan)
 		return d.pyRegister[i].DeclSeq
 	case prodPyMain:
 		return d.pyMainDeclSeq
-	case prodUsrvFile:
-		return d.usrvFiles[i].DeclSeq
+	case prodConfiguredAction:
+		return d.configuredActions[i].DeclSeq
 	}
 
 	return math.MaxInt
@@ -104,18 +104,8 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	module := e.instance.Path.relString()
 	na := e.ctx.na
 
-	for i, file := range e.d.usrvFiles {
-		if !e.usrvFileDeclared(file) {
-			continue
-		}
-
-		positions = append(positions, ProducerPos{kind: prodUsrvFile, index: i,
-			outs: na.vfsList(copyFileOutputVFS(module, file.File)),
-			ins:  na.vfsList(e.sourceInputForSchedulingOf(file.Tar)),
-		})
-		if file.Auto {
-			positions[len(positions)-1].autoOutputs = 1
-		}
+	for i, action := range e.d.configuredActions {
+		positions = append(positions, e.configuredActionPosition(i, action))
 	}
 
 	for i, stmt := range e.d.fromSandboxes {

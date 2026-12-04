@@ -3727,15 +3727,15 @@ func (sig *ConfMacroSignature) arrayEnd(args []ANY, i int) int {
 	return i
 }
 
-func (binding *confMacroBinding) append(values []ANY) {
+func (binding *confMacroBinding) append(values []ANY, arrays *BumpAllocator[ANY]) {
 	if len(binding.values) == 0 {
 		binding.values = values
 	} else if len(values) > 0 {
-		block := astArgs.alloc(len(binding.values) + len(values))
+		block := arrays.alloc(len(binding.values) + len(values))
 		n := copy(block, binding.values)
 
 		n += copy(block[n:], values)
-		astArgs.commit(n)
+		arrays.commit(n)
 		binding.values = block[:n:n]
 	}
 
@@ -3743,6 +3743,19 @@ func (binding *confMacroBinding) append(values []ANY) {
 }
 
 func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBinding]) ([]confMacroBinding, string) {
+	locals, failure := sig.bindArguments(args, arena, astArgs)
+	if failure == "" {
+		for i, keyword := range sig.keywords {
+			if !locals[i].bound {
+				locals[i].append(keyword.missing, astArgs)
+			}
+		}
+	}
+
+	return locals, failure
+}
+
+func (sig *ConfMacroSignature) bindArguments(args []ANY, arena *BumpAllocator[confMacroBinding], arrays *BumpAllocator[ANY]) ([]confMacroBinding, string) {
 	n := len(sig.keywords) + len(sig.positional)
 
 	if sig.vararg != 0 {
@@ -3784,19 +3797,19 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 
 			switch keyword.kind {
 			case confKeywordFlag:
-				binding.append(keyword.present)
+				binding.append(keyword.present, arrays)
 			case confKeywordScalar:
 				if i == len(args) || sig.keyword(args[i]) >= 0 {
 					return locals, fmt.Sprintf("Missing value for scalar keyword '%s'.", keyword.name.string())
 				}
 
-				binding.append(args[i : i+1])
+				binding.append(args[i:i+1], arrays)
 				i++
 			case confKeywordArray:
 				end := sig.arrayEnd(args, i)
 
 				array = keyword.name
-				binding.append(args[i:end])
+				binding.append(args[i:end], arrays)
 				i = end
 			}
 
@@ -3808,7 +3821,7 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 		}
 
 		if next < len(sig.positional) {
-			locals[len(sig.keywords)+next].append(args[i : i+1])
+			locals[len(sig.keywords)+next].append(args[i:i+1], arrays)
 			next++
 			i++
 
@@ -3821,14 +3834,8 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 
 		end := sig.arrayEnd(args, i)
 
-		locals[n-1].append(args[i:end])
+		locals[n-1].append(args[i:end], arrays)
 		i = end
-	}
-
-	for i, keyword := range sig.keywords {
-		if !locals[i].bound {
-			locals[i].append(keyword.missing)
-		}
 	}
 
 	if sig.vararg != 0 {

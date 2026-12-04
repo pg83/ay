@@ -127,7 +127,7 @@ func (ps PySrc) pythonArgument() string {
 	return pluginArgLiteral(ps.Token)
 }
 
-func pyRootRelativeSourceName(module, arg string, path VFS) string {
+func pluginRootRelativeSourceName(module, arg string, path VFS) string {
 	for _, prefix := range [...]string{"${ARCADIA_ROOT}/", "${ARCADIA_BUILD_ROOT}/"} {
 		if rel, ok := strings.CutPrefix(arg, prefix); ok {
 			return rel
@@ -147,7 +147,7 @@ func pyRootRelativeSourceName(module, arg string, path VFS) string {
 
 func (e *EmitContext) pyResfsSourceName(arg string, pluginPath VFS) string {
 	module := e.instance.Path.relString()
-	name := pyRootRelativeSourceName(module, arg, pluginPath)
+	name := pluginRootRelativeSourceName(module, arg, pluginPath)
 
 	if rel, ok := strings.CutPrefix(name, "${BINDIR}/"); ok {
 		return module + "/" + rel
@@ -282,13 +282,13 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 				value = "."
 			}
 
-			root := pyResfsNamespaceRoot(pyRootRelativeSourceName(module, arg, ps.PluginPath), arg)
+			root := pyResfsNamespaceRoot(pluginRootRelativeSourceName(module, arg, ps.PluginPath), arg)
 
 			namespaces = append(namespaces, pyNamespaceEntry{root, internStr(value)})
 		}
 
 		if external {
-			kv := "resfs/src/resfs/file/" + dest + "=" + pyRootRelativeSourceName(module, arg, ps.PluginPath)
+			kv := "resfs/src/resfs/file/" + dest + "=" + pluginRootRelativeSourceName(module, arg, ps.PluginPath)
 
 			mocks = append(mocks, ResourceItem{Path: "-", Key: kv, Cmd: internStr(kv)})
 		} else {

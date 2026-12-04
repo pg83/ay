@@ -801,8 +801,16 @@ func (b *commandBindings) appendRefValues(out []ANY, ref *macroRef, values macro
 	for i := 0; i < values.count(); i++ {
 		value := b.operand(values, i)
 		if induced && value.vfs() == 0 && strHasDollar(value) {
-			// Module assignments defer root bindings until the producing command.
-			value = internAny(substMacroDeeply(value.string(), b.locals, b.env, nil, substCommand))
+			text := value.string()
+			switch {
+			case strings.HasPrefix(text, "$S/"):
+				value = sourceClean(text[len("$S/"):]).any()
+			case strings.HasPrefix(text, "$B/"):
+				value = buildClean(text[len("$B/"):]).any()
+			default:
+				// Module assignments defer root bindings until the producing command.
+				value = internAny(substMacroDeeply(text, b.locals, b.env, nil, substCommand))
+			}
 		}
 
 		if (ref.ext != "" || ref.skipExt != "") && !ref.matchesExtension(value.relOrSelf().string()) {

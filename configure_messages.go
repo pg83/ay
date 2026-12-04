@@ -821,14 +821,6 @@ type pyJSONScanner struct {
 	pos int
 }
 
-func pyJSONDecodeError(data []byte) string {
-	if msg := pyJSONErrorMessage(data); msg != "" {
-		return "JSONDecodeError(" + pyRepr(msg) + ")"
-	}
-
-	return ""
-}
-
 func pyJSONErrorMessage(data []byte) string {
 	p := &pyJSONScanner{s: []rune(string(data))}
 

@@ -141,6 +141,22 @@ service_tokens = command(
     color="magenta",
 )
 
+SOURCE_NAMESPACES = "$(B)/generated/go/source_namespaces_gen.go"
+source_namespaces = command(
+    name="source_namespaces",
+    inputs=["$(S)/dev/gen_source_namespaces.py", "$(S)/dev/source_stdlib_exports.json"],
+    outputs=[SOURCE_NAMESPACES],
+    cmd=[
+        mkdir("$(B)/generated/go"),
+        ["python3", "-IBS", "$(S)/dev/gen_source_namespaces.py", SOURCE_NAMESPACES],
+    ],
+    descr="GS",
+    color="magenta",
+)
+
+GO_GENERATORS = [dense_maps, service_tokens, *re2go_commands, source_namespaces]
+GENERATED_GO = [output for generator in GO_GENERATORS for output in generator.outputs]
+
 GO_MODULE_FILES = [
     *GO_SOURCES,
     *build.glob("$(S)/*.s"),
@@ -154,14 +170,13 @@ GO_MODULE_FILES = [
     "$(S)/python_import_checks.py",
     "$(S)/ros_plugin.py",
     "$(S)/perf_darts_data.txt",
+    "$(S)/source_program.py",
     "$(S)/ya_tools_conf.py",
 ]
 
 GO_INPUTS = [
     *GO_MODULE_FILES,
-    *GENERATED_DENSE_MAPS,
-    *GENERATED_SERVICE_TOKENS,
-    *GENERATED_RE2GO,
+    *GENERATED_GO,
     "$(S)/dev/go_overlay.py",
     "$(S)/.gitignore",
     "$(S)/LICENSE",
@@ -175,9 +190,7 @@ GO_OVERLAY_CMD = [
     "python3", "$(S)/dev/go_overlay.py",
     "--output", GO_OVERLAY,
     "--source-root", "$(S)",
-    *GENERATED_DENSE_MAPS,
-    *GENERATED_SERVICE_TOKENS,
-    *GENERATED_RE2GO,
+    *GENERATED_GO,
 ]
 
 GO_ENV = {
@@ -211,7 +224,7 @@ def go_coverage_build(output, tags, stage):
     # Go's cover tool reads original source paths rather than the overlay.
     return [
         mkdir(stage),
-        ["cp", "--", *GO_MODULE_FILES, *GENERATED_DENSE_MAPS, *GENERATED_SERVICE_TOKENS, *GENERATED_RE2GO, stage + "/"],
+        ["cp", "--", *GO_MODULE_FILES, *GENERATED_GO, stage + "/"],
         ["go", "build", "-C", stage, "-cover", "-covermode=atomic", *go_build_tail(output, tags)],
     ]
 
@@ -221,7 +234,7 @@ def go_binary(name, output, cmd):
         name=name,
         inputs=GO_INPUTS,
         outputs=[output],
-        deps=[dense_maps, service_tokens, *re2go_commands],
+        deps=GO_GENERATORS,
         cmd=cmd,
         cwd="$(S)",
         env=GO_ENV,
@@ -278,7 +291,7 @@ vet = command(
     name="vet",
     inputs=GO_INPUTS,
     outputs=[vet_stamp],
-    deps=[dense_maps, service_tokens, *re2go_commands],
+    deps=GO_GENERATORS,
     cmd=[
         GO_OVERLAY_CMD,
         ["go", "vet", "-overlay=" + GO_OVERLAY, "."],

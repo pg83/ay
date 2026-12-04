@@ -203,75 +203,6 @@ var canonFact = newFact("canon", 1, func(_ string, data [][]byte, w *FactWriter)
 	return CanonDoc{valid: r.int() != 0, bad: r.int() != 0, resources: r.texts(r.strs())}
 })
 
-var usrvFact = newFact("usrv-deps", 1, func(rel string, data [][]byte, w *FactWriter) {
-	text := concatChunks(data)
-
-	if !json.Valid(text) || text[jsonSkipSpace(text, 0)] != '{' {
-		var v any
-
-		if extractFailure(w, func() {
-			throw(json.Unmarshal(text, &v))
-
-			if _, object := v.(map[string]any); !object {
-				throwFmt("expected JSON object in %s", rel)
-			}
-		}) {
-			w.text(pyJSONDecodeError(text))
-		} else {
-			w.int(0)
-		}
-
-		return
-	}
-
-	index := newUsrvDepsIndex(text)
-
-	w.int(0)
-	w.int(uint32(len(index.spans)))
-
-	for _, key := range slices.Sorted(maps.Keys(index.spans)) {
-		var deps []IncludeDirective
-
-		state, listed := uint32(usrvBadItem), false
-
-		if try(func() { deps, listed = index.deps(key) }) == nil {
-			state = usrvNotList
-
-			if listed {
-				state = usrvList
-			}
-		}
-
-		w.text(key)
-		w.int(state)
-		w.int(uint32(len(deps)))
-
-		for _, d := range deps {
-			encodeDirective(w, d)
-		}
-	}
-}, func(r *FactReader, _ string) *UsrvDeps {
-	if r.int() != 0 {
-		return &UsrvDeps{err: r.text(), pyErr: r.text()}
-	}
-
-	n := r.int()
-	doc := &UsrvDeps{entries: make(map[string]UsrvEntry, n)}
-
-	for ; n != 0; n-- {
-		key := r.text()
-		e := UsrvEntry{state: r.int()}
-
-		for k := r.int(); k != 0; k-- {
-			e.deps = append(e.deps, decodeDirective(r))
-		}
-
-		doc.entries[key] = e
-	}
-
-	return doc
-})
-
 var aliceMessagesFact = newFact("alice-messages", 1, func(_ string, data [][]byte, w *FactWriter) {
 	for _, message := range aliceProtoMessages(concatChunks(data)) {
 		w.text(message)
@@ -354,12 +285,6 @@ const (
 	docInt
 	docInt64
 	docUint64
-)
-
-const (
-	usrvNotList = iota
-	usrvList
-	usrvBadItem
 )
 
 func (w *FactWriter) u64(v uint64) {
@@ -552,37 +477,6 @@ type CanonDoc struct {
 	valid     bool
 	bad       bool
 	resources []string
-}
-
-type UsrvEntry struct {
-	state uint32
-	deps  []IncludeDirective
-}
-
-type UsrvDeps struct {
-	err     string
-	pyErr   string
-	entries map[string]UsrvEntry
-}
-
-func (x *UsrvDeps) has(file string) bool {
-	_, ok := x.entries[file]
-
-	return ok
-}
-
-func (x *UsrvDeps) deps(file string) ([]IncludeDirective, bool) {
-	e, ok := x.entries[file]
-
-	if !ok || e.state == usrvNotList {
-		return nil, false
-	}
-
-	if e.state == usrvBadItem {
-		throwFmt("USRV_BUILD: dependency of %s is not a string", file)
-	}
-
-	return slices.Clone(e.deps), true
 }
 
 type FuzzCorpusDoc struct {

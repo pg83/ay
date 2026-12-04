@@ -145,99 +145,8 @@ func (e *EmitContext) rosSourceCommands(meta SrcMeta, src VFS, args []ANY, call 
 	call(name, args)
 }
 
-type rosCommandOutput struct {
-	path  VFS
-	flags macroFlags
-}
-
-type rosCommandAttributes struct {
-	cwd ANY
-	env EnvVars
-}
-
-type rosCommandExpansion struct {
-	emit       *EmitContext
-	planning   bool
-	inputs     []VFS
-	tools      []VFS
-	toolRefs   []NodeRef
-	outputs    []rosCommandOutput
-	includes   []IncludeDirective
-	resources  []STR
-	attributes []rosCommandAttributes
-	cwd        ANY
-	vars       map[string]string
-	kv         KV
-	exts       []KVExt
-}
-
-func (r *rosCommandExpansion) resolve(flags macroFlags, operand ANY) ANY {
-	e := r.emit
-	if flags&modTool != 0 {
-		name := operand.relOrSelf().string()
-		if rooted, ok := moduleRootedVFS(e.instance.Path.relString(), name); ok {
-			name = rooted.relString()
-		}
-		ref, tool := e.rosTool(internArg(cleanRel(name)))
-		if !slices.Contains(r.tools, tool) {
-			r.tools = append(r.tools, tool)
-			r.toolRefs = append(r.toolRefs, ref)
-		}
-		return tool.any()
-	}
-
-	input := operand.vfs()
-	if input == 0 {
-		if r.planning {
-			input = e.sourceInputForSchedulingOf(operand)
-		} else {
-			input = e.runProgramInputVFSOf(operand)
-		}
-	}
-	if !slices.Contains(r.inputs, input) {
-		r.inputs = append(r.inputs, input)
-	}
-	return input.any()
-}
-
-func (r *rosCommandExpansion) attribute(flags macroFlags, _ ANY, value ANY) ANY {
-	switch {
-	case flags&modOutput != 0:
-		out := value.vfs()
-		if out != 0 && out.rel().cleanPath() {
-			out = out.rel().build()
-		} else {
-			out = copyFileOutputVFS(r.emit.instance.Path.relString(), value.string())
-		}
-		r.outputs = append(r.outputs, rosCommandOutput{out, flags})
-		return out.any()
-	case flags&modOutputInclude != 0:
-		r.includes = append(r.includes, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(value)})
-	case flags&modCwd != 0:
-		r.cwd = value
-	case flags&modEnv != 0:
-		r.setEnv(value.string())
-	case flags&modKeyValue != 0:
-		r.exts = appendCommandKV(&r.kv, r.exts, value.string())
-	}
-	return value
-}
-
-func (r *rosCommandExpansion) setEnv(text string) {
-	if r.vars == nil {
-		r.vars = make(map[string]string)
-	}
-	setCommandEnvironment(r.vars, text)
-}
-
-func (r *rosCommandExpansion) endCommand() {
-	r.attributes = append(r.attributes, rosCommandAttributes{r.cwd, commandEnvironment(r.vars, r.emit.ctx.na, nil)})
-	r.cwd = 0
-	clear(r.vars)
-}
-
 type rosCommandScratch struct {
-	expansion rosCommandExpansion
+	expansion ConfiguredActionExpansion
 	locals    [4]confMacroBinding
 	bindings  [64]confMacroBinding
 	arena     BumpAllocator[confMacroBinding]
@@ -247,20 +156,20 @@ type rosCommandScratch struct {
 	files     [4]VFS
 	tools     [2]VFS
 	refs      [2]NodeRef
-	outputs   [5]rosCommandOutput
+	outputs   [5]ConfiguredActionOutput
 	includes  [16]IncludeDirective
-	attrs     [2]rosCommandAttributes
+	attrs     [2]ConfiguredActionStep
 }
 
 var rosBuildRoot, rosSourceRoot = [...]ANY{strB.any()}, [...]ANY{strS.any()}
 
-func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit func(*rosCommandExpansion, []ANY)) {
+func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit func(*ConfiguredActionExpansion, []ANY)) {
 	r := e.rosCommandScope()
 	work := rosCommandScratches.get()[:1]
 	scratch := &work[0]
 
 	defer func() {
-		scratch.expansion = rosCommandExpansion{}
+		scratch.expansion = ConfiguredActionExpansion{}
 		clear(scratch.attrs[:])
 		clear(scratch.locals[:])
 		clear(scratch.bindings[:])
@@ -268,7 +177,7 @@ func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit fu
 	}()
 
 	expansion := &scratch.expansion
-	*expansion = rosCommandExpansion{emit: e, planning: plan}
+	*expansion = ConfiguredActionExpansion{emit: e, planning: plan}
 	scratch.arena = BumpAllocator[confMacroBinding]{chunk: scratch.bindings[:]}
 	conf := e.instance.Platform.conf
 	scratch.source[0] = src.any()
@@ -316,7 +225,7 @@ func (e *EmitContext) rosSourcePosition(meta SrcMeta) ([]VFS, []VFS, int32) {
 	inputs := storage[:0]
 	noAuto := noAutoStorage[:0]
 	mark := len(e.prodVFS)
-	e.expandRosSource(meta, src, true, func(cmd *rosCommandExpansion, _ []ANY) {
+	e.expandRosSource(meta, src, true, func(cmd *ConfiguredActionExpansion, _ []ANY) {
 		for _, out := range cmd.outputs {
 			if out.flags&(modNoAuto|modTmp) != 0 {
 				noAuto = append(noAuto, out.path)
@@ -376,7 +285,7 @@ func (e *EmitContext) emitRosSource(meta SrcMeta) {
 	mapImports := rosSplitGeneration(r.env)
 	service := strings.HasSuffix(src.relString(), ".srv")
 	emitted := false
-	e.expandRosSource(meta, src, false, func(cmd *rosCommandExpansion, args []ANY) {
+	e.expandRosSource(meta, src, false, func(cmd *ConfiguredActionExpansion, args []ANY) {
 		if len(cmd.outputs) == 0 {
 			return
 		}
@@ -388,7 +297,7 @@ func (e *EmitContext) emitRosSource(meta SrcMeta) {
 	}
 }
 
-func (e *EmitContext) emitRosAction(meta SrcMeta, command *rosCommandExpansion, args []ANY, closure Closure, base string, mapImports, service bool, imports []rosImportedMessage) {
+func (e *EmitContext) emitRosAction(meta SrcMeta, command *ConfiguredActionExpansion, args []ANY, closure Closure, base string, mapImports, service bool, imports []rosImportedMessage) {
 	na := e.ctx.na
 	var outs [5]VFS
 	outputs := outs[:0]

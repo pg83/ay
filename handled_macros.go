@@ -170,7 +170,6 @@ var handledMacroTokens = map[TOK]bool{
 	tokUseSdcMeta:                           true,
 	tokUseUtil:                              true,
 	tokUsrvAllSrcs:                          true,
-	tokUsrvBuild:                            true,
 	tokUsrvGenGrpcClientV2:                  true,
 	tokUsrvGenGrpcClientV2Structs:           true,
 	tokUsrvGenGrpcServiceV2:                 true,
