@@ -167,14 +167,7 @@ func (ctx *GenCtx) selectPythonProgramVariants(instance ModuleInstance, d *Modul
 			excluded = strings.Fields(platform.ifEnv.string(envExcludeSubmodules))
 		}
 
-		omit, specified := d.excludeTags[variant.sub]
-
-		if omit || d.onlyTags && !specified || slices.Contains(excluded, variant.sub.string()) {
-			continue
-		}
-
-		// INCLUDE_TAG is a default on the submodule itself.
-		if !specified && platform.conf.module(owner, variant.sub.string()).properties[moduleIncludeTag] == strNo {
+		if !configuredVariantEnabled(d, platform.conf.module(owner, variant.sub.string()), excluded) {
 			continue
 		}
 
@@ -182,6 +175,16 @@ func (ctx *GenCtx) selectPythonProgramVariants(instance ModuleInstance, d *Modul
 	}
 
 	return selected
+}
+
+func configuredVariantEnabled(d *ModuleData, module *confModule, excluded []string) bool {
+	if moduleExcludesTag(d, module.sub) || slices.Contains(excluded, module.sub.string()) {
+		return false
+	}
+
+	_, specified := d.excludeTags[module.sub]
+
+	return specified || module.properties[moduleIncludeTag] != strNo
 }
 
 func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint16, demand ModuleDemand) []*ModuleEmitResult {

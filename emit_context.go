@@ -718,7 +718,7 @@ func (e *EmitContext) emit() {
 	e.globalSources = dedup(e.peers.GlobalSources, e.ownModuleGlobals)
 	e.deferCC = true
 
-	cythonPlans := e.planCythonCpp()
+	cythonPlans := e.planCythonCpp(false)
 
 	if d.ros != nil && d.ros.Language == LangGo {
 		e.emitRosEmpty()
@@ -760,11 +760,7 @@ func (e *EmitContext) emit() {
 
 	e.filePending = scrub(e.filePending)
 
-	for _, cc := range e.ccPending {
-		e.emitCCWith(cc.src, cc.out, cc.inputs, cc.ref)
-	}
-
-	e.ccPending = scrub(e.ccPending)
+	e.emitPendingCC()
 
 	if pyProtoResources != nil {
 		e.protoRes = e.emitPyProtoLibraryResult(pyProtoResources)

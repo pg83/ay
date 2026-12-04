@@ -35,6 +35,10 @@ func bisonGeneratedRel(srcRel, genExt string) string {
 	return srcRel + genExt
 }
 
+func (e *EmitContext) bisonSourceOutput(src ANY) VFS {
+	return build(e.instance.Path.relString(), "/", bisonGeneratedRel(e.moduleSourceRel(src), e.d.cc.BisonGenExt))
+}
+
 func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 	src := meta.Source
 	ctx, instance, d := e.ctx, e.instance, e.d
@@ -46,9 +50,8 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 	preprocessHeader := genExt != ".c"
 	baseNoExt := strings.TrimSuffix(srcRel, filepath.Ext(srcRel))
 	headerRel := baseNoExt + ".h"
-	generatedRel := bisonGeneratedRel(srcRel, genExt)
 	headerVFS := build(instance.Path.relString(), "/", headerRel)
-	generatedVFS := build(instance.Path.relString(), "/", generatedRel)
+	generatedVFS := e.bisonSourceOutput(src)
 	srcVFS := e.sourceForEmission(meta)
 	localBucket := e.scanner.parsedBucketForInput(srcVFS, parsedIncludesHeader, nil)
 	ycRef := ctx.emit.reserve()
@@ -172,15 +175,9 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 }
 
 func (e *EmitContext) emitBisonY(meta SrcMeta) {
-	_, instance, d := e.ctx, e.instance, e.d
-	src := meta.Source
-
 	e.emitBisonProducer(meta)
 
-	generatedRel := bisonGeneratedRel(e.moduleSourceRel(src), d.cc.BisonGenExt)
-	generatedVFS := build(instance.Path.relString(), "/", generatedRel)
-
-	meta.Source = generatedVFS.any()
+	meta.Source = e.bisonSourceOutput(meta.Source).any()
 	e.enqueueSrc(meta)
 }
 

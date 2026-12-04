@@ -113,6 +113,9 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			outs: na.vfsList(copyFileOutputVFS(module, file.File)),
 			ins:  na.vfsList(e.sourceInputForSchedulingOf(file.Tar)),
 		})
+		if file.Auto {
+			positions[len(positions)-1].autoOutputs = 1
+		}
 	}
 
 	for i, stmt := range e.d.fromSandboxes {
@@ -126,7 +129,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			outputs = append(outputs, copyFileOutputVFS(module, name.string()))
 		}
 
-		positions = append(positions, ProducerPos{kind: prodFromSandbox, index: i, outs: na.vfsList(outputs...)})
+		positions = append(positions, ProducerPos{kind: prodFromSandbox, index: i, outs: na.vfsList(outputs...), autoOutputs: int32(len(stmt.OUTFiles))})
 		vfsScratches.put(outputs)
 	}
 
@@ -205,7 +208,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 				resolved := e.resolvePyGroupSource(decl, group.SourceRoot)
 
 				if srcExtClassOf(src) == srcExtProto || srcExtClassOf(src) == srcExtEv {
-					outs, ins := e.srcPosition(SrcMeta{Source: src, Resolved: resolved})
+					outs, ins, _ := e.srcPosition(SrcMeta{Source: src, Resolved: resolved})
 
 					outputs = append(outputs, outs...)
 					inputs = append(inputs, ins...)

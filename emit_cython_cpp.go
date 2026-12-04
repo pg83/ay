@@ -262,7 +262,7 @@ type CythonStmtPlan struct {
 	infos             []*GeneratedFileInfo
 }
 
-func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
+func (e *EmitContext) planCythonCpp(outputsOnly bool) []CythonStmtPlan {
 	ctx, instance, d := e.ctx, e.instance, e.d
 
 	if len(d.cythonCpp) == 0 {
@@ -321,6 +321,14 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 			}
 		}
 
+		plans = append(plans, CythonStmtPlan{
+			stmt: stmt, generatedExplicit: generatedExplicit,
+			generatedVFS: generatedVFS, headerVFS: headerVFS,
+		})
+		if outputsOnly {
+			continue
+		}
+
 		var toolInputs, emittedInputs []VFS
 		var toolRefs []NodeRef
 
@@ -359,17 +367,9 @@ func (e *EmitContext) planCythonCpp() []CythonStmtPlan {
 			}
 		}
 
-		plans = append(plans, CythonStmtPlan{
-			stmt:              stmt,
-			generatedExplicit: generatedExplicit,
-			generatedVFS:      generatedVFS,
-			headerVFS:         headerVFS,
-			cyRef:             cyRef,
-			toolInputs:        toolInputs,
-			toolRefs:          toolRefs,
-			emittedInputs:     emittedInputs,
-			infos:             infos,
-		})
+		plan := &plans[len(plans)-1]
+		plan.cyRef, plan.toolInputs, plan.toolRefs = cyRef, toolInputs, toolRefs
+		plan.emittedInputs, plan.infos = emittedInputs, infos
 	}
 
 	return plans

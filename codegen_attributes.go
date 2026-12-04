@@ -110,6 +110,7 @@ func (r *CodegenRegistry) store(dst *GeneratedFileInfo, spec GeneratedFileSpec) 
 		ModuleType:      spec.ModuleType,
 		InputsOnly:      spec.InputsOnly,
 		ResourceObjcopy: spec.ResourceObjcopy,
+		SharedCompile:   spec.SharedCompile,
 	}
 
 	if spec.GztProto != nil {
@@ -193,5 +194,6 @@ func (info *GeneratedFileInfo) specification() GeneratedFileSpec {
 		ModuleType:          info.ModuleType,
 		InputsOnly:          info.InputsOnly,
 		ResourceObjcopy:     info.ResourceObjcopy,
+		SharedCompile:       info.SharedCompile,
 	}
 }

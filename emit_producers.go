@@ -3,9 +3,12 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+var envCppProtoSuffixes = internEnv("CPP_PROTO_SUFFIXES")
 
 const submittedProducer = -1
 
@@ -67,7 +70,20 @@ type ProducerPos struct {
 	ins            []VFS
 	done           bool
 	searchPyInputs bool
+	variantOutputs bool
+	autoOutputs    int32 // Prefix of outs submitted for processing by extension.
 	end            int
+}
+
+// These source handlers select their generator and its outputs in the
+// language variant. Ordinary producer macros declare their own outputs.
+func variantSourceOutputs(source ANY) bool {
+	switch srcExtClassOf(source) {
+	case srcExtProto, srcExtEv, srcExtCfgProto, srcExtGztProto, srcExtFbs, srcExtFbs64, srcExtRos:
+		return true
+	}
+
+	return false
 }
 
 func (e *EmitContext) submitOutput(output VFS) bool {
@@ -175,7 +191,7 @@ func (e *EmitContext) prodVFSTake(mark int) []VFS {
 	return e.prodVFS[mark:n:n]
 }
 
-func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
+func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs int32) {
 	if srcExtClassOf(meta.Source) == srcExtGettext {
 		input := meta.Resolved.Path
 		mark := len(e.prodVFS)
@@ -192,7 +208,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 
 		e.prodVFS = append(e.prodVFS, input)
 
-		return outputs, e.prodVFSTake(mark)
+		return outputs, e.prodVFSTake(mark), 0
 	}
 
 	d := e.d
@@ -210,6 +226,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 	var protoInput VFS
 
 	protoRel := ""
+	auto := true
 
 	switch class {
 	case srcExtProto:
@@ -228,16 +245,36 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 	}
 
 	switch class {
+	case srcExtCIn, srcExtCppIn:
+		e.prodVFS = append(e.prodVFS, e.configureInputOutput(tok))
+	case srcExtY:
+		e.prodVFS = append(e.prodVFS, e.bisonSourceOutput(tok))
+	case srcExtRl6:
+		out := ragel6OutVFS(e.instance, e.moduleSourceRel(tok))
+		e.prodVFS = append(e.prodVFS, out)
+		auto = isCxxSource(out.relString())
+	case srcExtRl:
+		temporary, cpp := ragel5Outputs(e.instance, e.moduleSourceRel(tok))
+		e.prodVFS = append(e.prodVFS, cpp, temporary)
+	case srcExtFlex:
+		e.prodVFS = append(e.prodVFS, flexGeneratedVFS(e.instance, e.moduleSourceRel(tok)))
+	case srcExtGperf:
+		e.prodVFS = append(e.prodVFS, build(e.instance.Path.relString(), "/", gperfGeneratedRel(e.moduleSourceRel(tok))))
+	case srcExtAsp:
+		e.prodVFS = append(e.prodVFS, build(e.instance.Path.relString(), "/", e.moduleSourceRel(tok), ".cpp"))
 	case srcExtFml:
 		e.prodVFS = append(e.prodVFS, build(e.instance.Path.relString(), "/", e.moduleSourceRel(tok), ".inc"))
+		auto = false
 	case srcExtSfdl:
 		rel := e.moduleSourceRel(tok)
 
 		e.prodVFS = append(e.prodVFS, build(e.instance.Path.relString(), "/", rel, ".tmp"), build(e.instance.Path.relString(), "/", strings.TrimSuffix(rel, filepath.Ext(rel))))
+		auto = false
 	case srcExtSc:
 		input := meta.Resolved.Path
 
 		e.prodVFS = append(e.prodVFS, build(input.relString(), ".h"))
+		auto = false
 	case srcExtFbs, srcExtFbs64:
 		if class == srcExtFbs && (isGoModuleType(d.unit.Type) || e.instance.Language == LangFbsJavaNative) {
 			break
@@ -265,7 +302,15 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 				e.prodVFS = append(e.prodVFS, build(base, "__int", protoPythonVersion(d), "___pb2.pyi"))
 			}
 		} else {
-			e.prodVFS = append(e.prodVFS, build(base, ".pb.h"), build(base, ".pb.cc"))
+			if e.frame.entry.compileVariant != nil {
+				env := Environment{s: &e.frame.ifEnv}
+
+				for suffix := range strings.FieldsSeq(env.expand(env.string(envCppProtoSuffixes))) {
+					e.prodVFS = append(e.prodVFS, build(base, suffix))
+				}
+			} else {
+				e.prodVFS = append(e.prodVFS, build(base, ".pb.h"), build(base, ".pb.cc"))
+			}
 
 			if !protoTransitiveHeadersEnabled(d) {
 				e.prodVFS = append(e.prodVFS, build(base, ".deps.pb.h"))
@@ -297,7 +342,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 		}
 	}
 
-	outs := e.prodVFSTake(outsMark)
+	outs = e.prodVFSTake(outsMark)
 	module := e.instance.Path.relString()
 	insMark := len(e.prodVFS)
 
@@ -311,7 +356,11 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 		e.prodVFS = append(e.prodVFS, v)
 	}
 
-	return outs, e.prodVFSTake(insMark)
+	if auto {
+		autoOutputs = int32(len(outs))
+	}
+
+	return outs, e.prodVFSTake(insMark), autoOutputs
 }
 
 func (e *EmitContext) srcInsCandidate(tok ANY) []VFS {
@@ -382,18 +431,27 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		})
 	}
 
-	runOuts := func(outFiles, outNoAuto []ANY, stdout *ANY) {
+	runOuts := func(outFiles, outNoAuto []ANY, stdout *ANY, stdoutNoAuto bool) int32 {
 		for _, f := range outFiles {
 			backing = append(backing, copyFileOutputVFS(module, f.string()))
+		}
+
+		auto := int32(len(outFiles))
+
+		if stdout != nil && !stdoutNoAuto {
+			backing = append(backing, copyFileOutputVFS(module, stdout.string()))
+			auto++
 		}
 
 		for _, f := range outNoAuto {
 			backing = append(backing, copyFileOutputVFS(module, f.string()))
 		}
 
-		if stdout != nil {
+		if stdout != nil && stdoutNoAuto {
 			backing = append(backing, copyFileOutputVFS(module, stdout.string()))
 		}
+
+		return auto
 	}
 
 	if d.docs != nil {
@@ -448,6 +506,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		})
 
 		push(prodImplib, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = int32(outEnd - start)
 	}
 
 	for i := range d.copyFiles {
@@ -464,6 +523,9 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		backing = append(backing, e.schedulingSource(entry.Src, entry.Resolved))
 
 		push(prodCopyFile, i, start, outEnd)
+		if entry.Auto {
+			positions[len(positions)-1].autoOutputs = 1
+		}
 	}
 
 	for i := range d.ragel6Builds {
@@ -480,12 +542,15 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		backing = append(backing, e.schedulingSource(stmt.Src, stmt.Resolved))
 
 		push(prodRagel6, i, start, outEnd)
+		if isCxxSource(backing[start].relString()) {
+			positions[len(positions)-1].autoOutputs = 1
+		}
 	}
 
 	for i, entry := range d.fromArchives {
 		start := len(backing)
 
-		runOuts(entry.OUTFiles, entry.OUTNoAutoFiles, nil)
+		auto := runOuts(entry.OUTFiles, entry.OUTNoAutoFiles, nil, false)
 
 		outEnd := len(backing)
 
@@ -494,6 +559,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		push(prodFromArchive, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = auto
 	}
 
 	for i, cf := range d.configureFiles {
@@ -513,7 +579,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, run := range d.antlrRuns {
 		start := len(backing)
 
-		runOuts(run.OUTFiles, run.OUTNoAutoFiles, nil)
+		auto := runOuts(run.OUTFiles, run.OUTNoAutoFiles, nil, false)
 
 		outEnd := len(backing)
 
@@ -526,6 +592,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		push(prodAntlrRun, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = auto
 	}
 
 	for i := range d.antlr4Grammars {
@@ -553,6 +620,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		push(prodDecimalMD5, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = 1
 	}
 
 	for i, stmt := range d.buildMns {
@@ -560,6 +628,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		backing = append(backing, build(module, "/mn.", stmt.Name, ".cpp"), build(module, "/MN_External_", stmt.Name, ".rodata"))
 		push(prodBuildMn, i, start, len(backing))
+		positions[len(positions)-1].autoOutputs = 2
 	}
 
 	for i, sc := range d.splitCodegens {
@@ -576,6 +645,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		backing = append(backing, e.sourceInputForScheduling(prefix+".in"))
 		push(prodSplitCodegen, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = int32(sc.OutNum)
 	}
 
 	for i, bc := range d.baseCodegens {
@@ -607,7 +677,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, stmt := range d.proto2Fbs {
 		output := copyFileOutputVFS(module, strings.TrimSuffix(stmt.Source.string(), filepath.Ext(stmt.Source.string()))+".fbs").rel().build()
 
-		positions = append(positions, ProducerPos{kind: prodProto2Fbs, index: i, outs: e.ctx.na.vfsList(output), ins: e.srcInsCandidate(stmt.Source)})
+		positions = append(positions, ProducerPos{kind: prodProto2Fbs, index: i, outs: e.ctx.na.vfsList(output), ins: e.srcInsCandidate(stmt.Source), autoOutputs: 1})
 	}
 
 	for i, token := range d.pireInline {
@@ -622,36 +692,48 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, rp := range d.runPrograms {
 		start := len(backing)
 
-		runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile)
+		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile, rp.StdoutNoAuto)
 
 		outEnd := len(backing)
 
 		runIns(rp.INFiles)
 		push(prodRunProgram, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = auto
 	}
 
 	for i, rp := range d.runJavaPrograms {
 		r := parseJavaRunProgram(module, rp.Call)
 		start := len(backing)
 
-		backing = append(backing, javaRunProgramOutputs(module, r)...)
+		for _, name := range r.out {
+			backing = append(backing, copyFileOutputVFS(module, name.string()))
+		}
+
+		auto := backing[start:]
+		for _, out := range javaRunProgramOutputs(module, r) {
+			if !slices.Contains(auto, out) {
+				backing = append(backing, out)
+			}
+		}
 
 		outEnd := len(backing)
 
 		runIns(r.in)
 		push(prodRunJava, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = int32(len(auto))
 	}
 
 	for i, rp := range d.runPython {
 		start := len(backing)
 
-		runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile)
+		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile, rp.StdoutNoAuto)
 
 		outEnd := len(backing)
 
 		runIns(rp.INFiles)
 		backing = append(backing, e.sourceInputForScheduling(rp.ScriptPath.string()))
 		push(prodRunPython, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = auto
 	}
 
 	for i, archive := range d.archiveAsm {
@@ -666,6 +748,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		push(prodArchiveAsm, i, start, outEnd)
+		positions[len(positions)-1].autoOutputs = 1
 	}
 
 	srcs := e.prodSrcs[:0]
@@ -721,7 +804,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 			e.prodVFS = append(e.prodVFS, build(file.path))
 		}
 
-		positions = append(positions, ProducerPos{kind: prodUserverProto, index: i, outs: outs, ins: e.prodVFSTake(start)})
+		positions = append(positions, ProducerPos{kind: prodUserverProto, index: i, outs: outs, ins: e.prodVFSTake(start), autoOutputs: int32(len(outs))})
 	}
 
 	if goModule {
@@ -751,9 +834,10 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		var outs, ins []VFS
+		var autoOutputs int32
 
 		if isCodegenProducingSrcID(m.Source) {
-			outs, ins = e.srcPosition(m)
+			outs, ins, autoOutputs = e.srcPosition(m)
 		} else {
 			mark := len(e.prodVFS)
 
@@ -768,10 +852,12 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		positions = append(positions, ProducerPos{
-			kind:  prodSrc,
-			index: i,
-			outs:  outs,
-			ins:   ins,
+			kind:           prodSrc,
+			index:          i,
+			outs:           outs,
+			ins:            ins,
+			variantOutputs: len(outs) > 0 && variantSourceOutputs(m.Source),
+			autoOutputs:    autoOutputs,
 		})
 	}
 
@@ -915,6 +1001,10 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 			outs:  outs,
 			ins:   e.prodVFSTake(insMark),
 		})
+
+		if stmt.Variant != "noexcept_header" {
+			positions[len(positions)-1].autoOutputs = 1
+		}
 	}
 
 	if d.lj21 != nil {
@@ -957,9 +1047,10 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		e.prodVFS = append(e.prodVFS, checkConfigHGeneratedVFS(module, conf.Value))
 
 		positions = append(positions, ProducerPos{
-			kind:  prodCheckConfigH,
-			index: i,
-			outs:  e.prodVFSTake(outsMark),
+			kind:        prodCheckConfigH,
+			index:       i,
+			outs:        e.prodVFSTake(outsMark),
+			autoOutputs: 1,
 		})
 	}
 
@@ -969,8 +1060,9 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		plan.source = resolveSource(e.ctx, e.instance, plan.stmt.Src, d.srcDirs)
 
 		positions = append(positions, ProducerPos{kind: prodCython, index: i,
-			outs: append([]VFS{plan.generatedVFS}, plan.headerVFS...),
-			ins:  []VFS{e.schedulingSource(plan.stmt.Src, plan.source)},
+			outs:        append([]VFS{plan.generatedVFS}, plan.headerVFS...),
+			ins:         []VFS{e.schedulingSource(plan.stmt.Src, plan.source)},
+			autoOutputs: 1,
 		})
 	}
 
@@ -983,7 +1075,8 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 			e.prodVFS = append(e.prodVFS, build(module, "/", prefix, ".swg", cythonOutExt(stmt.CMode)), build(module, "/", prefix, ".py"))
 		}
 
-		positions = append(positions, ProducerPos{kind: prodSwigAll, outs: e.prodVFSTake(outsMark)})
+		outs := e.prodVFSTake(outsMark)
+		positions = append(positions, ProducerPos{kind: prodSwigAll, outs: outs, autoOutputs: int32(len(outs))})
 	}
 
 	for i, js := range d.joinSrcs {
@@ -1001,10 +1094,11 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		positions = append(positions, ProducerPos{
-			kind:  prodJoinSrcs,
-			index: i,
-			outs:  outs,
-			ins:   e.prodVFSTake(insMark),
+			kind:        prodJoinSrcs,
+			index:       i,
+			outs:        outs,
+			ins:         e.prodVFSTake(insMark),
+			autoOutputs: 1,
 		})
 	}
 
@@ -1057,8 +1151,9 @@ func (e *EmitContext) queueSource(index int) {
 	e.resolveSrc(&e.srcs[index])
 
 	meta := e.srcs[index]
-	outs, ins := e.srcPosition(meta)
-	pos := ProducerPos{kind: prodQueuedSrc, index: index, outs: outs, ins: ins}
+	outs, ins, _ := e.srcPosition(meta)
+	pos := ProducerPos{kind: prodQueuedSrc, index: index, outs: outs, ins: ins,
+		variantOutputs: len(outs) > 0 && variantSourceOutputs(meta.Source)}
 
 	if len(outs) > 0 {
 		e.pendingProducers++
@@ -1232,7 +1327,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		case prodImplib:
 			e.emitImplib(e.d.implibs[pos.index])
 		case prodCopyFile:
-			e.emitCopyFileStmt(e.d.copyFiles[pos.index])
+			e.emitCopyFileStmt(e.d.copyFiles[pos.index], pos)
 		case prodConfigureFile:
 			e.emitExplicitCF(e.d.configureFiles[pos.index])
 		case prodAntlrRun:
@@ -1290,7 +1385,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		case prodUserverProto:
 			e.emitUserverProtos(e.d.userverProtos[pos.index])
 		case prodEnum:
-			e.emitEnumSrcStmt(e.d.enumSrcs[pos.index])
+			e.emitEnumSrcStmt(e.d.enumSrcs[pos.index], pos)
 		case prodLj21:
 			e.emitLuaJit21()
 		case prodArchive:

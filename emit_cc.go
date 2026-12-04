@@ -104,7 +104,24 @@ func newModuleCCInputs(env *ModuleCompileEnv) ModuleCCInputs {
 
 func (e *EmitContext) ccInputsFor(compile CompileSpec) ModuleCCInputs {
 	ctx, instance, d := e.ctx, e.instance, e.d
-	in := newModuleCCInputs(&d.cc)
+	in := ccInputsForSpec(&d.cc, compile)
+
+	if compile.EnvCFlags != nil {
+		in.CFlags = compile.EnvCFlags
+		env := d.cc
+
+		env.CFlags = in.CFlags
+
+		blocks := bindCCModuleArgBlocks(ctx.na, instance.Platform, &env, d.cc.CCBlocks.includes)
+
+		in.CCBlocks = &blocks
+	}
+
+	return in
+}
+
+func ccInputsForSpec(env *ModuleCompileEnv, compile CompileSpec) ModuleCCInputs {
+	in := newModuleCCInputs(env)
 
 	in.PerSourceCFlags = compile.CFlags
 	in.FlatOutput = compile.FlatOutput
@@ -119,17 +136,6 @@ func (e *EmitContext) ccInputsFor(compile CompileSpec) ModuleCCInputs {
 		variant := compile.Variant.string()
 
 		in.Variant = &variant
-	}
-
-	if compile.EnvCFlags != nil {
-		in.CFlags = compile.EnvCFlags
-		env := d.cc
-
-		env.CFlags = in.CFlags
-
-		blocks := bindCCModuleArgBlocks(ctx.na, instance.Platform, &env, d.cc.CCBlocks.includes)
-
-		in.CCBlocks = &blocks
 	}
 
 	return in
@@ -162,6 +168,13 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 			return 0, out, false
 		}
 
+		if srcVFS.isBuild() && e.d.confModule != nil && e.d.confModule.sharesCompile {
+			if info := e.codegen.lookup(out); info != nil && info.SharedCompile &&
+				info.OwnerModule == e.instance.Path && info.SourcePath == srcVFS {
+				return info.ProducerRef, out, true
+			}
+		}
+
 		if reserved == 0 {
 			reserved = ctx.emit.reserve()
 		}
@@ -177,11 +190,7 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		return ref, out, true
 	}
 
-	in.IncludeView = e.scanner.walkClosure(srcVFS, e.d.scanCtx, scanDomainCC)
-
-	if in.MainOutInducedInputs {
-		in.IncludeInputs = e.mainOutInducedInputs(ctx.na, in.IncludeView)
-	}
+	in = e.ccSourceIncludes(srcVFS, in)
 
 	if e.d.multimodule == tokFbsLibrary {
 		ref, out := e.bindFbsNativeSource(srcVFS, out, in, reserved)
@@ -192,6 +201,16 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 	ref, outPath, _ := e.composeCCNodeAt(srcVFS, out, in, ctx.host, reserved)
 
 	return ref, outPath, true
+}
+
+func (e *EmitContext) ccSourceIncludes(src VFS, in ModuleCCInputs) ModuleCCInputs {
+	in.IncludeView = e.scanner.walkClosure(src, e.d.scanCtx, scanDomainCC)
+
+	if in.MainOutInducedInputs {
+		in.IncludeInputs = e.mainOutInducedInputs(e.ctx.na, in.IncludeView)
+	}
+
+	return in
 }
 
 func (e *EmitContext) mainOutInducedInputs(na *NodeArenas, includeView Closure) []VFS {
@@ -707,8 +726,7 @@ func composeCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv)
 func bindCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv, includes []ANY) CcModuleArgBlocks {
 	binding := na.flagBlocks.one()
 
-	*binding = compilerFlagBlocks{arena: na, platform: p, input: *in}
-	binding.input.CCBlocks = CcModuleArgBlocks{}
+	binding.bind(na, p, in)
 
 	return CcModuleArgBlocks{compilerFlags: binding, includes: includes}
 }

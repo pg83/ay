@@ -29,6 +29,7 @@ type GeneratedFileInfo struct {
 	ModuleType      TOK
 	InputsOnly      bool
 	ResourceObjcopy bool
+	SharedCompile   bool
 }
 
 type GeneratedFileRare struct {
@@ -147,6 +148,7 @@ type GeneratedFileSpec struct {
 	ModuleType          TOK
 	InputsOnly          bool
 	ResourceObjcopy     bool
+	SharedCompile       bool
 }
 
 type CollectionPeerInfo struct {

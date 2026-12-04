@@ -23,21 +23,20 @@ func (e *EmitContext) emitExplicitCF(cf *ConfigureFileStmt) {
 	e.emitConfigureFile(srcVFS, outVFS)
 }
 
+func (e *EmitContext) configureInputOutput(src ANY) VFS {
+	return build(e.instance.Path.relString(), "/", strings.TrimSuffix(e.moduleSourceRel(src), ".in"))
+}
+
 func (e *EmitContext) emitLibraryHInSource(meta SrcMeta) {
-	src := meta.Source
-	instance := e.instance
-	srcRel := e.moduleSourceRel(src)
 	srcVFS := e.sourceForEmission(meta)
-	outVFS := build(instance.Path.relString(), "/", strings.TrimSuffix(srcRel, ".in"))
+	outVFS := e.configureInputOutput(meta.Source)
 
 	e.emitConfigureFile(srcVFS, outVFS)
 }
 
 func (e *EmitContext) emitLibraryCInSource(meta SrcMeta) {
-	instance := e.instance
-	srcRel := e.moduleSourceRel(meta.Source)
 	srcVFS := e.sourceForEmission(meta)
-	outVFS := build(instance.Path.relString(), "/", strings.TrimSuffix(srcRel, ".in"))
+	outVFS := e.configureInputOutput(meta.Source)
 
 	e.emitConfigureFile(srcVFS, outVFS)
 

@@ -302,6 +302,11 @@ type compilerFlagBlocks struct {
 	built    [2]bool
 }
 
+func (b *compilerFlagBlocks) bind(na *NodeArenas, p *Platform, in *ModuleCompileEnv) {
+	*b = compilerFlagBlocks{arena: na, platform: p, input: *in}
+	b.input.CCBlocks = CcModuleArgBlocks{}
+}
+
 func compilerCommandBlocks(raw *CcModuleArgBlocks, cxx bool) *CcModuleArgBlocks {
 	binding := raw.compilerFlags
 	language := 0

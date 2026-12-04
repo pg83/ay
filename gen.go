@@ -3429,6 +3429,7 @@ type moduleEntry struct {
 	target          ModuleInstance
 	dir             *DirEvaluation
 	declaration     *ModuleStmt
+	compileVariant  *confModule
 	sandboxVariants uint16
 	redirect        moduleRedirect
 	declared        bool

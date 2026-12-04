@@ -913,6 +913,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	initPythonImportMask(env, d)
 
 	entry := ctx.entryOf(d)
+	compileScope := entry != nil && entry.compileVariant != nil
 
 	d.discovering = entry != nil && entry.discovering
 
@@ -934,7 +935,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.finishResourcePeerPolicy()
-	d.peerPolicies = pm.modulePeerPolicies(env, modulePath)
+	if !compileScope {
+		d.peerPolicies = pm.modulePeerPolicies(env, modulePath)
+	}
 
 	if pd := unittestForPeer(d.moduleStmt); pd != 0 {
 		if pd == str4 {
@@ -1035,7 +1038,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.bindCythonCommands(ctx, instance, env, onWarn)
 	}
 
-	d.collectPythonStyleChecks(env)
+	if !compileScope {
+		d.collectPythonStyleChecks(env)
+	}
 
 	if d.nots != nil {
 		return d
@@ -1157,12 +1162,14 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		})
 	}
 
-	for _, a := range d.addIncl {
-		pm.indexAddincl(a)
-	}
+	if !compileScope {
+		for _, a := range d.addIncl {
+			pm.indexAddincl(a)
+		}
 
-	for _, a := range d.addInclGlobal {
-		pm.indexAddincl(a)
+		for _, a := range d.addInclGlobal {
+			pm.indexAddincl(a)
+		}
 	}
 
 	hasProto := false
@@ -1592,6 +1599,12 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 		yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	}
 
+	if entry := ctx.entryOf(d); entry != nil && entry.compileVariant != nil {
+		if epilogue := platform.conf.moduleProperty(entry.compileVariant, moduleEpilogue); epilogue != 0 {
+			expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: epilogue}, false, env, d, onWarn, platform)
+		}
+	}
+
 	if d.nots != nil {
 		if d.confModule != nil {
 			for range d.confModule.notsToolCalls {
@@ -1624,6 +1637,10 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 	d.unit.HashTag = env.str(envMODULE_TAG)
 	d.pyNamespacePython2 = env.is(envPYTHON2, strYes)
 	d.moduleEnded = true
+
+	if entry := ctx.entryOf(d); entry != nil && entry.compileVariant != nil {
+		return
+	}
 
 	if t := d.unit.Type; d.moduleStmt != nil && (isLinkingModuleType(t) || isProgramModuleType(t)) &&
 		(len(d.srcs) == 0 && env.bool(envNeedAddFakeSrc) || env.bool(envFakeModule)) {
@@ -2372,6 +2389,17 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			continue
 		}
 
+		if sources, ok := s.(*SrcsStmt); ok && !d.interpreting && d.confMacroDepth == 0 {
+			if entry := ctx.entryOf(d); entry != nil && entry.compileVariant != nil {
+				if alias := platform.conf.moduleAlias(d.confModule, kwSRCS); alias != kwSRCS {
+					expandConfMacro(ctx, modulePath, kind, language,
+						UnknownStmt{Raw: alias, Args: expandStmtTokens(sources.Sources, env), Line: sources.Line}, false, env, d, onWarn, platform)
+
+					continue
+				}
+			}
+		}
+
 		if d.moduleStmt != nil && !d.moduleEnded && !d.interpreting && !parseTimeStmt(s) && (d.discovering || d.deferStmt(ctx, modulePath, kind, language, s, env, onWarn, platform)) {
 			continue
 		}
@@ -2461,11 +2489,24 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			owner := multimoduleOwner(v)
 
 			d.confModule = platform.conf.module(owner, moduleConfTag(owner, kind, language, d))
+			var configured *confModule
+			if entry := ctx.entryOf(d); entry != nil {
+				configured = entry.compileVariant
+				if configured != nil {
+					d.confModule = configured
+					env.setStringID(envMODULE_TAG, configured.sub)
+				}
+			}
 
 			_, prjName := env.s.lookup(envREALPRJNAME)
 
 			platform.conf.initModule(env, d.confModule, &d.setVars)
 			d.syncPythonVersion(env)
+
+			var configuredTag STR
+			if configured != nil {
+				configuredTag = env.str(envMODULE_TAG)
+			}
 
 			if _, conf := env.s.lookup(envREALPRJNAME); conf == prjName {
 				if arg := moduleRealPrjNameArg(v); arg != 0 {
@@ -2490,7 +2531,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				bindDllModulePrefix(v, env)
 			}
 
-			env.setStringID(envModuleKind, v.Name.str())
+			if configured == nil {
+				env.setStringID(envModuleKind, v.Name.str())
+			} else {
+				env.setStringID(envModuleKind, configured.sub)
+			}
 			setupYqlModule(d, v.Name, env)
 			setupUdfBaseModule(v, d, env)
 			setupPythonDllModule(v, env)
@@ -2624,15 +2669,19 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					env.setBool(envDescProto, true)
 				} else if language == LangDocsProto {
 					env.setString(envDocsProto, "yes")
-				} else {
+				} else if configured == nil {
 					env.setStringID(envMODULE_TAG, strCPPProto)
 					env.setStringID(envCPP_PROTO, strCPPProto)
 					env.setBool(envGEN_PROTO, true)
 				}
 			}
 
-			if v.Name == tokProtoLibrary {
+			if v.Name == tokProtoLibrary && configured == nil {
 				env.setStringID(envMODULE_TAG, protoModuleTag(language, v.Schema))
+			}
+
+			if configured != nil {
+				env.setStringID(envMODULE_TAG, configuredTag)
 			}
 
 			moduleLang := sbomComponentLang(d.moduleStmt.Name)
@@ -2653,7 +2702,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				moduleLang = moduleLangTokenPy3
 			}
 
-			if moduleAssignsLang(d.moduleStmt.Name) && (d.confModule == nil || platform.conf.setsModuleLang(d.confModule)) {
+			if configured == nil && moduleAssignsLang(d.moduleStmt.Name) && (d.confModule == nil || platform.conf.setsModuleLang(d.confModule)) {
 				env.setStringID(envMODULE_LANG, moduleLang)
 			}
 

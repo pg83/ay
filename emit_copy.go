@@ -25,23 +25,24 @@ type CopyEmitState struct {
 	ref    NodeRef
 }
 
-func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry) {
+func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
 	if !entry.WithContext && e.skipDirectoryInput("COPY_FILE", "$L/TEXT/", []VFS{entry.Resolved.withGeneratedDirs(e.codegen, entry.Src, e.d.srcDirs)}) {
 		return
 	}
 
-	if !e.submitOutput(copyFileOutputVFS(e.instance.Path.relString(), entry.Dst)) {
+	dst := plan.outs[0]
+	if !e.submitOutput(dst) {
 		return
 	}
 
-	st, info := e.registerCopyFile(entry)
+	st, info := e.registerCopyFile(entry, dst)
 	demanded := !e.producersOnly()
 
 	if demanded && extIsArchiveMember(entry.Dst) {
 		e.collectObj(st.ref, st.dstVFS, SrcMeta{Prio: stmtPrioDefault})
 	}
 
-	if entry.Auto && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
+	if plan.autoOutputs != 0 && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
 		e.enqueueSrc(SrcMeta{Source: st.dstVFS.any(), Prio: stmtPrioDefault, Auto: true})
 	}
 
@@ -54,7 +55,7 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry) {
 	}
 }
 
-func (e *EmitContext) registerCopyFile(entry CopyFileEntry) (CopyEmitState, *GeneratedFileInfo) {
+func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmitState, *GeneratedFileInfo) {
 	ctx, instance := e.ctx, e.instance
 	reg := e.codegen
 	resolved := entry.Resolved
@@ -71,8 +72,6 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry) (CopyEmitState, *Gen
 			srcVFS = candidate
 		}
 	}
-
-	dstVFS := copyFileOutputVFS(instance.Path.relString(), entry.Dst)
 
 	if existing := reg.lookup(dstVFS); existing != nil && existing.SourcePath == srcVFS {
 		e.collectScriptOutput(dstVFS)

@@ -7,6 +7,11 @@ import (
 
 var r5KV = KV{P: pkR5, PC: pcYellow}
 
+func ragel5Outputs(instance ModuleInstance, srcRel string) (temporary, cpp VFS) {
+	return build(instance.Path.relString(), "/", srcRel, ".tmp"),
+		build(instance.Path.relString(), "/", strings.TrimSuffix(srcRel, filepath.Ext(srcRel)), ".rl5.cpp")
+}
+
 func (e *EmitContext) emitR5Reserved(
 	srcRel string,
 	srcVFS VFS,
@@ -18,8 +23,7 @@ func (e *EmitContext) emitR5Reserved(
 ) {
 	instance := e.instance
 	na := e.ctx.na
-	tmpVFS := build(instance.Path.relString(), "/", srcRel, ".tmp")
-	cppVFS := build(instance.Path.relString(), "/", strings.TrimSuffix(srcRel, filepath.Ext(srcRel)), ".rl5.cpp")
+	tmpVFS, cppVFS := ragel5Outputs(instance, srcRel)
 	env := envVarsVCS
 
 	cmd0 := Cmd{
@@ -55,8 +59,7 @@ func (e *EmitContext) emitLibraryRagel5Source(meta SrcMeta) {
 	ragel5LDRef, ragel5BinVFS := e.tool(argContribToolsRagel5Ragel)
 	rlgenCdLDRef, rlgenCdBinVFS := e.tool(argContribToolsRagel5RlgenCd)
 	r5Ref := ctx.emit.reserve()
-	r5TmpOut := build(instance.Path.relString(), "/", srcRel, ".tmp")
-	r5CppOut := build(instance.Path.relString(), "/", strings.TrimSuffix(srcRel, filepath.Ext(srcRel)), ".rl5.cpp")
+	r5TmpOut, r5CppOut := ragel5Outputs(instance, srcRel)
 	rlSourceVFS := e.sourceForEmission(meta)
 
 	pe := func() {

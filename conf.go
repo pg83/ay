@@ -43,6 +43,7 @@ const (
 	moduleCommand
 	moduleUsesPeersLateOutputs
 	moduleIncludeTag
+	moduleEpilogue
 	modulePropertyCount
 )
 
@@ -167,6 +168,8 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleUsesPeersLateOutputs
 	case ".INCLUDE_TAG":
 		property = moduleIncludeTag
+	case ".EPILOGUE":
+		property = moduleEpilogue
 	default:
 		return false
 	}
@@ -1044,6 +1047,9 @@ type confModule struct {
 	checkProvides int8
 	noLicense     int8
 	notsToolCalls uint32
+
+	compileSiblings []confCompileSibling
+	sharesCompile   bool
 }
 
 type confInitStep struct {
@@ -1756,7 +1762,52 @@ func (t *confTables) build() {
 		}
 
 		t.peers.put(owner, t.peerVariants(variants))
+		t.setCompileSiblings(owner)
 	})
+}
+
+type confCompileSibling struct {
+	module          *confModule
+	sameSourceRules bool
+}
+
+func (t *confTables) setCompileSiblings(owner STR) {
+	shapes := multimoduleShapes[owner]
+	if shapes == nil {
+		return
+	}
+
+	variants, _ := t.peers.get(owner)
+	for i, entry := range variants {
+		shape, known := shapes[entry.sub]
+		if !known || shape.language != LangCPP {
+			continue
+		}
+
+		module := t.module(owner, entry.sub.string())
+		for _, other := range variants[i+1:] {
+			sibling := t.module(owner, other.sub.string())
+			sameSourceRules := false
+
+			// A configured extension of this native module uses the same
+			// source rules unless it overrides them through aliases.
+			for base := sibling.parent; base != 0; {
+				if base == module.parent {
+					sameSourceRules = true
+					break
+				}
+
+				parent := t.module(base, "")
+				if parent == nil || parent.parent == base {
+					break
+				}
+				base = parent.parent
+			}
+
+			module.compileSiblings = append(module.compileSiblings, confCompileSibling{module: sibling, sameSourceRules: sameSourceRules})
+			sibling.sharesCompile = true
+		}
+	}
 }
 
 type confPeerVariant struct {
