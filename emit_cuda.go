@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -244,7 +245,7 @@ func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs
 	c := e.cudaSettings()
 	archive := build(e.instance.Path.relString(), "/", archiveName)
 	devlink := build(e.instance.Path.relString(), "/devlink", d.cc.objSufDot(), c.ObjectSuffix)
-	node := e.composeARNode(e.instance, archive, local.refs, local.outs, d.tc, e.ctx.host, na)
+	node := e.composeARNode(e.instance, archive, false, local.refs, local.outs, d.tc, e.ctx.host, na)
 	args := []ANY{internV(c.Root, "/bin/nvcc").any()}
 
 	args = append(args, e.nvccFlags()...)
@@ -263,7 +264,11 @@ func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs
 
 	arCmd := node.Cmds[0]
 
-	arCmd.CmdArgs = na.chunkList(append(arCmd.CmdArgs, na.anyList(devlink.any()))...)
+	// The CUDA action also produces the device-link object on configurations
+	// where the module initializer leaves the archive input unbound.
+	if !slices.ContainsFunc(arCmd.CmdArgs, func(chunk []ANY) bool { return slices.Contains(chunk, devlink.any()) }) {
+		arCmd.CmdArgs = na.chunkList(append(arCmd.CmdArgs, na.anyList(devlink.any()))...)
+	}
 
 	env := e.cudaEnv()
 

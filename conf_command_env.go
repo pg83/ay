@@ -156,6 +156,9 @@ func appendCommandKV(kv *KV, exts []KVExt, text string) []KVExt {
 			kv.PC = PColor(index)
 			return exts
 		}
+	case "disable_cache":
+		kv.DisableCache = value == "" || stringIsTruthy(value)
+		return exts
 	}
 	return append(exts, KVExt{Key: key, Val: value})
 }

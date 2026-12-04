@@ -2761,10 +2761,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	fullPeerAddInclGlobal := ctx.na.vfsList(peerAddInclGlobal...)
 
-	for _, stmt := range d.pchFiles {
-		out := copyFileOutputVFS(instance.Path.relString(), stmt.Output.string())
-
-		pchFlagsGlobal = append(pchFlagsGlobal, internV("--include-pch=", out.string()).any())
+	if value := d.setVars.get(envPchFlagsGlobal.str()); !value.isEmpty() {
+		pchFlagsGlobal = append(pchFlagsGlobal, ctx.varWords(value)...)
 	}
 
 	pchFlagsGlobal = ctx.argSlices.internCopy(dedup(pchFlagsGlobal))
@@ -3134,6 +3132,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	var ownSbomRef *NodeRef
 	var ownSbomPath *VFS
+	keepArchive := len(local.refs) > 0 || len(d.pchFiles) > 0 && !env.bool(envNeedAddFakeSrc)
 
 	if isGoModuleType(d.moduleStmt.Name) {
 		if sbomActive(ctx, instance) && sbomQualifies(d) {
@@ -3151,7 +3150,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		arRef = e.emitYqlPrebuiltCopy(d.yqlPrebuiltInput, out, false)
 		arPath = ptr(out)
-	} else if len(local.refs) > 0 && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
+	} else if keepArchive && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 			arRef = e.emitCudaDeviceLink(arBaseName, local)
 		} else if perModuleCCTag != 0 {

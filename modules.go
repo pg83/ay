@@ -319,7 +319,6 @@ type ModuleData struct {
 	exportsScript           *ANY
 	linkerScripts           []ANY
 	ldPlugins               []ANY
-	arPlugin                STR
 	hasFbs                  bool
 	hasFbs64                bool
 	defaultVars             map[STR]STR
@@ -1139,10 +1138,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.bisonGenExt = env.str(envBisonGenExt)
-
-	if plugin := env.str(envArPlugin); plugin != strEmpty {
-		d.arPlugin = configuredArchivePlugin(env, plugin)
-	}
 
 	if env.bool(envPY3_PROTO) && instance.Language == LangPy {
 		d.usePython3 = true
@@ -3485,6 +3480,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 
 				switch expanded.Name {
+				case tokSetAppendWithGlobal:
+					if len(expanded.Args) != 0 && expanded.Args[0].str() == envPchFlags.str() {
+						platform.conf.set(env, envPchFlags, &d.setVars)
+						platform.conf.set(env, envPchFlagsGlobal, &d.setVars)
+					}
 				case tokEnable, tokDisable, tokSetAppend, tokSetListPreSuf:
 					if len(expanded.Args) != 0 {
 						if st := expanded.Args[0].str(); st != 0 {
@@ -4027,6 +4027,28 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		}
 
 		d.pchFiles = append(d.pchFiles, PchFileStmt{Header: v.Args[0], Output: v.Args[1], DeclSeq: d.nextDeclSeq()})
+
+	case tokSetAppendWithGlobal:
+		if len(v.Args) == 0 || v.Args[0].str() != envPchFlags.str() {
+			handled = false
+			recordIgnoredMacro(v.Name)
+
+			break
+		}
+
+		key := envPchFlags
+
+		for _, arg := range v.Args[1:] {
+			if arg == kwGLOBAL.any() {
+				key = envPchFlagsGlobal
+
+				continue
+			}
+
+			env.appendANYs(key, []ANY{arg})
+			d.setVars.append(key.str(), []ANY{arg})
+			key = envPchFlags
+		}
 
 	case tokSdcResourceInfo, tokSdcSbResourceInfo, tokSdcRosnodeInfo, tokSdcSolibInfo:
 		d.sdcMetas = append(d.sdcMetas, parseSdcMeta(v.Name, anyStrs(v.Args)))

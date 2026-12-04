@@ -1,6 +1,9 @@
 package main
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 func (e Environment) setResource(decl ResourceDecl) {
 	id := internEnvSTR(decl.GlobalVar)
@@ -23,6 +26,21 @@ func (e Environment) recordResourceUse(id ENV) {
 				*e.resourceUses = append(*e.resourceUses, key)
 			}
 		}
+	}
+}
+
+// Compiler flags and platform tool paths can already have been expanded
+// before they enter the command. Record resources in the rendered operands.
+func (e Environment) recordCommandResourcePaths(text string) {
+	const root = "$(B)/resources/"
+
+	for _, path, ok := strings.Cut(text, root); ok; _, path, ok = strings.Cut(path, root) {
+		name := path
+		if end := strings.IndexAny(path, "/:;, \t\r\n\"'"); end >= 0 {
+			name = path[:end]
+		}
+
+		e.recordResourceUse(internedEnvRecent(name + resourceGlobalSuffix))
 	}
 }
 

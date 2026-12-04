@@ -45,6 +45,7 @@ type EmitContext struct {
 	ros                *rosEmission
 	deferCC            bool
 	ccPending          []CCPending
+	ccWrapper          *ccCommandWrapper
 	filePending        []func()
 	srcsClosed         bool
 	refs               []NodeRef
@@ -372,9 +373,9 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		node.setRegularInputs(len(node.Inputs))
 	}
 
-	if node.input.root != 0 {
-		e.checkDeclaredInputs(node)
+	e.checkDeclaredInputs(node)
 
+	if node.input.root != 0 {
 		cl, _ := e.scanner.closure(node.input.root)
 
 		if !e.d.dontResolveIncludes {
@@ -385,16 +386,16 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 			e.scanner.addInputFix(&node.Node, node.input.root, fixIncludedSources)
 		}
 
-		e.deferInputLoops(&node.Node)
+		if len(node.input.roots) == 0 {
+			e.deferInputLoops(&node.Node)
 
-		return
+			return
+		}
 	}
 
 	if node.input.roots == nil {
 		node.input.roots = node.Inputs
 	}
-
-	e.checkDeclaredInputs(node)
 
 	var extra []Closure
 	var included InputChunks
@@ -717,6 +718,7 @@ func (e *EmitContext) emit() {
 	e.ownModuleGlobals = e.emitSdcMetas(archived)
 	e.globalSources = dedup(e.peers.GlobalSources, e.ownModuleGlobals)
 	e.deferCC = true
+	e.initCCWrapper()
 
 	cythonPlans := e.planCythonCpp(false)
 

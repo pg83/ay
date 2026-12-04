@@ -221,7 +221,7 @@ func (r *rosCommandExpansion) resolve(flags macroFlags, operand ANY) ANY {
 	return input.any()
 }
 
-func (r *rosCommandExpansion) attribute(flags macroFlags, value ANY) ANY {
+func (r *rosCommandExpansion) attribute(flags macroFlags, _ ANY, value ANY) ANY {
 	switch {
 	case flags&modOutput != 0:
 		out := value.vfs()
@@ -236,6 +236,8 @@ func (r *rosCommandExpansion) attribute(flags macroFlags, value ANY) ANY {
 		r.includes = append(r.includes, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(value)})
 	case flags&modCwd != 0:
 		r.cwd = value
+	case flags&modEnv != 0:
+		r.setEnv(value.string())
 	case flags&modKeyValue != 0:
 		r.exts = appendCommandKV(&r.kv, r.exts, value.string())
 	}
@@ -298,8 +300,8 @@ func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit fu
 		{name: internStr(r.pathArgs.name), values: r.pathArgs.values, bound: true},
 	}
 	scope := commandBindings{
-		env: r.env, locals: scratch.locals[:], conf: conf, planning: plan, discardArgs: plan,
-		resolve: expansion.resolve, setEnv: expansion.setEnv,
+		env: r.env, locals: scratch.locals[:], moduleVars: scratch.locals[:], conf: conf, planning: plan, discardArgs: plan,
+		resolve: expansion.resolve,
 		effects: &commandEffects{attribute: expansion.attribute, endCommand: expansion.endCommand, bindings: &scratch.arena, argCache: &r.pathArgs},
 	}
 	if !plan && len(r.env.s.resourceBindings) != 0 {

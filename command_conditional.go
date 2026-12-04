@@ -57,18 +57,18 @@ type structuredTemplateKey struct {
 }
 
 func (s *ConfState) structuredCommand(command *confCommand) structuredCommand {
-	return s.structuredTemplate(command.cmd)
+	return s.parseStructuredTemplate(structuredTemplateKey{text: command.cmd}, true)
 }
 
 func (s *ConfState) structuredMacroBody(command *confCommand) structuredCommand {
-	return s.parseStructuredTemplate(structuredTemplateKey{command.cmd, strings.ContainsRune(command.cmd, '\\')})
+	return s.parseStructuredTemplate(structuredTemplateKey{command.cmd, strings.ContainsRune(command.cmd, '\\')}, true)
 }
 
 func (s *ConfState) structuredTemplate(text string) structuredCommand {
-	return s.parseStructuredTemplate(structuredTemplateKey{text: text})
+	return s.parseStructuredTemplate(structuredTemplateKey{text: text}, false)
 }
 
-func (s *ConfState) parseStructuredTemplate(key structuredTemplateKey) structuredCommand {
+func (s *ConfState) parseStructuredTemplate(key structuredTemplateKey, declared bool) structuredCommand {
 	if parsed, ok := s.structuredTemplates[key]; ok {
 		return parsed
 	}
@@ -87,6 +87,11 @@ func (s *ConfState) parseStructuredTemplate(key structuredTemplateKey) structure
 		text = body.String()
 	}
 	parsed := parseStructuredCommand(text)
+	// Variables can contain module-specific recipes. Bound the number of
+	// their templates retained alongside the configuration declarations.
+	if !declared && len(s.structuredTemplates) >= 256 {
+		return parsed
+	}
 	if s.structuredTemplates == nil {
 		s.structuredTemplates = make(map[structuredTemplateKey]structuredCommand)
 	}
@@ -302,13 +307,13 @@ func parseCommandBool(text string) commandBool {
 }
 
 type commandBindings struct {
-	locals  []confMacroBinding
-	env     Environment
-	resolve func(macroFlags, ANY) ANY
-	setEnv  func(string)
-	conf    *Conf
-	effects *commandEffects
-	depth   int
+	locals     []confMacroBinding
+	moduleVars []confMacroBinding
+	env        Environment
+	resolve    func(macroFlags, ANY) ANY
+	conf       *Conf
+	effects    *commandEffects
+	depth      int
 	// Planning resolves input candidates while their producers are unavailable.
 	// Nested call arguments still need values to bind the selected command.
 	planning    bool
@@ -316,7 +321,7 @@ type commandBindings struct {
 }
 
 type commandEffects struct {
-	attribute  func(macroFlags, ANY) ANY
+	attribute  func(flags macroFlags, operand, value ANY) ANY
 	endCommand func()
 	bindings   *BumpAllocator[confMacroBinding]
 	argCache   *commandArgCache
@@ -551,7 +556,7 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, mac
 		return b.appendArgs(out, body)
 	}
 
-	outer := b.locals
+	outer := b.moduleVars
 	if b.effects != nil && b.effects.bindings != nil {
 		// Per-file calls have distinct operands. Keep their bindings only while
 		// expanding the body so they do not fill the configuration cache.
@@ -581,7 +586,8 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, mac
 	}
 	b.locals = binding.locals
 	if len(outer) != 0 {
-		b.locals = append(b.locals[:len(b.locals):len(b.locals)], outer...)
+		var scratch [16]confMacroBinding
+		b.locals = append(append(scratch[:0], binding.locals...), outer...)
 	}
 	return b.appendArgs(out, body)
 }
@@ -592,18 +598,12 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	if b.discardArgs && flags != 0 && flags&(modInput|modOutput) == 0 {
 		return out
 	}
-	envAttribute := b.setEnv != nil && flags&modEnv != 0
-	if envAttribute || attributes && flags&modKeyValue != 0 {
-		values := b.value(ref)
-
-		if !b.planning {
+	if flags&(modEnv|modKeyValue|modRequirements) != 0 {
+		if attributes && !b.planning {
+			values := b.value(ref)
 			for i := 0; i < values.count(); i++ {
 				value := substMacroDeeply(values.at(i), b.locals, b.env, nil, substCommand)
-				if envAttribute {
-					b.setEnv(value)
-				} else {
-					b.effects.attribute(flags, internAny(value))
-				}
+				b.effects.attribute(flags, 0, internAny(value))
 			}
 		}
 
@@ -633,13 +633,10 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 				return append(out, internAny(text))
 			}
 
-			if strings.ContainsAny(text, "$&") {
-				return b.nested().appendArgs(out, b.conf.state.structuredTemplate(text))
-			}
-			if b.discardArgs {
+			if b.discardArgs && !strings.ContainsAny(text, "$&") {
 				return out
 			}
-			return b.nested().appendArgs(out, parseStructuredCommand(text))
+			return b.nested().appendArgs(out, b.conf.state.structuredTemplate(text))
 		}
 	} else {
 		values = b.lookup(ref)
@@ -690,6 +687,7 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 		if b.resolve != nil && (flags&modInput != 0 || !b.planning && flags&modTool != 0) {
 			value = b.resolve(flags, value)
 		}
+		operand := value
 		if prefix != "" || suffix != "" || flags&(modCutExt|modCutAllExt|modLastExt|modCutPath|modDefaultExt|modToUpper|modToLower|modComma) != 0 {
 			modified, keep := applyMacroMods(ref, value.string(), prefix, suffix)
 			if !keep {
@@ -698,9 +696,9 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 			value = internAny(modified)
 		}
 		if attributes && (flags&modOutput != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
-			value = b.effects.attribute(flags, value)
+			value = b.effects.attribute(flags, operand, value)
 		}
-		if b.discardArgs || flags&(modHide|modKeyValue|modRequirements) != 0 || attributes && flags&modCwd != 0 {
+		if b.discardArgs || flags&(modHide|modCwd) != 0 {
 			continue
 		}
 		if flags&modRootRel != 0 {

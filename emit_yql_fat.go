@@ -72,7 +72,7 @@ func (e *EmitContext) emitYqlFatArchive(env Environment, archives, globals []VFS
 
 			return file.any()
 		},
-		effects: &commandEffects{attribute: func(flags macroFlags, operand ANY) ANY {
+		effects: &commandEffects{attribute: func(flags macroFlags, _, operand ANY) ANY {
 			if flags&modOutput != 0 {
 				file := copyFileOutputVFS(dir, operand.string())
 				if !slices.Contains(outputs, file) {

@@ -3671,7 +3671,9 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		return
 	}
 
-	if handled && !program.expandBodies.has(uint32(v.Raw)) && !macro.peerPolicy {
+	// The PCH recipe emits the action. Its body publishes flags and archive inputs.
+	configuresPch := v.Name == tokGenPchFile
+	if handled && !configuresPch && !program.expandBodies.has(uint32(v.Raw)) && !macro.peerPolicy {
 		if program.guardBodies.has(uint32(v.Raw)) {
 			d.deferBodyGuards(platform, macro, 0)
 		}
@@ -3686,7 +3688,7 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 			return
 		}
 
-		if baseMacro(name) && (handled || d.interpreting) || dirStatement(name) && d.interpreting {
+		if baseMacro(name) && (handled && !configuresPch || d.interpreting) || dirStatement(name) && d.interpreting {
 			return
 		}
 

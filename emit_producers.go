@@ -896,11 +896,16 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	}
 
 	for i, stmt := range d.pchFiles {
-		positions = append(positions, ProducerPos{
-			kind: prodPchFile, index: i,
-			outs: e.ctx.na.vfsList(copyFileOutputVFS(module, stmt.Output.string())),
-			ins:  e.srcInsCandidate(stmt.Header),
+		start := len(backing)
+		backing = append(backing, copyFileOutputVFS(module, stmt.Output.string()))
+		command, locals := e.configuredPch(stmt)
+		pch := pchCommand{emit: e, locals: locals}
+		pch.bindings(nil).visitInputs(command, func(operand ANY) {
+			if input := e.sourceInputForSchedulingOf(operand); input.isBuild() {
+				backing = append(backing, input)
+			}
 		})
+		push(prodPchFile, i, start, start+1)
 	}
 
 	for i, stmt := range d.llvmCompile {

@@ -198,7 +198,7 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		return ref, out, true
 	}
 
-	ref, outPath, _ := e.composeCCNodeAt(srcVFS, out, in, ctx.host, reserved)
+	ref, outPath, _ := e.composeCCNodeAt(srcVFS, out, in, ctx.host, reserved, e)
 
 	return ref, outPath, true
 }
@@ -236,7 +236,7 @@ func (e *EmitContext) mainOutInducedInputs(na *NodeArenas, includeView Closure) 
 	return out[:len(out):len(out)]
 }
 
-func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hostP *Platform, reserved NodeRef) (NodeRef, VFS, InputChunks) {
+func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hostP *Platform, reserved NodeRef, owner *EmitContext) (NodeRef, VFS, InputChunks) {
 	instance := e.instance
 	na := e.ctx.na
 	srcRel := trimModulePrefix(srcVFS.relString(), instance.Path.relString())
@@ -252,8 +252,13 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	blocks := compilerCommandBlocks(in.CCBlocks, isCxx)
 	tok := na.anyList(inVFS.any(), argDashC.any(), argDashO.any(), outVFS.any())
 	inChunk := tok[0:1]
-	wrapcc := len(blocks.wrapHead) > 0
+	wrapcc := owner.ccWrapper == nil && len(blocks.wrapHead) > 0
 	compiler := blocks.cHead
+	var wrapper *configuredNativeCommand
+
+	if owner.ccWrapper != nil {
+		wrapper = owner.bindCCWrapper(srcVFS, isCxx)
+	}
 
 	var tail []ANY
 
@@ -266,6 +271,10 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	if wrapcc {
 		total += 3
+	}
+
+	if wrapper != nil {
+		total++
 	}
 
 	if len(tail) > 0 {
@@ -292,6 +301,11 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		chunks[k+1] = inChunk
 		chunks[k+2] = instance.Platform.WrapccTail
 		k += 3
+	}
+
+	if wrapper != nil {
+		chunks[k] = wrapper.args
+		k++
 	}
 
 	chunks[k] = compiler
@@ -350,6 +364,17 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		nInputs++
 	}
 
+	var wrapperRoots InputChunks
+
+	if wrapper != nil {
+		if i := slices.Index(wrapper.inputs, includeSelf); i >= 0 {
+			wrapper.inputs = slices.Delete(wrapper.inputs, i, i+1)
+		}
+
+		wrapperRoots = na.rootInputList(na.vfsList(wrapper.inputs...))
+		nInputs += len(wrapperRoots) + 1
+	}
+
 	if len(in.IncludeInputs) > 0 {
 		nInputs++
 	}
@@ -364,6 +389,14 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		inputChunks = append(inputChunks, wrapccPyChunk)
 	}
 
+	if wrapper != nil {
+		if len(wrapper.tools) > 0 {
+			inputChunks = append(inputChunks, na.vfsList(wrapper.tools...))
+		}
+
+		inputChunks = append(inputChunks, wrapperRoots...)
+	}
+
 	regular := len(inputChunks)
 
 	inputChunks = append(inputChunks, includeBuckets...)
@@ -376,6 +409,17 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	allInputs := InputChunks(inputChunks[:len(inputChunks):len(inputChunks)])
 	compilerCmd := Cmd{CmdArgs: cmdArgs, Env: env, Resources: blocks.resources}
+	var foreignRefs []NodeRef
+	var extra *NodeExtra
+
+	if wrapper != nil {
+		env = wrapper.commandEnv(na, env)
+		compilerCmd.Env = env
+		compilerCmd.Cwd = wrapper.cwd.cwd()
+		compilerCmd.Resources = resourceKeyUnion(compilerCmd.Resources, wrapper.resources)
+		foreignRefs = na.refList(wrapper.toolRefs...)
+		kv, extra = &wrapper.kv, nodeExtraKVExts(wrapper.extra)
+	}
 
 	var cmds []Cmd
 
@@ -394,8 +438,8 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	node := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: cmds,
 		Env:  env, Inputs: allInputs, Outputs: na.vfsList(outVFS),
-		KV:        kv,
-		Resources: resources}, input: InputSpec{root: in.IncludeView.self, existingSource: in.ExistingSource},
+		KV: kv, Extra: extra, ForeignDepRefs: foreignRefs,
+		Resources: resources}, input: InputSpec{root: in.IncludeView.self, roots: wrapperRoots, existingSource: in.ExistingSource},
 	}
 
 	node.setRegularInputs(regular)

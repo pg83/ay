@@ -36,7 +36,9 @@ func (e *EmitContext) checkDeclaredInputs(node *NodeSpec) {
 	if node.input.root != 0 {
 		missing(node.input.root)
 
-		return
+		if node.input.roots == nil {
+			return
+		}
 	}
 
 	roots := node.input.roots

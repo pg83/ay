@@ -140,6 +140,7 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 
 	d.tc = e.d.tc
 	sibling.bindCompilerFlagResources(e.peers.ResourceGlobals)
+	sibling.initCCWrapper()
 	d.cc.CompilerEnv = env
 	d.cc.SrcDirs = d.srcDirs
 	d.cc.ObjSuf = d.unit.ObjSuf
@@ -201,7 +202,7 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 				in.CFlags, in.CCBlocks = compile.EnvCFlags, &blocks
 			}
 
-			e.composeCCNodeAt(src, out, e.ccSourceIncludes(src, in), e.ctx.host, cc.ref)
+			e.composeCCNodeAt(src, out, e.ccSourceIncludes(src, in), e.ctx.host, cc.ref, sibling)
 			e.register(GeneratedFileSpec{OutputPath: out, SourcePath: src, ProducerRef: cc.ref, SharedCompile: true})
 			cc.out = 0
 			if !candidate.variantOutput {

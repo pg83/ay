@@ -858,9 +858,12 @@ func (ctx *GenCtx) javaBindProtoCommand(jm *JavaModule, env Environment) *javaPr
 
 			return input.any()
 		},
-		setEnv: func(text string) {
-			setCommandEnvironment(vars, text)
-		},
+		effects: &commandEffects{attribute: func(flags macroFlags, _ ANY, value ANY) ANY {
+			if flags&modEnv != 0 {
+				setCommandEnvironment(vars, value.string())
+			}
+			return value
+		}},
 	}
 
 	argsVar := envJavaProtoArgs.string()
