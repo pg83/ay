@@ -850,12 +850,12 @@ func (e *EmitContext) emitPyMainObjcopy() ([]NodeRef, []VFS) {
 }
 
 func (e *EmitContext) emitNoCheckImportsObjcopy() ([]NodeRef, []VFS) {
-	_, _, d := e.ctx, e.instance, e.d
+	d := e.d
 	item := *d.importMask.resource
-	env := Environment{s: &e.frame.ifEnv}
-	raw := env.string(envImportMaskVariable)
 
-	item.ExpandedCmd = legacyConfigurationCommand(item.Key, env, importMaskVariable, raw, d.importMask.base.string())
+	if item.ExpandedCmd.Args == nil {
+		item.ExpandedCmd = d.compilePythonImportMask(item.Key, Environment{s: &e.frame.ifEnv}, e.instance.Platform.ifEnv, nil)
+	}
 
 	return e.packResources(ResourcePack{Tag: d.unit.HashTag, DontCompress: true, Items: []ResourceItem{item}})
 }

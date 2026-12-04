@@ -189,7 +189,6 @@ var (
 	envIS_CROSS_TOOLS                         = internEnv("IS_CROSS_TOOLS")
 	envIgnoreCppProtoSelfPeers                = internEnv("_IGNORE_CPP_PROTO_SELF_PEERS")
 	envIgnorePeerdirSelf                      = internEnv("_IGNORE_PEERDIRSELF")
-	envIgnorePyMain                           = internEnv("IGNORE_PY_MAIN")
 	envInternalExceptions                     = internEnv("INTERNAL_EXCEPTIONS")
 	envJarResourceID                          = internEnv("JAR_RESOURCE_ID")
 	envJavaFbs                                = internEnv("JAVA_FBS")

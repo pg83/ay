@@ -182,7 +182,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 		}
 
 		if e.emitsPythonResources() {
-			if len(e.d.noCheckImports) > 0 {
+			if e.d.importMask.resource != nil {
 				positions = append(positions, ProducerPos{kind: prodPyNoCheck})
 			}
 

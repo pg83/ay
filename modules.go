@@ -295,7 +295,7 @@ type ModuleData struct {
 	usePython3              bool
 	pythonSourceCallback    bool
 	pythonSourceEntry       bool
-	pythonImportCheck       pythonImportCheckState
+	pythonImportCheck       PythonImportCheckState
 	useLightPy2cc           bool
 	useCommonGoogleAPIs     bool
 	moduleScopeCFlags       []ANY
@@ -360,7 +360,7 @@ type ModuleData struct {
 	noStrip                 bool
 	strip                   bool
 	unit                    ModuleUnit
-	importMask              pythonImportMask
+	importMask              PythonImportMask
 	noCheckImports          []ANY
 	pyRegister              []PyRegistration
 	ragel6Flags             []ANY
@@ -994,7 +994,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.srcs = nativeSources
-	finishPythonImportMask(env, d)
+	d.finishPythonImportMask(env, instance.Platform.ifEnv, onWarn)
 
 	bindRunProgramCalls(d.runPrograms, env, &d.sourceEnv)
 
@@ -1002,8 +1002,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.runJavaJdk = env.string(envJdkRealVersion)
 	}
 
-	if message := d.test.expandValues(env); message != "" && (isUnitTestModule(d.moduleStmt.Name) || isPythonTestModule(d.moduleStmt.Name)) {
-		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: "Unexpected error while creating dart record ValueError('" + message + "'), field TEST-ENV"})
+	testEnvError := d.test.expandValues(env)
+	if testEnvError != "" && (isUnitTestModule(d.moduleStmt.Name) || isPythonTestModule(d.moduleStmt.Name)) {
+		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: "Unexpected error while creating dart record ValueError('" + testEnvError + "'), field TEST-ENV"})
 	}
 
 	if !d.pythonLint.bound {
@@ -1024,7 +1025,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.declSeq = last
 
-	d.finishPythonImportCheck(fs, env)
+	d.finishPythonImportCheck(fs, env, testEnvError, onWarn)
 	finishPyRegisterCFlags(d)
 
 	d.test.canonizeSubPath = env.string(envCanonizeSubPath)
@@ -4814,9 +4815,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			return true
 		}
 
-		if env.stringLen(envIgnorePyMain) == 0 {
-			d.requestPythonProgramImportCheck(fs, env, pythonImportFromMain)
-		}
+		d.requestPythonProgramImportCheck(fs, env, pythonImportFromMain)
 
 		d.pyMain = ptr(internStr(arg).any())
 		d.pyMainDeclSeq = d.nextDeclSeq()
