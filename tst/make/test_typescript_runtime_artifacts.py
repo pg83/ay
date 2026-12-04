@@ -1,6 +1,7 @@
 import json
 
 from tst.make.lib import MakeTest, nodejs_catalog
+from tst.make.test_nots_versions import INTEGRITY
 from tst.make.test_typescript_base_args import graph_arg
 
 
@@ -8,6 +9,7 @@ LINUX = "default-linux-x86_64"
 DARWIN = "default-darwin-arm64"
 WINDOWS = "default-win-x86_64"
 TS_CONF = "build/conf/ts/ts.conf"
+PACKAGE_CONF = "build/conf/ts/ts_package.conf"
 PREPARE_CONF = "build/conf/ts/node_modules.conf"
 FS_TOOLS = "$(S)/build/scripts/fs_tools.py"
 COMMAND_FILES = "$(S)/build/scripts/process_command_files.py"
@@ -83,12 +85,14 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
                 else:
                     self.assertIn({"pattern": resource_root[2:-1], "resource": uri}, graph["conf"]["resources"])
 
-    def assert_prepare_platform(self, graph, platform=()):
+    def assert_prepare_platform(self, graph, platform=(), *, resources=False):
         prepared = self.node(graph, "pnpm-workspace.yaml")
         args, = [cmd["cmd_args"] for cmd in prepared["cmds"] if "prepare-deps" in cmd["cmd_args"]]
         expected = ["prepare-deps", "--tarballs-store", "__tarballs__"]
         if platform:
             expected += ["--tarballs-platform", *platform, "unknown"]
+        if resources:
+            expected += ["--resource-root", "$(RESOURCE_ROOT)"]
         self.assertEqual(args[args.index("prepare-deps"):], expected)
         archive = self.node(graph, "output.tar")
         self.assertFalse(any("--tarballs-platform" in cmd["cmd_args"] for cmd in archive["cmds"]))
@@ -133,6 +137,19 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
         self.package("WITH_NODEJS_BIN()", "SET(COPY_CMD $LINK_OR_COPY_CMD)", version=version)
         self.assert_runtime_copies(self.build_graph(), version, ("node",), copy_mode="link_or_copy")
 
+        # A hidden single-command expansion still declares its inputs and outputs.
+        ts_conf = (self.root / TS_CONF).read_text()
+        start = ts_conf.index("_TS_PROJECT_POSTBUILD_CMD=")
+        end = ts_conf.index("\n\n", start)
+        self.write_tree(TS_CONF, ts_conf[:start] + "_TS_PROJECT_POSTBUILD_CMD=$COPY_NODEJS_CMD" + ts_conf[end:])
+        conf = (self.root / PACKAGE_CONF).read_text()
+        self.write_tree(PACKAGE_CONF, conf.replace("&& ${_TS_PROJECT_POSTBUILD_CMD}",
+                                                  "${hide:_TS_PROJECT_POSTBUILD_CMD}"))
+        archive = self.node(self.build_graph(), "output.tar")
+        self.assertIn(f"$(B)/{self.project_name}/{RUNTIME_DIR}/node", archive["outputs"])
+        self.assertTrue({FS_TOOLS, COMMAND_FILES} <= set(archive["inputs"]))
+        self.assertFalse(any(FS_TOOLS in map(graph_path, cmd["cmd_args"]) for cmd in archive["cmds"]))
+
     def test_runtime_reserves_source_namespace_only_when_requested(self):
         version = self.runtime_version()
         self.write(f"{RUNTIME_DIR}/file", "user source\n")
@@ -164,11 +181,39 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
         self.package()
         self.assert_prepare_platform(self.build_graph("-DHOST_ARCH_X86_64=no"))
 
-    def test_prepare_obeys_command_without_platform_argument(self):
+    def test_prepare_filters_tarballs_with_custom_platform_references(self):
         conf = (self.root / PREPARE_CONF).read_text()
-        self.write_tree(PREPARE_CONF, conf.replace(" $_PREPARE_DEPS_PLATFORM_ARG", ""))
+        if " $_PREPARE_DEPS_PLATFORM_ARG" not in conf:
+            self.skipTest("prepare-deps has no configured tarball platform argument")
         self.package()
-        self.assert_prepare_platform(self.build_graph())
+        manifest = json.loads((self.project / "package.json").read_text())
+        manifest["optionalDependencies"] = {"linux-only": "1.2.3", "darwin-only": "1.2.3"}
+        self.write("package.json", json.dumps(manifest))
+        self.write("pnpm-lock.yaml", f"""lockfileVersion: '9.0'
+packages:
+  linux-only@1.2.3:
+    os: [linux]
+    resolution: {{integrity: {INTEGRITY}}}
+  darwin-only@1.2.3:
+    os: [darwin]
+    resolution: {{integrity: {INTEGRITY}}}
+snapshots:
+  linux-only@1.2.3: {{optional: true}}
+  darwin-only@1.2.3: {{optional: true}}
+""")
+        for label, configured, platform in (
+            ("omitted", conf.replace(" $_PREPARE_DEPS_PLATFORM_ARG", ""), ()),
+            ("hidden", conf.replace("$_PREPARE_DEPS_PLATFORM_ARG", "${hide:_PREPARE_DEPS_PLATFORM_ARG}"), ()),
+            ("raw", conf.replace("$_PREPARE_DEPS_PLATFORM_ARG", '${hide:"$_PREPARE_DEPS_PLATFORM_ARG"}'), ()),
+            ("set by configure", conf.replace("\n_PREPARE_DEPS_PLATFORM_ARG=\n", "\n"), ("darwin", "arm64")),
+        ):
+            with self.subTest(reference=label):
+                self.write_tree(PREPARE_CONF, configured)
+                graph = self.build_graph("-DTS_LOCAL_CLI=no", host=DARWIN)
+                self.assert_prepare_platform(graph, platform, resources=True)
+                prepared = self.node(graph, "pnpm-workspace.yaml")
+                self.assertEqual([out for out in prepared["outputs"] if "/__tarballs__/" in out],
+                                 [f"$(B)/{self.project_name}/__tarballs__/darwin-only/-/darwin-only-1.2.3.tgz"])
 
     def test_historical_python_builder_keeps_runtime_copies_and_prepare_platform(self):
         if "TS_NOTS_BUILDER_IMPL=" not in (self.root / TS_CONF).read_text():
