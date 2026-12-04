@@ -6,6 +6,7 @@ import tarfile
 from pathlib import Path
 
 from tst.backends import ay_only
+from tst.make import test_target_selection
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
 
 
@@ -42,6 +43,11 @@ class IndexedMakeTest(MakeTest):
                                     stdout=output, stderr=subprocess.PIPE, timeout=30)
         self.assertEqual(packed.returncode, 0, packed.stderr.decode())
         return super().make("--source-root", str(indexed), *flags, **options)
+
+
+@ay_only("indexed-source make targets")
+class IndexedTargetLinkSelectionTest(test_target_selection.TargetLinkSelectionTest, IndexedMakeTest):
+    pass
 
 
 class IndexedGraphTest(IndexedMakeTest):

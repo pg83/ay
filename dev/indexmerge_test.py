@@ -1,5 +1,6 @@
 import io
 import os
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -10,6 +11,7 @@ from index_test import MODE_SYMLINK, IndexedReader
 
 INDEX = os.environ["AY_INDEX_BINARY"]
 INDEXMERGE = os.environ["AY_INDEXMERGE_BINARY"]
+MODE_LINK_TEXT = 1 << 17
 
 
 class IndexMergeTest(unittest.TestCase):
@@ -88,6 +90,27 @@ class IndexMergeTest(unittest.TestCase):
         self.assertTrue(link[3] & MODE_SYMLINK)
         self.assertEqual(link[4:], real[4:])
         self.assertEqual(len(reader.data), len(b"abb"))
+
+    def test_file_and_empty_directory_links_keep_their_destinations(self):
+        first = self.index([
+            ("nested/empty", "dir", None),
+            ("another-empty", "dir", None),
+            ("one.txt", "file", b""),
+            ("two.txt", "file", b""),
+            ("dir-link", "sym", "nested/empty"),
+            ("file-link", "sym", "two.txt"),
+        ])
+        second = self.index([("nested/sibling.txt", "file", b"content")])
+        result, merged = self.merge(first, second)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reader = IndexedReader(merged)
+        for name, target in (("dir-link", b"nested/empty"), ("file-link", b"two.txt")):
+            with self.subTest(name=name):
+                offset, length, _, mode, _, _ = reader.entries[reader.lookup(name)]
+                self.assertTrue(mode & MODE_LINK_TEXT)
+                end = offset + length
+                size, = struct.unpack_from("<I", reader.names, end)
+                self.assertEqual(reader.names[end + 4:end + 4 + size], target)
 
     def test_placeholders_yield_to_contents(self):
         placeholder = self.index([("a/ya.make", "file", b""), ("a/empty", "file", b"")])
