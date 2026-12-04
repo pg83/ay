@@ -2319,6 +2319,7 @@ type Conf struct {
 	noCommandDirs BitSet
 	argMemo       map[STR][]*confArgsMemo
 	argVolatile   map[STR]bool
+	goVetCommands []goVetCommand
 }
 
 type confArgsMemo struct {

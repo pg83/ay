@@ -8,21 +8,17 @@ import (
 	"strings"
 )
 
-func goNeedLint(p VFS) bool {
-	rel := p.relString()
-
-	return p.isSource() && !strings.HasPrefix(rel, "vendor/") && !strings.HasPrefix(rel, "contrib/")
-}
-
-func (e *EmitContext) goTestSuites(goRef NodeRef, vetReport VFS, globals []ResourceDecl) []*TestSuite {
+func (e *EmitContext) goTestSuites(goRef NodeRef, output VFS, globals []ResourceDecl) []*TestSuite {
 	if !e.ctx.testMode {
 		return nil
 	}
 
-	instance := e.instance
+	policy := e.ctx.goLintPolicy()
+	env := Environment{s: &e.frame.ifEnv}
 	suites := e.goFmtSuites(globals)
 
-	if goNeedLint(instance.Path) {
+	if env.is(envGoVetAddCheck, strYes) && policy.allows(e.instance.Path) {
+		vetReport := build(output.relString(), env.expandVariableView(env.string(envGoVetReportExt)))
 		suites = append(suites, e.goVetSuite(vetReport, globals))
 	}
 
@@ -53,6 +49,7 @@ func (e *EmitContext) goFmtSuites(globals []ResourceDecl) []*TestSuite {
 
 	{
 		var dirs []STR
+		policy := e.ctx.goLintPolicy()
 
 		byDir := map[STR][]VFS{}
 		seen := map[VFS]bool{}
@@ -65,7 +62,7 @@ func (e *EmitContext) goFmtSuites(globals []ResourceDecl) []*TestSuite {
 				continue
 			}
 
-			if !goNeedLint(f) || seen[f] {
+			if !policy.allows(f) || seen[f] {
 				continue
 			}
 

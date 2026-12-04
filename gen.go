@@ -263,6 +263,7 @@ type GenCtx struct {
 	parsedFiles         map[STR]*MakeFile
 	includeMemos        *IncludeMemos
 	goEnvMemo           map[[2]STR]EnvVars
+	goLint              *goLintPolicy
 	goImportDirs        map[goImportKey]STR
 	testWalkEpoch       uint32
 	canonicalResources  map[STR][]string
@@ -2973,7 +2974,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		result.SbomComponentRef = ownSbomRef
 		result.SbomComponentPath = ownSbomPath
 		result.ResourceGlobalClosure = resourceGlobalsClosure
-		result.TestSuites = append(result.TestSuites, e.goTestSuites(goRef, build(goPath.relString(), ".vet.txt"), resourceGlobalsClosure)...)
+		result.TestSuites = append(result.TestSuites, e.goTestSuites(goRef, goPath, resourceGlobalsClosure)...)
 
 		ctx.memoPut(instance, result)
 
@@ -3192,7 +3193,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result.ResourceGlobalClosure = resourceGlobalsClosure
 
 	if isGoModuleType(d.moduleStmt.Name) {
-		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, build(arPath.relString(), ".vet.txt"), resourceGlobalsClosure)...)
+		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, *arPath, resourceGlobalsClosure)...)
 	}
 
 	if len(globalRefs) > 0 && !d.useGlobalCmd(instance.Platform) {

@@ -1002,8 +1002,6 @@ var (
 	strVer                                                                                   = internStr("--ver")
 	strVerbose                                                                               = internStr("--verbose")
 	strVerifyResults                                                                         = internStr("--verify-results")
-	strVet                                                                                   = internStr("++vet")
-	strVetFlags                                                                              = internStr("++vet-flags")
 	strW                                                                                     = internStr("-w")
 	strWithSetupJavaTmpdir                                                                   = internStr("--with-setup-java-tmpdir")
 	strWithSourcesJar                                                                        = internStr("--with-sources-jar")
