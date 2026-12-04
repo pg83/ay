@@ -5,22 +5,26 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 IMPLIB = "$(B)/contrib/tools/implib/implib"
+IMPLIB_TOOL = '${tool:"contrib/tools/implib"}'
+IMPLIB_OPTIONS = "--target $HARDWARE_TYPE --dlopen-callback $DLOPEN_CALLBACK --outdir $BINDIR"
+LEGACY_COMMAND = f"{IMPLIB_TOOL} {IMPLIB_OPTIONS} ${{pre=--library-load-name :SONAME}}"
 CONDITIONAL_INPUT = "$IF(${parse_bool:FROM_BUNDLE} THEN ${input:Path} ELSE $Path)"
+IMPLIB_MACRO = re.compile(r"(?ms)^macro GENERATE_IMPLIB\([^\n]*\) \{.*?^\}")
 
 
 class ImplibOptionsTest(MakeTest):
-    def configure_implib(self, command, peer=""):
+    def configure_implib(self, command, peer="", *, operand=CONDITIONAL_INPUT, bundle_values='"yes":"no"'):
         path = "build/ymake.core.conf"
         core = (self.root / path).read_text()
         macro = (
-            'macro GENERATE_IMPLIB(Lib, Path, FROM_BUNDLE?"yes":"no", SONAME="", DLOPEN_CALLBACK="_") {\n'
-            f"    .CMD={command} {CONDITIONAL_INPUT} "
+            f'macro GENERATE_IMPLIB(Lib, Path, FROM_BUNDLE?{bundle_values}, SONAME="", DLOPEN_CALLBACK="_") {{\n'
+            f"    .CMD={command} {operand} "
             '${hide;output;suf=.init.c;nopath:Path} ${hide;output;suf=.tramp.S;nopath:Path} '
             '${hide;kv:"p IL"} ${hide;kv:"pc yellow"}\n'
             + (f"    PEERDIR({peer})\n" if peer else "")
             + "    LINK_EXCLUDE_LIBRARIES($Lib)\n}"
         )
-        core, count = re.subn(r"(?ms)^macro GENERATE_IMPLIB\([^\n]*\) \{.*?^\}", lambda _: macro, core)
+        core, count = IMPLIB_MACRO.subn(lambda _: macro, core)
         self.assertEqual(count, 1)
         self.write_tree(path, core)
 
@@ -51,6 +55,24 @@ class ImplibOptionsTest(MakeTest):
                 self.assertIn(uri, {entry["resource"] for entry in resource["resources"]})
         return root
 
+    def write_bundled_dll(self):
+        self.write("shared/ya.make", "DLL(answer)\nSRCS(answer.cpp)\nEND()\n")
+        self.write("shared/answer.cpp", 'extern "C" int answer() { return 42; }\n')
+
+    def write_import_library_pair(self, bundled_options=""):
+        self.write("ya.make", "LIBRARY(imports)\nGENERATE_IMPLIB(external /usr/lib/libexternal.so)\n"
+                   f"GENERATE_IMPLIB(answer libanswer.so FROM_BUNDLE {bundled_options})\n"
+                   f"BUNDLE({PROJECT}/shared NAME libanswer.so)\nEND()\n")
+        self.write_bundled_dll()
+
+    def assert_bundle_input(self, graph, generated):
+        bundled = self.node(graph, "libanswer.so")
+        self.assertIn(f"$(B)/{PROJECT}/libanswer.so", generated["inputs"])
+        self.assertIn(bundled["uid"], generated["deps"])
+
+    def option_args(self, callback="_"):
+        return ["--target", "x86_64", "--dlopen-callback", callback, "--outdir", f"$(B)/{PROJECT}"]
+
     def test_external_import_library_uses_the_configured_clang_resource(self):
         self.write("ya.make", "LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/libanswer.so)\nEND()\n")
         graph = self.graph()
@@ -67,19 +89,89 @@ class ImplibOptionsTest(MakeTest):
     def test_bundled_libraries_are_inputs_of_import_library_generation(self):
         self.write("ya.make", f"LIBRARY()\nBUNDLE({PROJECT}/shared NAME libanswer.so)\n"
                    "GENERATE_IMPLIB(answer libanswer.so DLOPEN_CALLBACK load_answer FROM_BUNDLE SONAME libanswer.so.1)\nEND()\n")
-        self.write("shared/ya.make", "DLL(answer)\nSRCS(answer.cpp)\nEND()\n")
-        self.write("shared/answer.cpp", 'extern "C" int answer() { return 42; }\n')
+        self.write_bundled_dll()
         graph = self.graph()
-        bundled = self.node(graph, "libanswer.so")
         generated = self.node(graph, "libanswer.so.init.c")
-        self.assertIn(f"$(B)/{PROJECT}/libanswer.so", generated["inputs"])
-        self.assertIn(bundled["uid"], generated["deps"])
+        self.assert_bundle_input(graph, generated)
         args = self.implib_args(graph, generated)
-        clang = self.resource_root(graph, generated, args, "CLANG", "/bin/llvm-readelf")
-        self.assertEqual(args, [
-            IMPLIB, "--readelf", f"{clang}/bin/llvm-readelf", "--cxxfilt", f"{clang}/bin/llvm-cxxfilt",
-            "--target", "x86_64", "--dlopen-callback", "load_answer", "--outdir", f"$(B)/{PROJECT}",
+        prefix = [IMPLIB]
+        macro = IMPLIB_MACRO.search((self.root / "build/ymake.core.conf").read_text()).group()
+        if "--readelf" in macro:
+            clang = self.resource_root(graph, generated, args, "CLANG", "/bin/llvm-readelf")
+            prefix += ["--readelf", f"{clang}/bin/llvm-readelf", "--cxxfilt", f"{clang}/bin/llvm-cxxfilt"]
+        self.assertEqual(args, prefix + self.option_args("load_answer") + [
             "--library-load-name", "libanswer.so.1", f"$(B)/{PROJECT}/libanswer.so",
+        ])
+
+    def test_import_library_conditional_uses_configured_flag_values(self):
+        self.configure_implib(LEGACY_COMMAND, bundle_values='"net":"da"',
+                              operand="$IF(${not;parse_bool:FROM_BUNDLE} THEN ${input:Path} ELSE $Path)")
+        self.write_import_library_pair()
+        graph = self.graph()
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        self.assertEqual(self.implib_args(graph, external), [IMPLIB, *self.option_args(), "/usr/lib/libexternal.so"])
+        self.assertEqual(external["inputs"], [IMPLIB])
+        self.assertEqual(self.implib_args(graph, bundled), [IMPLIB, *self.option_args(), f"$(B)/{PROJECT}/libanswer.so"])
+        self.assert_bundle_input(graph, bundled)
+
+    def test_import_library_conditional_keeps_multi_argument_branches_in_order(self):
+        self.configure_implib(f"{IMPLIB_TOOL} {IMPLIB_OPTIONS}", operand=(
+            '$IF(${parse_bool:FROM_BUNDLE} THEN --library-load-name "bundled library (ELSE)" ${input:Path} '
+            "ELSE --library-load-name 'external library (THEN)' $Path)"
+        ))
+        self.write_import_library_pair()
+        graph = self.graph()
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        self.assertEqual(self.implib_args(graph, external), [
+            IMPLIB, *self.option_args(), "--library-load-name", "external library (THEN)", "/usr/lib/libexternal.so",
+        ])
+        self.assertEqual(external["inputs"], [IMPLIB])
+        self.assertNotIn(self.node(graph, "libanswer.so")["uid"], external["deps"])
+        self.assertEqual(self.implib_args(graph, bundled), [
+            IMPLIB, *self.option_args(), "--library-load-name", "bundled library (ELSE)", f"$(B)/{PROJECT}/libanswer.so",
+        ])
+        self.assert_bundle_input(graph, bundled)
+
+    def test_import_library_nested_optional_branches_record_only_selected_inputs_and_tools(self):
+        self.write("generator/ya.make", "PROGRAM(generate)\nSRCS(main.cpp)\nEND()\n")
+        self.write("generator/main.cpp", "int main() { return 0; }\n")
+        self.write("symbols.txt", "answer\n")
+        self.configure_implib(
+            f'$IF(${{empty:SONAME}} THEN {IMPLIB_TOOL} '
+            f'ELSE $IF(${{not;empty:SONAME}} THEN ${{tool:"{PROJECT}/generator"}})) '
+            f'{IMPLIB_OPTIONS} $IF(${{empty:SONAME}} ELSE ${{pre=--library-load-name :SONAME}} '
+            '${hide;input:"symbols.txt"})',
+        )
+        self.write_import_library_pair("SONAME libanswer.so.1")
+        graph = self.graph()
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        tool = f"$(B)/{PROJECT}/generator/generate"
+        self.assertEqual(self.implib_args(graph, external), [IMPLIB, *self.option_args(), "/usr/lib/libexternal.so"])
+        self.assertEqual(external["inputs"], [IMPLIB])
+        self.assertEqual(self.implib_args(graph, bundled, tool), [
+            tool, *self.option_args(), "--library-load-name", "libanswer.so.1", f"$(B)/{PROJECT}/libanswer.so",
+        ])
+        self.assertCountEqual(bundled["inputs"], [tool, f"$(S)/{PROJECT}/symbols.txt", f"$(B)/{PROJECT}/libanswer.so"])
+        self.assert_bundle_input(graph, bundled)
+
+    def test_import_library_conditional_can_be_part_of_an_argument(self):
+        self.configure_implib(
+            f"{IMPLIB_TOOL} {IMPLIB_OPTIONS} --library-load-name="
+            '$IF($IF(${empty:SONAME} THEN ${parse_bool:"da"} ELSE ${parse_bool:"net"}) '
+            'THEN "external name" ELSE "bundled name").so',
+        )
+        self.write_import_library_pair("SONAME libanswer.so.1")
+        graph = self.graph()
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        self.assertEqual(self.implib_args(graph, external), [
+            IMPLIB, *self.option_args(), "--library-load-name=external name.so", "/usr/lib/libexternal.so",
+        ])
+        self.assertEqual(self.implib_args(graph, bundled), [
+            IMPLIB, *self.option_args(), "--library-load-name=bundled name.so", f"$(B)/{PROJECT}/libanswer.so",
         ])
 
     def test_import_library_uses_the_tool_and_order_from_the_macro_command(self):
@@ -108,10 +200,7 @@ class ImplibOptionsTest(MakeTest):
         ])
 
     def test_legacy_import_library_command_has_no_llvm_tool_arguments(self):
-        self.configure_implib(
-            '${tool:"contrib/tools/implib"} --target $HARDWARE_TYPE --dlopen-callback $DLOPEN_CALLBACK '
-            "--outdir $BINDIR ${pre=--library-load-name :SONAME}",
-        )
+        self.configure_implib(LEGACY_COMMAND)
         self.write("ya.make", "LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/liblegacy.so "
                    "SONAME liblegacy.so.1 DLOPEN_CALLBACK load_answer)\nEND()\n")
         graph = self.graph()
@@ -122,6 +211,23 @@ class ImplibOptionsTest(MakeTest):
         ])
         self.assertEqual(node["inputs"], [IMPLIB])
         self.assertEqual(len(node["deps"]), 1)
+
+    def test_legacy_bundled_import_library_feeds_both_objects_to_the_archive(self):
+        self.configure_implib(LEGACY_COMMAND)
+        self.write("ya.make", "LIBRARY(imports)\nGENERATE_IMPLIB(answer libanswer.so FROM_BUNDLE)\n"
+                   f"BUNDLE({PROJECT}/shared NAME libanswer.so)\nEND()\n")
+        self.write_bundled_dll()
+        graph = self.graph()
+        generated = self.node(graph, "libanswer.so.init.c")
+        self.assertEqual(self.implib_args(graph, generated), [IMPLIB, *self.option_args(), f"$(B)/{PROJECT}/libanswer.so"])
+        self.assert_bundle_input(graph, generated)
+        archive = self.node(graph, "libimports.a")
+        for source in ("libanswer.so.init.c", "libanswer.so.tramp.S"):
+            names = (f"$(B)/{PROJECT}/{source}.o", f"$(B)/{PROJECT}/{source}.pic.o")
+            obj, = [path for path in archive["inputs"] if path in names]
+            compile_node = self.node(graph, obj.rsplit("/", 1)[-1])
+            self.assertIn(generated["uid"], compile_node["deps"])
+            self.assertIn(compile_node["uid"], archive["deps"])
 
     def test_import_library_options_require_values(self):
         for option in ("SONAME", "DLOPEN_CALLBACK"):
