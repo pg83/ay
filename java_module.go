@@ -755,7 +755,7 @@ func (ctx *GenCtx) javaResolvePeers(jm *JavaModule, env Environment) {
 		}
 	}
 
-	for _, p := range jm.macroPeers() {
+	for _, p := range jm.macroPeers(env) {
 		add(internStr(p), false)
 	}
 
@@ -972,7 +972,7 @@ func (jm *JavaModule) hasJavaStyle() bool {
 	return jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0
 }
 
-func (jm *JavaModule) macroPeers() []string {
+func (jm *JavaModule) macroPeers(env Environment) []string {
 	d := jm.data
 
 	var out []string
@@ -984,6 +984,12 @@ func (jm *JavaModule) macroPeers() []string {
 	}
 
 	out = append(out, d.commandPeers...)
+
+	if len(d.runJavaPrograms) != 0 {
+		// Resolve the generator's .PEERDIR in the configured module scope.
+		dirs := jm.instance.Platform.conf.commandDirs(strRunJavaProgram.string(), env)
+		out = append(out, dirs.peerdirs...)
+	}
 
 	for _, l := range d.customLints {
 		out = append(out, l.linter.resourcePeer)

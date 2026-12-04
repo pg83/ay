@@ -1033,7 +1033,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		}
 
 		d.runJavaPrograms = append(d.runJavaPrograms, program)
-		d.commandPeers = append(d.commandPeers, jm.instance.Platform.conf.commandDirs(name.string(), env).peerdirs...)
 	case strGenerateScript:
 		_, errs := parseJavaGenerateScript(args)
 
