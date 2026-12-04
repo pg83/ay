@@ -11,6 +11,7 @@ const (
 	peerGo
 	peerOptional
 	peerExplicit
+	peerAllowNonLibrary
 )
 
 func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
@@ -50,14 +51,14 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		return nil
 	}
 
-	var declaration *ModuleStmt
+	var dir *DirEvaluation
 
 	entered := request
 
 	entered.Peer, entered.PeerFrom, entered.PeerTags = 0, 0, 0
 
 	exc := try(func() {
-		declaration = ctx.declaredModule(entered)
+		dir = ctx.declaredDirectory(entered)
 	})
 
 	if exc != nil {
@@ -83,14 +84,14 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		return result
 	}
 
-	if declaration != nil && declaration.Name == tokYqlInternalizedLibraryFat {
-		result := &ModuleEmitResult{ModuleStmtName: declaration.Name, excluded: true}
+	if dir.rejectAsPeer && request.Peer&peerAllowNonLibrary == 0 {
+		result := &ModuleEmitResult{ModuleStmtName: dir.module.Name, incompatiblePeer: true}
 		ctx.memoPut(request, result)
 
 		return result
 	}
 
-	peer, result := ctx.resolvePeerInstance(request, declaration)
+	peer, result := ctx.resolvePeerInstance(request, dir.module)
 
 	if result == nil {
 		ctx.memoPut(request, nil)
@@ -110,6 +111,10 @@ func makePeerRequest(d *ModuleData) PeerRequest {
 
 	if d.moduleStmt != nil && isGoModuleType(d.moduleStmt.Name) {
 		r |= peerGo
+	}
+
+	if d.confModule.has(moduleBundleNode | moduleProxyLibrary) {
+		r |= peerAllowNonLibrary
 	}
 
 	return r

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -231,8 +232,19 @@ func commandLiteral(text string, quoted bool) commandTerm {
 	if strings.ContainsRune(text, '\\') {
 		text = string(appendCommandLiteral(nil, text, quoted))
 	}
+	if strings.Contains(text, "$(") {
+		text = strings.ReplaceAll(text, "$(SOURCE_ROOT)", "$(S)")
+		text = strings.ReplaceAll(text, "$(BUILD_ROOT)", "$(B)")
+	}
 
 	return commandTerm{literal: text}
+}
+
+func splitCommandArgs(args []ANY) (section, rest []ANY) {
+	if end := slices.Index(args, 0); end >= 0 {
+		return args[:end], args[end+1:]
+	}
+	return args, nil
 }
 
 func (p *structuredCommandParser) callArgs() structuredCommand {

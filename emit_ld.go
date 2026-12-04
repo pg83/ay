@@ -479,13 +479,16 @@ func composeLDCmdVcsCompileForced(na *NodeArenas, p *Platform, tc ModuleToolchai
 		cmdArgs = appendAnyLists(cmdArgs, debugPrefixMapFlags, xclangDebugCompilationDir)
 	}
 
-	preNoLibcExtras := concat(p.CFlags, moduleCFlags, peerCFlagsGlobal)
-
-	cmdArgs = appendCompileFlagPipeline(cmdArgs, bundle, pickWarningFlags(noCompilerWarnings, noWShadow), bundle.Defines, preNoLibcExtras, moduleScopeCFlags)
+	cmdArgs = appendVcsCFlags(cmdArgs, p, bundle, moduleCFlags, peerCFlagsGlobal, moduleScopeCFlags, noCompilerWarnings, noWShadow)
 	cmdArgs = append(cmdArgs, cOnlyFlags...)
 	na.anys.commit(len(cmdArgs))
 
 	return cmdArgs[:len(cmdArgs):len(cmdArgs)]
+}
+
+func appendVcsCFlags(args []ANY, p *Platform, bundle CompileFlagBundle, moduleCFlags, peerCFlagsGlobal, moduleScopeCFlags []ANY, noCompilerWarnings, noWShadow bool) []ANY {
+	preNoLibcExtras := concat(p.CFlags, moduleCFlags, peerCFlagsGlobal)
+	return appendCompileFlagPipeline(args, bundle, pickWarningFlags(noCompilerWarnings, noWShadow), bundle.Defines, preNoLibcExtras, moduleScopeCFlags)
 }
 
 func composeLDCmdLinkExe(na *NodeArenas, p *Platform, tc ModuleToolchain, output, vcsO VFS, ccPaths []VFS, peerLinkCmdPaths, pluginPaths, globalPaths []VFS, pluginArgs, wholeArchivePeers []ANY, wholeArchivePaths, wholeArchiveCmdPaths []VFS, objcopyPaths []VFS, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal, linkExcludeLibraries []ANY, exportsScript VFS, linkerScripts []VFS, noExportDynSymbols, wantsStrip, useArcadiaLibm, useDynamicCuda bool, dyn *DynLibLink) []ANY {

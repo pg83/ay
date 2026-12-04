@@ -175,6 +175,12 @@ func appendCommandKV(kv *KV, exts []KVExt, text string) []KVExt {
 	case "disable_cache":
 		kv.DisableCache = value == "" || stringIsTruthy(value)
 		return exts
+	case "show_out":
+		kv.ShowOut = value == "" || stringIsTruthy(value)
+		return exts
+	case "soe":
+		kv.Soe = value == "" || stringIsTruthy(value)
+		return exts
 	}
 	return append(exts, KVExt{Key: key, Val: value})
 }

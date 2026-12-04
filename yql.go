@@ -21,6 +21,14 @@ var (
 	envYqlStaticPrebuiltPath   = internEnv("_YQL_STATIC_PREBUILT_PATH")
 )
 
+func (c *Conf) yqlFatModule(declaration *ModuleStmt) *confModule {
+	if declaration != nil && declaration.Name == tokYqlInternalizedLibraryFat {
+		return c.module(multimoduleOwner(declaration), "")
+	}
+
+	return nil
+}
+
 func setupYqlModule(d *ModuleData, name TOK, env Environment, conf *Conf) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
 

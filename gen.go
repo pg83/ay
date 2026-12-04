@@ -106,6 +106,7 @@ type ModuleEmitResult struct {
 	ModuleVariants                  uint16
 	staticLibrary                   bool
 	noStartTarget                   bool
+	incompatiblePeer                bool
 	IncludedDeps                    *ModuleIncludedDeps
 	SearchScope                     *CommandScope
 	exportAt                        int32
@@ -612,6 +613,7 @@ type DirEvaluation struct {
 	module       *ModuleStmt
 	declared     bool
 	recorded     bool
+	rejectAsPeer bool
 }
 
 type DirEvaluations struct {
@@ -1673,6 +1675,21 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	case moduleReentered:
 		r := genModule(ctx, frame.entry.target)
 
+		if frame.entry.fatAsLibrary && frame.entry.target.Platform != instance.Platform && r.ARPath != nil {
+			if instance.Demand == demandLinked && ctx.warningSink == nil {
+				ctx.consumeModuleWarnings(r)
+			}
+
+			// The transitioned graph supplies the archive. PEERDIR propagation
+			// still follows the declaring module in the consumer's graph.
+			if descent := ctx.memoGet(instance.foreignDescent()); descent != nil {
+				descent.ARRef, descent.ARPath = r.ARRef, r.ARPath
+				descent.LDRef, descent.LDPath = r.LDRef, r.LDPath
+				descent.TestSuites = r.TestSuites
+				r = descent
+			}
+		}
+
 		ctx.memoPut(instance, r)
 
 		return r
@@ -1758,9 +1775,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	defer func() {
 		if result != nil {
 			if result.GlobalRef != nil || len(result.GlobalObjectRefs) != 0 || len(e.ownModuleGlobals) != 0 {
-				conf := instance.Platform.conf
-				result.staticLibrary = conf.moduleProperty(d.confModule, moduleNodeType).string() == "Library" &&
-					conf.moduleProperty(d.confModule, modulePeerPolicy).string() != "as_build_from"
+				result.staticLibrary = d.confModule.isStaticLibrary()
 			}
 
 			result.noStartTarget = env.is(envStartTarget, strNo)
@@ -2100,9 +2115,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			continue
 		}
 
-		if peerResult.ModuleStmtName == tokYqlInternalizedLibraryFat ||
+		if peerResult.incompatiblePeer ||
 			peerResult.isPROGRAM && !(isRustModule(d.moduleStmt.Name) && peerResult.ModuleStmtName == tokCrateProcMacro) {
-			if kind == peerKindUserPeer {
+			if explicit || !peerResult.incompatiblePeer && kind == peerKindUserPeer {
 				ctx.onWarn(incompatiblePeerWarn(instance, p))
 			}
 
@@ -2864,7 +2879,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	if instance.Kind == KindForeignDescent && instance.Demand == demandNone || instance.Language == LangFbsJavaNative {
 		result := newResult()
 
-		if len(d.cythonAddInclGlobal) > 0 || len(frame.peerCtx.CythonInclude) > 0 {
+		if frame.entry.fatAsLibrary {
+			result.ArchiveFile = yqlFatArchiveOutput(instance.Path.relString(), env.expand(env.string(envREALPRJNAME)), env)
+		} else if len(d.cythonAddInclGlobal) > 0 || len(frame.peerCtx.CythonInclude) > 0 {
 			result.ArchiveFile = buildJoined(instance.Path.relString(), arNameFn(instance.Path.relString()))
 		}
 
@@ -2946,12 +2963,22 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genYqlPrebuiltCopy(d.yqlPrebuiltInput, yqlPrebuiltOutput(instance, d), resourceGlobalsClosure, false)
 	}
 
-	if moduleName == tokYqlInternalizedLibraryFat {
-		ref, out := e.emitYqlFatArchive(env, peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs)
-		result := &ModuleEmitResult{
-			ModuleStmtName: moduleName, ARRef: ref, ARPath: &out, LDRef: ref, LDPath: &out,
-			ResourceGlobalClosure: resourceGlobalsClosure, TestSuites: e.styleSuites(resourceGlobalsClosure),
+	if d.confModule.has(moduleYqlFatArchive) {
+		var result *ModuleEmitResult
+
+		if d.confModule.has(moduleBuildFromPeers) {
+			result = &ModuleEmitResult{
+				ModuleStmtName: moduleName, ResourceGlobalClosure: resourceGlobalsClosure,
+				TestSuites: e.styleSuites(resourceGlobalsClosure),
+			}
+		} else {
+			result = newResult()
+			result.ResourceGlobalClosure = resourceGlobalsClosure
+			peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs = nil, nil, nil, nil
 		}
+
+		ref, out := e.emitYqlFatArchive(env, peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs)
+		result.ARRef, result.ARPath, result.LDRef, result.LDPath = ref, &out, ref, &out
 
 		ctx.memoPut(instance, result)
 
@@ -3434,6 +3461,7 @@ type moduleEntry struct {
 	py3After        bool
 	declareOnly     bool
 	discovering     bool
+	fatAsLibrary    bool
 }
 
 func (ctx *GenCtx) entryOf(d *ModuleData) *moduleEntry {
@@ -3469,11 +3497,18 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 	entry.declaration = declaration
 	entry.dir.module, entry.dir.declared = declaration, true
 
+	instance := entry.instance
+	moduleName := declaration.Name
+	fat := instance.Platform.conf.yqlFatModule(declaration)
+
+	if fat != nil {
+		entry.fatAsLibrary = fat.isStaticLibrary()
+		entry.dir.rejectAsPeer = !entry.fatAsLibrary && !fat.has(moduleProxyLibrary)
+	}
+
 	if entry.declareOnly {
 		return false
 	}
-
-	instance := entry.instance
 
 	if entry.discovering {
 		target := ctx.rootInstanceForDeclarationVFS(instance.Path, demandNone, declaration)
@@ -3488,8 +3523,6 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 
 		return false
 	}
-
-	moduleName := declaration.Name
 
 	if isSandboxPythonTask(moduleName) {
 		first := sandboxPythonTaskFirstInstance(instance, moduleName)
@@ -3535,19 +3568,18 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 		}
 	}
 
-	target := declaredInstance(instance, moduleName)
+	target := declaredInstance(instance, moduleName, fat)
 
 	if target == instance {
 		return true
 	}
 
 	if target.Platform != instance.Platform {
-		descent := instance
+		genModule(ctx, instance.foreignDescent())
 
-		descent.Kind = KindForeignDescent
-		descent.Demand = demandNone
-
-		genModule(ctx, descent)
+		if entry.fatAsLibrary && target.Demand == demandLinked {
+			target.Demand = demandNone
+		}
 	}
 
 	entry.redirect, entry.target = moduleReentered, target
@@ -3556,13 +3588,17 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 }
 
 func (ctx *GenCtx) declaredModule(instance ModuleInstance) *ModuleStmt {
+	return ctx.declaredDirectory(instance).module
+}
+
+func (ctx *GenCtx) declaredDirectory(instance ModuleInstance) *DirEvaluation {
 	dir := ctx.dirEntry(instance.Path, instance.Platform)
 
 	if !dir.declared {
 		ctx.enterToDeclaration(instance, dir)
 	}
 
-	return dir.module
+	return dir
 }
 
 func (ctx *GenCtx) enterToDeclaration(instance ModuleInstance, dir *DirEvaluation) {
@@ -3667,13 +3703,21 @@ func (ctx *GenCtx) enterDirectory(instance ModuleInstance, dir *DirEvaluation, s
 	return instance
 }
 
-func declaredInstance(instance ModuleInstance, name TOK) ModuleInstance {
+func (instance ModuleInstance) foreignDescent() ModuleInstance {
+	instance.Kind, instance.Demand = KindForeignDescent, demandNone
+
+	return instance
+}
+
+func declaredInstance(instance ModuleInstance, name TOK, fat *confModule) ModuleInstance {
 	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent {
 		pic := picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib)
 
-		if name == tokYqlInternalizedLibraryFat {
-			conf := instance.Platform.conf
-			pic = conf.moduleProperty(conf.module(name.str(), ""), moduleTransition).string() == "pic"
+		if fat != nil {
+			// A library rendered with the shared-object role can be replaced
+			// by its PIC producer when ymake merges the target graphs.
+			pic = fat.has(moduleLibraryNode) && fat.has(moduleSoSymlink) &&
+				instance.Platform.conf.moduleProperty(fat, moduleTransition).string() == "pic"
 		}
 
 		if pic {

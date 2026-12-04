@@ -42,10 +42,22 @@ const (
 	modulePeerPolicy
 	moduleCommand
 	moduleUsesPeersLateOutputs
-	moduleIncludeTag
 	moduleEpilogue
 	moduleTransition
 	modulePropertyCount
+)
+
+type confModuleAttrs uint8
+
+const (
+	moduleBuildFromPeers confModuleAttrs = 1 << iota
+	moduleLibraryNode
+	moduleBundleNode
+	moduleProxyLibrary
+	moduleYqlFatArchive
+	moduleSoSymlink
+	moduleIsFinalTarget
+	moduleOmitIncludeTag
 )
 
 type ConfState struct {
@@ -145,6 +157,8 @@ type confModuleDefinition struct {
 	properties      [modulePropertyCount]STR
 	inputExts       confInputExts
 	globalInputExts confInputExts
+	ownAttrs        confModuleAttrs
+	overrides       confModuleAttrs
 }
 
 type confInputExts struct {
@@ -182,7 +196,10 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		return false
 	}
 
+	value = strings.TrimSpace(value)
 	var property confModuleProperty
+	var attribute confModuleAttrs
+	var enabled bool
 
 	switch strings.TrimSpace(name) {
 	case ".NODE_TYPE":
@@ -194,7 +211,7 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 	case ".USE_PEERS_LATE_OUTS":
 		property = moduleUsesPeersLateOutputs
 	case ".INCLUDE_TAG":
-		property = moduleIncludeTag
+		attribute, enabled = moduleOmitIncludeTag, value == "no"
 	case ".EPILOGUE":
 		property = moduleEpilogue
 	case ".TRANSITION":
@@ -205,11 +222,29 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 	case ".GLOBAL_EXTS":
 		m.globalInputExts.add(value)
 		return true
+	case ".PROXY":
+		attribute, enabled = moduleProxyLibrary, utilIsTrue(value)
+	case ".SYMLINK_POLICY":
+		attribute, enabled = moduleSoSymlink, value == "SO"
+	case ".FINAL_TARGET":
+		attribute, enabled = moduleIsFinalTarget, utilIsTrue(value)
 	default:
 		return false
 	}
 
-	if value = strings.TrimSpace(value); value != "" {
+	if attribute != 0 {
+		if value == "" {
+			m.overrides &^= attribute
+		} else {
+			m.overrides |= attribute
+		}
+
+		m.ownAttrs &^= attribute
+
+		if enabled {
+			m.ownAttrs |= attribute
+		}
+	} else if value != "" {
 		m.properties[property] = internStr(value)
 	} else {
 		m.properties[property] = 0
@@ -1085,6 +1120,15 @@ type confModule struct {
 
 	compileSiblings []confCompileSibling
 	sharesCompile   bool
+	attrs           confModuleAttrs
+}
+
+func (m *confModule) has(attr confModuleAttrs) bool {
+	return m != nil && m.attrs&attr != 0
+}
+
+func (m *confModule) isStaticLibrary() bool {
+	return m != nil && m.attrs&(moduleLibraryNode|moduleBuildFromPeers) == moduleLibraryNode
 }
 
 type confInitStep struct {
@@ -2074,6 +2118,7 @@ func (t *confTables) inheritLimits(module *confModule) *confMacroLimits {
 
 	if parent := t.module(module.parent, ""); parent != nil && parent != module {
 		inherited := t.inheritLimits(parent)
+		module.attrs = parent.attrs
 
 		for from, to := range parent.renames {
 			if _, ok := module.renames[from]; !ok {
@@ -2100,7 +2145,36 @@ func (t *confTables) inheritLimits(module *confModule) *confMacroLimits {
 		}
 	}
 
+	module.applyOwnAttrs()
+
 	return limits
+}
+
+func (m *confModule) applyOwnAttrs() {
+	m.attrs = m.attrs&^m.overrides | m.ownAttrs
+
+	if m.name == tokYqlInternalizedLibraryFat.str() {
+		m.attrs |= moduleYqlFatArchive
+	}
+
+	if nodeType := m.properties[moduleNodeType]; nodeType != 0 {
+		m.attrs &^= moduleLibraryNode | moduleBundleNode
+
+		switch nodeType.string() {
+		case "Library":
+			m.attrs |= moduleLibraryNode
+		case "Bundle":
+			m.attrs |= moduleBundleNode
+		}
+	}
+
+	if policy := m.properties[modulePeerPolicy]; policy != 0 {
+		m.attrs &^= moduleBuildFromPeers
+
+		if policy.string() == "as_build_from" {
+			m.attrs |= moduleBuildFromPeers
+		}
+	}
 }
 
 func (t *confTables) uniteLimits(variants []ConfVariant) {

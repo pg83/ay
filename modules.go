@@ -2338,15 +2338,22 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		}
 
 		if d.moduleStmt == nil && !d.moduleOpening && !allowedOutsideModule(s) {
-			name := stmtMacroName(s)
-			row, col := ctx.statementEnd(modulePath, stmtLine(s), name)
+			if call, ok := s.(*UnknownStmt); ok && !call.Internal &&
+				platform.conf.module(call.Raw, "").has(moduleYqlFatArchive) {
+				s = astOne(astModules, ModuleStmt{
+					Name: tokYqlInternalizedLibraryFat, confName: call.Raw, Args: call.Args, Line: call.Line,
+				})
+			} else {
+				name := stmtMacroName(s)
+				row, col := ctx.statementEnd(modulePath, stmtLine(s), name)
 
-			onWarn(Warn{
-				Kind: WarnSyntax, Message: fmt.Sprintf("%s: unexpected command %s outside of a module", modulePath, name),
-				Where: makeFileWhere(modulePath), Error: "unexpected command [[alt1]]" + name + "[[rst]] outside of a module", Row: row, Column: col,
-			})
+				onWarn(Warn{
+					Kind: WarnSyntax, Message: fmt.Sprintf("%s: unexpected command %s outside of a module", modulePath, name),
+					Where: makeFileWhere(modulePath), Error: "unexpected command [[alt1]]" + name + "[[rst]] outside of a module", Row: row, Column: col,
+				})
 
-			continue
+				continue
+			}
 		}
 
 		if sources, ok := s.(*SrcsStmt); ok && !d.interpreting && d.confMacroDepth == 0 {
@@ -2491,10 +2498,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				bindDllModulePrefix(v, env)
 			}
 
-			if configured == nil {
-				env.setStringID(envModuleKind, v.Name.str())
-			} else {
+			if configured != nil {
 				env.setStringID(envModuleKind, configured.sub)
+			} else if v.confName != 0 {
+				env.setStringID(envModuleKind, v.confName)
+			} else {
+				env.setStringID(envModuleKind, v.Name.str())
 			}
 			setupYqlModule(d, v.Name, env, platform.conf)
 			setupUdfBaseModule(v, d, env)

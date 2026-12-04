@@ -81,6 +81,10 @@ func multimoduleOwner(stmt *ModuleStmt) STR {
 		return strProtoSchema
 	}
 
+	if stmt.confName != 0 {
+		return stmt.confName
+	}
+
 	return stmt.Name.str()
 }
 
@@ -184,7 +188,7 @@ func configuredVariantEnabled(d *ModuleData, module *confModule, excluded []stri
 
 	_, specified := d.excludeTags[module.sub]
 
-	return specified || module.properties[moduleIncludeTag] != strNo
+	return specified || module.ownAttrs&moduleOmitIncludeTag == 0
 }
 
 func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint16, demand ModuleDemand) []*ModuleEmitResult {

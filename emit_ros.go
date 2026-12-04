@@ -418,14 +418,11 @@ func (e *EmitContext) emitRosAction(meta SrcMeta, command *rosCommandExpansion, 
 	var cmds [2]Cmd
 	commands := cmds[:0]
 	for _, attrs := range command.attributes {
-		n := len(args)
-		if end := slices.Index(args, 0); end >= 0 {
-			n = end
+		section, rest := splitCommandArgs(args)
+		if len(section) > 0 {
+			commands = append(commands, Cmd{CmdArgs: e.rosArgChunks(section), Cwd: attrs.cwd, Env: attrs.env})
 		}
-		if n > 0 {
-			commands = append(commands, Cmd{CmdArgs: e.rosArgChunks(args[:n]), Cwd: attrs.cwd, Env: attrs.env})
-		}
-		args = args[min(n+1, len(args)):]
+		args = rest
 	}
 
 	toolRefs := na.refList(command.toolRefs...)

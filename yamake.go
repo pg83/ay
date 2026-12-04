@@ -275,11 +275,12 @@ type Stmt interface {
 }
 
 type ModuleStmt struct {
-	Name   TOK
-	Schema bool
-	Args   []ANY
-	Line   int
-	Prefix string
+	Name     TOK
+	Schema   bool
+	confName STR
+	Args     []ANY
+	Line     int
+	Prefix   string
 }
 
 type MacroGuardStmt struct {

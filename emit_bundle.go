@@ -42,7 +42,18 @@ func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
 		return 0, 0, false
 	}
 
-	bundleInstance := ctx.rootInstance(target, demandNone)
+	dir := source(cleanDir(target))
+	declaration := ctx.dirDeclaration(dir, ctx.target)
+
+	if module := e.instance.Platform.conf.yqlFatModule(declaration); module != nil && !module.has(moduleIsFinalTarget) {
+		if dirError == "" {
+			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(ctx.whereModule.relString()), Error: "No suitable [[alt1]]TOOL[[rst]] module found in $S/" + target})
+		}
+
+		return 0, 0, false
+	}
+
+	bundleInstance := ctx.rootInstanceForDeclarationVFS(dir, demandNone, declaration)
 
 	bundleInstance.Platform = e.instance.Platform
 
