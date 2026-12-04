@@ -8,6 +8,7 @@ import (
 
 var (
 	argDashBBin     = internV("-B", binPath)
+	envObjectSuffix = internEnv("OBJ_SUF")
 	ccKV            = KV{P: pkCC, PC: pcGreen}
 	cxxBisonFlags   = []ANY{argWnoUnusedButSetVariable.any(), argWnoDeprecatedCopy.any()}
 	cxxRagelFlags   = []ANY{argWnoImplicitFallthrough.any()}
@@ -77,6 +78,25 @@ type ModuleCCInputs struct {
 	IncludeInputs   []VFS
 	IncludeView     Closure
 	ExistingSource  VFS
+}
+
+func (d *ModuleData) bindCCObjectSuffix(env Environment, configured bool) {
+	cc := &d.cc
+	cc.ObjSuf, cc.ObjectSuffixStem = d.unit.ObjSuf, nil
+	if configured {
+		if suffix, assigned := env.lookupENV(envObjectSuffix); assigned {
+			cc.ObjSuf = 0
+			if suffix = strings.TrimPrefix(env.expand(suffix), "."); suffix != "" {
+				cc.ObjSuf = internStr(suffix)
+			}
+			return
+		}
+	}
+	if d.unit.ObjectSuffixStem != "" {
+		cc.ObjectSuffixStem = &d.unit.ObjectSuffixStem
+	} else if isYqlUdfStaticModule(d.moduleStmt.Name) {
+		cc.ObjectSuffixStem = ptr("udfs")
+	}
 }
 
 func (d *ModuleData) bindLocalCompilerFlags(env Environment) {

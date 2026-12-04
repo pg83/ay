@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-var envObjectSuffix = internEnv("OBJ_SUF")
-
 type sharedCCCandidate struct {
 	index         int
 	variantOutput bool
@@ -201,13 +199,7 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 	sibling.initCCWrapper()
 	d.cc.CompilerEnv = env
 	d.cc.SrcDirs = d.srcDirs
-	d.cc.ObjSuf = d.unit.ObjSuf
-	if suffix, assigned := env.lookupENV(envObjectSuffix); assigned {
-		d.cc.ObjSuf = 0
-		if suffix = strings.TrimPrefix(env.expand(suffix), "."); suffix != "" {
-			d.cc.ObjSuf = internStr(suffix)
-		}
-	}
+	d.bindCCObjectSuffix(env, true)
 	d.cc.BisonGenExt = d.bisonGenExt.string()
 
 	var local *ModuleCompileEnv

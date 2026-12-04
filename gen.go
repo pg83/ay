@@ -2765,32 +2765,15 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		SFlags:               d.sFlags,
 		SrcDirs:              d.srcDirs,
 		FS:                   ctx.fs,
-		ObjSuf:               d.unit.ObjSuf,
-		ObjectSuffixStem: func() *string {
-			if d.unit.ObjectSuffixStem != "" {
-				return &d.unit.ObjectSuffixStem
-			}
-
-			if isYqlUdfStaticModule(d.moduleStmt.Name) {
-				return ptr("udfs")
-			}
-
-			return nil
-		}(),
-		ModuleTag:   perModuleCCTag,
-		Ragel6Flags: d.ragel6Flags,
-		BisonGenExt: d.bisonGenExt.string(),
-		TC:          d.tc,
+		ModuleTag:            perModuleCCTag,
+		Ragel6Flags:          d.ragel6Flags,
+		BisonGenExt:          d.bisonGenExt.string(),
+		TC:                   d.tc,
 
 		MainOutInducedInputs: len(d.cythonCpp) > 0,
 		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
 	}
-	if instance.configuredVariant != 0 {
-		if suffix := strings.TrimPrefix(env.expand(env.string(envObjectSuffix)), "."); suffix != "" {
-			d.cc.ObjSuf = internStr(suffix)
-		}
-	}
-
+	d.bindCCObjectSuffix(env, instance.configuredVariant != 0)
 	d.bindLocalCompilerFlags(env)
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
