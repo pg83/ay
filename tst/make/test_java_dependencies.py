@@ -108,10 +108,12 @@ class JavaDependenciesTest(MakeTest):
                 explicit = mode.startswith("explicit")
                 targets = ([PROJECT] if mode == "explicit-last" else []) + ([f"{PROJECT}/program"] if explicit else [])
                 graph = self.graph("-t", "--add-modules-to-results", *targets)
-                self.node(graph, "program/answer.jar")
-                outputs = {path for node in graph["graph"] for path in node["outputs"]}
-                self.assertEqual(f"$(B)/{COMMONS}/3.10/commons-lang3-3.10.jar" in outputs, not explicit)
-                self.assertEqual(f"$(B)/{PROJECT}/test-results/py3test/meta.json" in outputs, not explicit)
+                program = self.node(graph, "program/answer.jar")
+                self.assertIn(program["uid"], graph["result"])
+                self.node(graph, "test-results/py3test/meta.json")
+                excluded = {path for node in graph["graph"] for path in node["outputs"]
+                            if path.startswith(f"$(B)/{COMMONS}/3.10/") and path.endswith(".jar")}
+                self.assertEqual(excluded, set())
 
     def test_java_depends_uses_each_programs_managed_versions(self):
         self.write("ya.make", "# Test suites are explicit targets.\n")
@@ -136,27 +138,37 @@ class JavaDependenciesTest(MakeTest):
             return {output for node in nodes for output in node["outputs"]
                     if output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")}
 
-        flags = ("-t", "-k", "--dist", "--cache-tests", "--output-only-tests",
-                 "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64")
-        for suites in (("modern",), ("modern", "legacy"), ("legacy", "modern")):
+        flags = ("-t", "-k", "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64")
+        distributed = ("--dist", "--cache-tests", "--output-only-tests")
+        add_modules = ("--add-modules-to-results",)
+
+        def check_suites(suites, options):
+            graph = self.graph(*flags, *options, *(f"{PROJECT}/{suite}" for suite in suites))
+            by_uid = {node["uid"]: node for node in graph["graph"]}
+            for suite in suites:
+                with self.subTest(suite=suite):
+                    test = self.node(graph, f"{suite}/test-results/py3test/meta.json")
+                    self.assertEqual(commons_jars(by_uid[uid] for uid in test["deps"]), jars((suite,)))
+            self.assertEqual(commons_jars(graph["graph"]), jars(suites))
+            self.assertEqual(commons_jars(by_uid[uid] for uid in graph["result"]), jars(suites))
+
+        for options in ((), add_modules, *((option,) for option in distributed), distributed + add_modules):
+            with self.subTest(options=options):
+                check_suites(("modern",), options)
+
+        for suites in (("modern", "legacy"), ("legacy", "modern")):
             with self.subTest(suites=suites):
-                graph = self.graph(*flags, "--add-modules-to-results", *(f"{PROJECT}/{suite}" for suite in suites))
-                by_uid = {node["uid"]: node for node in graph["graph"]}
-                for suite in suites:
-                    with self.subTest(suite=suite):
-                        test = self.node(graph, f"{suite}/test-results/py3test/meta.json")
-                        self.assertEqual(commons_jars(by_uid[uid] for uid in test["deps"]), jars((suite,)))
-                self.assertEqual(commons_jars(graph["graph"]), jars(suites))
-                self.assertEqual(commons_jars(by_uid[uid] for uid in graph["result"]), jars(suites))
+                check_suites(suites, distributed + add_modules)
 
         self.write("filtered/ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nSIZE(MEDIUM)\nDEPENDS({PROJECT}/modern_app)\nEND()\n")
         self.write("smoke/ya.make", "PY3TEST()\nTEST_SRCS(test_answer.py)\nEND()\n")
         for suite in ("filtered", "smoke"):
             self.write(f"{suite}/test_answer.py", "def test_answer(): assert True\n")
 
-        for options in ((), ("--add-modules-to-results",)):
+        for options in ((), add_modules):
             with self.subTest(options=options):
-                graph = self.graph(*flags, "--test-size", "small", *options, f"{PROJECT}/filtered", f"{PROJECT}/smoke")
+                graph = self.graph(*flags, *distributed, "--test-size", "small", *options,
+                                   f"{PROJECT}/filtered", f"{PROJECT}/smoke")
                 self.node(graph, "smoke/test-results/py3test/meta.json")
                 self.assertEqual(commons_jars(graph["graph"]), set())
 
