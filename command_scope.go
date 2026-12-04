@@ -69,11 +69,12 @@ func (s *CommandScope) protoIncludeArgs(na *NodeArenas) []ANY {
 type ExportStep uint8
 
 type ExportEntry struct {
-	module   *ModuleEmitResult
-	scoped   *ScopedCommand
-	end      int32
-	step     ExportStep
-	replayed bool
+	module            *ModuleEmitResult
+	scoped            *ScopedCommand
+	end               int32
+	step              ExportStep
+	replayed          bool
+	configurationOnly bool
 }
 
 func (ctx *GenCtx) pushExport(entry ExportEntry) int32 {
@@ -89,10 +90,10 @@ func (ctx *GenCtx) enterExport() int32 {
 	return ctx.pushExport(ExportEntry{})
 }
 
-func (ctx *GenCtx) leaveExport(at int32, result *ModuleEmitResult) {
+func (ctx *GenCtx) leaveExport(at int32, result *ModuleEmitResult, configurationOnly bool) {
 	end := ctx.exportLen
 
-	*ctx.exportLog.at(uint32(at)) = ExportEntry{module: result, end: end}
+	*ctx.exportLog.at(uint32(at)) = ExportEntry{module: result, end: end, configurationOnly: configurationOnly}
 
 	if result != nil && result.exportAt == 0 && end > at+1 {
 		result.exportAt = at + 1
@@ -112,12 +113,14 @@ func (ctx *GenCtx) replayExport() {
 	log := &ctx.exportLog
 	tick := uint32(0)
 
-	var replay func(at int32)
+	var replay func(at int32, fromMemo bool)
 
-	replay = func(at int32) {
+	replay = func(at int32, fromMemo bool) {
 		entry := log.at(uint32(at))
 
-		if entry.replayed {
+		// A sibling configuration discovers outputs. Replay its visits at
+		// the point where a selected edge reaches the memoized module.
+		if entry.replayed || entry.configurationOnly && !fromMemo {
 			return
 		}
 
@@ -134,22 +137,22 @@ func (ctx *GenCtx) replayExport() {
 		case exportVisit:
 			if entry.end > at+1 {
 				for next := at + 1; next < entry.end; next = log.at(uint32(next)).end {
-					replay(next)
+					replay(next, false)
 				}
 			} else if module := entry.module; module != nil && module.exportAt != 0 {
-				replay(module.exportAt - 1)
+				replay(module.exportAt-1, true)
 			}
 		}
 	}
 
 	for _, root := range ctx.exportRoots {
 		for at := root[0]; at < root[1]; at = log.at(uint32(at)).end {
-			replay(at)
+			replay(at, false)
 		}
 	}
 
 	for at := int32(0); at < ctx.exportLen; at = log.at(uint32(at)).end {
-		replay(at)
+		replay(at, false)
 	}
 }
 
@@ -167,14 +170,18 @@ func (ctx *GenCtx) visitScoped(sc *ScopedCommand) *CommandScope {
 }
 
 func (sc *ScopedCommand) claim(scope *CommandScope) {
-	if sc.scope == scope || sc.scope != nil && sc.tick < scope.tick {
+	if sc.tick != 0 && sc.tick < scope.tick {
 		return
 	}
 
-	sc.scope, sc.tick = scope, scope.tick
+	sc.tick = scope.tick
 
-	if sc.rendered != nil {
-		sc.rendered.rebindScope(scope)
+	if sc.scope != scope {
+		sc.scope = scope
+
+		if sc.rendered != nil {
+			sc.rendered.rebindScope(scope)
+		}
 	}
 }
 

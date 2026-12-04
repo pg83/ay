@@ -1462,13 +1462,13 @@ func genModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 		return genRequestedPeer(ctx, instance)
 	}
 
-	return genConfiguredModule(ctx, instance, 0)
+	return genConfiguredModule(ctx, instance, 0, false)
 }
 
-func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *ModuleEmitResult) {
+func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR, configurationOnly bool) (result *ModuleEmitResult) {
 	at := ctx.enterExport()
 
-	defer func() { ctx.leaveExport(at, result) }()
+	defer func() { ctx.leaveExport(at, result, configurationOnly) }()
 
 	if instance.Demand == demandNone || ctx.emit.deferPublication > 0 {
 		parent := ctx.warningSink
@@ -1563,7 +1563,7 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 
 	instance.Demand = demandNone
 
-	return genModule(ctx, instance)
+	return genConfiguredModule(ctx, instance, 0, true)
 }
 
 func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *ModuleEmitResult) {
@@ -1704,7 +1704,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 		return result
 	case moduleReentered:
-		r := genConfiguredModule(ctx, frame.entry.target, peerTags)
+		r := genConfiguredModule(ctx, frame.entry.target, peerTags, false)
 
 		if r == nil {
 			return nil

@@ -192,7 +192,7 @@ func (ctx *GenCtx) resolvePeerInstance(request ModuleInstance, declaration *Modu
 	// ymake checks tags on standalone providers only for explicit peers of
 	// tagged consumers. Multimodule selection checks tags separately.
 	if rules&peerCheckStandaloneTag != 0 {
-		return peer, genConfiguredModule(ctx, peer, request.PeerTags)
+		return peer, genConfiguredModule(ctx, peer, request.PeerTags, false)
 	}
 
 	return peer, genModule(ctx, peer)
