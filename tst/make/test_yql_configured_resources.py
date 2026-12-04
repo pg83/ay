@@ -161,29 +161,59 @@ macro _YQL_WITH_EXTRA_SOURCE(Args...) {
         self.node(graph, "configured.cpp.o")
         self.node(graph, "peer/peer.cpp.o")
 
-    def test_shared_and_static_udf_resources(self):
+    def udf_consumer(self, settings, *, current=False):
+        abi = "YQL_CURRENT_ABI_VERSION()" if current else ""
         self.write("ya.make", f"""PROGRAM(driver)
 SRCS(driver.cpp)
+{abi}
 PEERDIR({self.project_name}/udf)
 END()
 RECURSE(udf)
 """)
         self.write("driver.cpp", "int main() { return 0; }\n")
-        self.write("udf/ya.make", """YQL_UDF_CONTRIB(answer_udf)
-SET(ANSWER_UDF_RESOURCE_DEFAULT 123456781)
-SET(ANSWER_UDF_RESOURCE_RELWITHDEBINFO 123456782)
-SET(ANSWER_UDF_RESOURCE_DEFAULT_STATIC 123456783)
-SET(ANSWER_UDF_RESOURCE_RELWITHDEBINFO_STATIC 123456784)
-SRCS(answer.cpp)
-END()
-""")
+        self.write("udf/ya.make", "\n".join(("YQL_UDF_CONTRIB(answer_udf)", *settings, "SRCS(answer.cpp)", "END()", "")))
         self.write("udf/answer.cpp", "int answer() { return 42; }\n")
+
+    def test_shared_and_static_udf_resources(self):
+        for current, archive in ((False, "libanswer_udf.a"), (True, "yql-abi-current-answer_udf.a")):
+            self.udf_consumer((
+                "SET(ANSWER_UDF_RESOURCE_DEFAULT 123456781)",
+                "SET(ANSWER_UDF_RESOURCE_RELWITHDEBINFO 123456782)",
+                "SET(ANSWER_UDF_RESOURCE_DEFAULT_STATIC 123456783)",
+                "SET(ANSWER_UDF_RESOURCE_RELWITHDEBINFO_STATIC 123456784)",
+            ), current=current)
+            graph = self.graph()
+            with self.subTest(current=current, variant="shared"):
+                fetch = self.assert_fetch(graph, "udf/libanswer_udf.so.prebuilt", "123456782")
+                self.assert_copy(graph, "udf/libanswer_udf.so", "udf/libanswer_udf.so.prebuilt", fetch)
+            with self.subTest(current=current, variant="static"):
+                fetch = self.assert_fetch(graph, "udf/answer_udf.prebuilt.a", "123456784", executable=False)
+                self.assert_copy(graph, f"udf/{archive}", "udf/answer_udf.prebuilt.a", fetch)
+                self.assertIn(f"$(B)/{self.project_name}/udf/{archive}", self.node(graph, "driver")["inputs"])
+                self.assertTrue(any("udf_cached_registrator.cpp" in output for output in self.outputs(graph)))
+                self.assertFalse(any("/udf/answer.cpp." in output for output in self.outputs(graph)))
+
+    def test_unavailable_static_sku_restores_sources_for_the_static_peer(self):
+        self.udf_consumer(("SET(ANSWER_UDF_RESOURCE_DEFAULT 123456781)", "SET(ANSWER_UDF_RESOURCE_DEFAULT_STATIC None)"))
         graph = self.graph()
-        with self.subTest(variant="shared"):
-            fetch = self.assert_fetch(graph, "udf/libanswer_udf.so.prebuilt", "123456782")
-            self.assert_copy(graph, "udf/libanswer_udf.so", "udf/libanswer_udf.so.prebuilt", fetch)
-        with self.subTest(variant="static"):
-            fetch = self.assert_fetch(graph, "udf/answer_udf.prebuilt.a", "123456784", executable=False)
-            self.assert_copy(graph, "udf/libanswer_udf.a", "udf/answer_udf.prebuilt.a", fetch)
-            self.assertTrue(any("udf_cached_registrator.cpp" in output for output in self.outputs(graph)))
-        self.assertFalse(any("/udf/answer.cpp." in output for output in self.outputs(graph)))
+        self.assert_fetch(graph, "udf/libanswer_udf.so.prebuilt", "123456781")
+        self.node(graph, "udf/answer.cpp.udfs.o")
+        self.assertNotIn(f"$(B)/{self.project_name}/udf/answer_udf.prebuilt.a", self.outputs(graph))
+
+    def test_source_fallback_restores_sanitizer_suppressions(self):
+        self.write("ya.make", "RECURSE(source cached)\n")
+        self.program("source/", ("SET(ANSWER_RESOURCE_ASAN None)",), ("SUPPRESSIONS(asan.supp)",))
+        self.program("cached/", ("SET(ANSWER_RESOURCE_ASAN 123456786)",), ("SUPPRESSIONS(asan.supp)",))
+        for directory in ("source", "cached"):
+            self.write(f"{directory}/asan.supp", "interceptor_via_fun:answer\n")
+        graph = self.graph("--target-platform-flag=SANITIZER_TYPE=address")
+        self.assert_source(graph, "source/")
+        self.assertIn(f"$(S)/{self.project_name}/source/asan.supp", self.node(graph, "source/answer")["inputs"])
+        self.assert_fetch(graph, "cached/answer.prebuilt", "123456786")
+        self.assertNotIn(f"$(S)/{self.project_name}/cached/asan.supp", self.node(graph, "cached/answer")["inputs"])
+
+    def test_configured_assertion_rejects_a_static_ubsan_archive(self):
+        self.udf_consumer(("SET(ANSWER_UDF_RESOURCE_UBSAN_STATIC 123456787)",))
+        result = self.make("-DSANITIZER_TYPE=undefined")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UBSan is incompatible with internalized UDF archives", result.stderr)

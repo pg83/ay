@@ -140,7 +140,13 @@ END()
             explicit = f"PEERDIR({peer})\n" if directory != "implicit" else ""
             registration = "REGISTER_YQL_PYTHON_UDF(NAME Python3)\n" if directory != "denied" else ""
             self.write(f"{directory}/ya.make", f"PY3_LIBRARY()\n{explicit}{registration}END()\n")
-        targets = {directory: f"{self.project_name}/{directory}" for directory in cases}
+        self.write("fallback/ya.make", f"""PREBUILT_YQL_PYTHON3_UDF(answer)
+PEERDIR({peer})
+REGISTER_YQL_PYTHON_UDF(NAME Python3)
+UDF_NO_PROBE()
+END()
+""")
+        targets = {directory: f"{self.project_name}/{directory}" for directory in (*cases, "fallback")}
         if (self.root / peer / "peerdir_policy.inc").is_file():
             rejected = ("denied",)
             suffix = "."

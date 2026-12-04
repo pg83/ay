@@ -87,3 +87,9 @@ class JavaProtoArgumentsTest(MakeTest):
         self.assertIn(self.node(graph, "generator/generator")["uid"], node["deps"])
         for env in (cmd["env"], node["env"]):
             self.assertRegex(env.get("PROTO_JDK", ""), r"^(?:\$\(B\)/resources/JDK17|\$\(JDK17-\d+\))$")
+        jdk = cmd["env"]["PROTO_JDK"]
+        if jdk.startswith("$(B)/"):
+            self.assertTrue(any(jdk in entry["outputs"] and entry["uid"] in node["deps"]
+                                for entry in graph["graph"]))
+        else:
+            self.assertIn(jdk[2:-1], {item["pattern"] for item in graph["conf"]["resources"]})
