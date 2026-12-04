@@ -6,6 +6,7 @@ from tst.make.test_nots_versions import INTEGRITY, REGISTRY
 
 
 PREPARE_CONF = "build/conf/ts/node_modules.conf"
+NOTS_PLUGIN = "build/plugins/nots.py"
 MANIFEST = "package.json"
 WORKSPACE = "pnpm-workspace.yaml"
 LOCKFILE = "pnpm-lock.yaml"
@@ -20,11 +21,11 @@ class TypescriptPrepareOutputsTest(MakeTest):
         self.primary = MANIFEST if self.legacy else WORKSPACE
         self.stub_nots_builder()
 
-    def package(self, directory, module="TS_PACKAGE", deps=None):
-        macros = []
+    def package(self, directory, module="TS_PACKAGE", deps=None, macros=()):
+        build = []
         if module == "TS_LIBRARY":
-            macros = ["TS_BUILD_SCRIPT(nots:build node index.js)", "TS_BUILD_OUTPUTS(dist)"]
-        self.write(f"{directory}/ya.make", "\n".join([f"{module}()", *macros, "END()", ""]))
+            build = ["TS_BUILD_SCRIPT(nots:build node index.js)", "TS_BUILD_OUTPUTS(dist)"]
+        self.write(f"{directory}/ya.make", "\n".join([f"{module}()", *build, *macros, "END()", ""]))
         manifest = {"name": f"@e2e/{directory}", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)},
                     "files": ["index.js", "dist"]}
         lock = {"lockfileVersion": "9.0", "importers": {".": {}}}
@@ -117,6 +118,25 @@ class TypescriptPrepareOutputsTest(MakeTest):
         config = config.replace(".CMD=$_PREPARE_DEPS_CMD", ".CMD=$_FIXTURE_PREPARE_CMD", 1)
         self.write_tree(PREPARE_CONF, config)
 
+    def configure_prepare_plugin(self, change, helper=""):
+        plugin = (self.root / NOTS_PLUGIN).read_text()
+        start = plugin.index("def _prepare_deps_configure(")
+        end = plugin.index("\n\n@ymake.macro", start)
+        prepare = re.sub(
+            r"^        ins\.extend\(b_rooted\(build_ws_config_path\(peer\)\) for peer in local_peers\)\n",
+            "",
+            plugin[start:end],
+            flags=re.MULTILINE,
+        )
+        self.write_tree(NOTS_PLUGIN, plugin[:start] + helper + change(prepare) + plugin[end:])
+
+    def workspace_with_selection(self):
+        self.write("ya.make", "RECURSE(selected other peer)\n")
+        for directory, flag in (("selected", "yes"), ("other", "no")):
+            self.package(directory, deps={"@e2e/peer": "workspace:../peer"},
+                         macros=(f"SET(INCLUDE_WORKSPACE_CATALOG {flag})",))
+        self.package("peer")
+
     def test_prepare_outputs_start_with_configured_module_target(self):
         self.write("ya.make", "RECURSE(control)\n")
         self.package("control")
@@ -151,3 +171,63 @@ class TypescriptPrepareOutputsTest(MakeTest):
         self.assert_outputs(graph, "app", (*base, "__tarballs__/is-number/-/is-number-7.0.0.tgz",
                                            "__tarballs__/left-pad/-/left-pad-1.3.0.tgz", "inventory.receipt"))
         self.assert_outputs(graph, "control", (*base, "inventory.receipt"))
+
+    def test_prepare_directives_follow_executed_helper_and_module_values(self):
+        self.alias_outputs()
+        self.workspace_with_selection()
+
+        def change(prepare):
+            prepare = re.sub(r"\bins\b", "input_files", prepare)
+            prepare = re.sub(r"\bouts\b", "output_files", prepare)
+            return prepare.replace("        unit.onpeerdir(local_peers)\n", """\
+        unit.onpeerdir(local_peers)
+        inputs_alias, outputs_alias = input_files, output_files
+        catalogs, receipt = _select_prepare_artifacts(unit, pm.module_path, local_peers)
+        inputs_alias.extend(catalogs)
+        outputs_alias.append(receipt)
+""")
+
+        self.configure_prepare_plugin(change, """\
+def _select_prepare_artifacts(unit, directory, peers):
+    from lib.nots.package_manager.utils import b_rooted as at_build_root, build_ws_config_path as catalog
+
+    locate = catalog
+    if unit.get("INCLUDE_WORKSPACE_CATALOG") == "yes":
+        paths = (at_build_root(locate(peer)) for peer in peers)
+        receipt = "selected/with-catalog.receipt"
+    else:
+        paths = []
+        receipt = "other/without-catalog.receipt"
+    return paths, at_build_root(os.path.join(directory, receipt))
+
+
+""")
+        graph = self.graph()
+        for directory, receipt, catalogs in (
+            ("selected", "selected/with-catalog.receipt", [f"peer/{WORKSPACE}"]),
+            ("other", "other/without-catalog.receipt", []),
+        ):
+            with self.subTest(directory=directory):
+                self.assert_outputs(graph, directory, (ALIASED_PRIMARY, WORKSPACE, MANIFEST, LOCKFILE,
+                                                      receipt, "inventory.receipt"))
+                self.assert_project_inputs(graph, self.prepared(graph, directory),
+                                           [f"peer/{ALIASED_PRIMARY}", "peer/output.tar", *catalogs])
+
+    def test_prepare_omits_catalogs_from_an_inactive_expression(self):
+        self.alias_outputs()
+        self.workspace_with_selection()
+
+        def change(prepare):
+            return prepare.replace("        unit.onpeerdir(local_peers)\n", """\
+        unit.onpeerdir(local_peers)
+        if False:
+            from lib.nots.package_manager.utils import build_ws_config_path
+            ins.extend(b_rooted(build_ws_config_path(peer)) for peer in local_peers)
+""")
+
+        self.configure_prepare_plugin(change)
+        graph = self.graph()
+        for directory in ("selected", "other"):
+            with self.subTest(directory=directory):
+                self.assert_project_inputs(graph, self.prepared(graph, directory),
+                                           [f"peer/{ALIASED_PRIMARY}", "peer/output.tar"])

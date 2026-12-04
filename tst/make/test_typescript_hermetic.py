@@ -43,22 +43,25 @@ class TypescriptHermeticTest(MakeTest):
             descriptor, = [resource for resource in graph["conf"]["resources"] if resource["pattern"] == value[2:-1]]
         self.assertIn(uri, {resource["resource"] for resource in descriptor["resources"]})
 
-    def assert_hermetic_actions(self, flags, *, hermetic, local_cli):
+    def assert_hermetic_actions(self, flags, *, hermetic, local_cli, build_hermetic=None):
         graph = self.graph(*LINUX, *flags)
         prepared = self.node(graph, "pnpm-workspace.yaml")
         built = self.node(graph, "output.tar")
         self.assertIn(prepared["uid"], built["deps"])
-        for node, kind, action in ((prepared, "TS_DEP", "prepare-deps"), (built, "TS_LIB", "build-library")):
+        if build_hermetic is None:
+            build_hermetic = hermetic
+        for node, kind, action, enabled in ((prepared, "TS_DEP", "prepare-deps", hermetic),
+                                            (built, "TS_LIB", "build-library", build_hermetic)):
             with self.subTest(action=action):
                 self.assertEqual(node["kv"]["p"], kind)
                 args, = [cmd["cmd_args"] for cmd in node["cmds"] if action in cmd["cmd_args"]]
                 self.assertEqual(self.operands(args, "--local-cli"), [local_cli])
-                self.assertEqual(self.operands(args, "--hermetic-node-modules"), ["yes"] if hermetic else [])
+                self.assertEqual(self.operands(args, "--hermetic-node-modules"), ["yes"] if enabled else [])
                 squashfs = self.operands(args, "--squashfs-tools-path")
-                self.assertEqual(len(squashfs), int(hermetic))
-                if hermetic:
+                self.assertEqual(len(squashfs), int(enabled))
+                if enabled:
                     self.assert_squashfs_resource(graph, node, squashfs[0])
-                self.assertEqual(node["requirements"].get("ram_disk", 0), 4 if hermetic else 0)
+                self.assertEqual(node["requirements"].get("ram_disk", 0), 4 if enabled else 0)
         self.assertEqual(f"$(B)/{self.project_name}/node_modules.layer" in prepared["outputs"], hermetic)
 
     def assert_hermetic_check(self, flags, *, hermetic, legacy=False):
@@ -98,6 +101,30 @@ class TypescriptHermeticTest(MakeTest):
         self.package("TS_LIBRARY", "DISABLE_HERMETIC_NODE_MODULES()\n")
         self.assert_hermetic_actions(AUTOCHECK, hermetic=False, local_cli="no")
         self.assert_hermetic_check(AUTOCHECK, hermetic=False)
+
+    def test_hermetic_predicate_is_evaluated_in_each_configured_sibling(self):
+        declarations = "build/conf/ts/ts_library.conf"
+        config = (self.root / declarations).read_text()
+        for original, replacement, enabled in (
+            ("module BUILD:", "module ARCHIVE:", "no"),
+            ("module TS_PREPARE_DEPS:", "module PREPARE:", "yes"),
+        ):
+            body = config.index("\n", config.index(original))
+            config = config[:body] + f"\n        SET(HERMETIC_IN_THIS_VARIANT {enabled})" + config[body:]
+            config = config.replace(original, replacement, 1)
+        config = config.replace(".PEERDIRSELF=TS_PREPARE_DEPS", ".PEERDIRSELF=PREPARE", 1)
+        self.write_tree(declarations, config)
+
+        plugin = "build/plugins/nots.py"
+        source = (self.root / plugin).read_text()
+        predicate = "def _use_hermetic_node_modules(unit: ymake.Unit) -> bool:\n"
+        self.assertIn(predicate, source)
+        self.write_tree(plugin, source.replace(predicate, predicate + """\
+    if unit.get("HERMETIC_IN_THIS_VARIANT") != "yes":
+        return False
+""", 1))
+        self.package("TS_LIBRARY")
+        self.assert_hermetic_actions(AUTOCHECK, hermetic=True, build_hermetic=False, local_cli="no")
 
     def test_current_dist_defaults_and_overrides(self):
         conf = (self.root / TS_CONFIG).read_text()
