@@ -41,7 +41,6 @@ const (
 	prioRuleAddIncl         = 2
 	prioOutputAddIncl       = 3
 	yaffPluginPath          = "library/cpp/yaff/tools/protoc_plugin"
-	yabsConfRel             = "build/internal/conf/project_specific/yabs.conf"
 	declSeqBlock            = 1 << 24
 	declSeqModuleEnd        = 1 << 40
 	declSeqText             = declSeqModuleEnd - 1
@@ -4941,27 +4940,6 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 			ToolPath: event2cppToolPath,
 			Deps:     []string{strLibraryCppEventlog.string()},
 		})
-	case tokYaff:
-		conf := confProtoPlugin(fs, yabsConfRel, "YAFF")
-		plugin := parseYAFF(v, conf.namespace)
-
-		plugin.Deps = conf.deps
-
-		if !isGoModuleType(d.unit.Type) {
-			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
-		}
-
-		d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
-	case tokYaffSchema:
-		plugin := parseYAFFSchema(v)
-
-		plugin.Deps = confPluginDeps(fs, yabsConfRel, "YAFF_SCHEMA")
-
-		if !isGoModuleType(d.unit.Type) {
-			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
-		}
-
-		d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
 	case tokPyRegister:
 		reportPythonVersion(modulePath, "PY_REGISTER", env, onWarn)
 
@@ -5252,110 +5230,6 @@ func parseCPPProtoPlugin(v UnknownStmt) CppProtoPlugin {
 	}
 
 	return plugin
-}
-
-type YaffSections struct {
-	positional   []string
-	namespace    string
-	files        []string
-	experimental []string
-}
-
-func parseYAFFSections(v UnknownStmt) YaffSections {
-	var s YaffSections
-
-	section := STR(0)
-
-	for i := 0; i < len(v.Args); i++ {
-		a := v.Args[i]
-
-		switch a {
-		case kwNAMESPACE.any():
-			i++
-
-			if i >= len(v.Args) {
-				throwFmt("gen: %s NAMESPACE expects a value", v.Name)
-			}
-
-			s.namespace = v.Args[i].string()
-			markUserArg(v.Args[i])
-			section = STR(0)
-		case kwFILES.any():
-			section = kwFILES
-		case kwEXPERIMENTAL.any():
-			section = kwEXPERIMENTAL
-		default:
-			markUserArg(a)
-
-			switch section {
-			case kwFILES:
-				s.files = append(s.files, a.string())
-			case kwEXPERIMENTAL:
-				s.experimental = append(s.experimental, a.string())
-			default:
-				s.positional = append(s.positional, a.string())
-			}
-		}
-	}
-
-	return s
-}
-
-func yaffExtraOutFlag(lead string, s YaffSections) string {
-	groups := []string{
-		lead,
-		strings.Join(prefixEach("file=", s.files), ","),
-		strings.Join(prefixEach("experimental=", s.experimental), ","),
-	}
-
-	return strings.Join(groups, ",")
-}
-
-func parseYAFF(v UnknownStmt, defaultNamespace string) CppProtoPlugin {
-	s := parseYAFFSections(v)
-
-	if !slices.Contains(v.Args, kwNAMESPACE.any()) {
-		s.namespace = defaultNamespace
-	}
-
-	if len(s.positional) != 0 {
-		throwFmt("gen: YAFF got unexpected positional argument %q", s.positional[0])
-	}
-
-	return CppProtoPlugin{
-		Name:           "yaff",
-		ToolPath:       yaffPluginPath,
-		OutputSuffixes: []string{".yaff.h", ".yaff.cpp"},
-		ExtraOutFlag:   yaffExtraOutFlag("namespace="+s.namespace, s),
-	}
-}
-
-func parseYAFFSchema(v UnknownStmt) CppProtoPlugin {
-	s := parseYAFFSections(v)
-
-	if len(s.positional) < 1 {
-		throwFmt("gen: YAFF_SCHEMA expects SCHEMA_NAME, got %d positional args", len(s.positional))
-	}
-
-	schemaName := s.positional[0]
-	namespace := s.namespace
-
-	if len(s.positional) >= 2 {
-		namespace = s.positional[1]
-	}
-
-	if len(s.positional) > 2 {
-		throwFmt("gen: YAFF_SCHEMA got unexpected positional argument %q", s.positional[2])
-	}
-
-	lead := "tag=" + schemaName + ",namespace=" + namespace
-
-	return CppProtoPlugin{
-		Name:           "yaff_" + schemaName,
-		ToolPath:       yaffPluginPath,
-		OutputSuffixes: []string{"_" + schemaName + ".yaff.h", "_" + schemaName + ".yaff.cpp"},
-		ExtraOutFlag:   yaffExtraOutFlag(lead, s),
-	}
 }
 
 func moduleAssignsLang(name TOK) bool {
@@ -7073,22 +6947,13 @@ type ConfPluginKey struct {
 }
 
 func confPluginDeps(fs *Tree, confRel, macro string) []string {
-	return confProtoPlugin(fs, confRel, macro).deps
-}
-
-type ConfProtoPlugin struct {
-	deps      []string
-	namespace string
-}
-
-func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
 	key := ConfPluginKey{fs: fs, macro: macro}
 
 	if v, ok := confPluginDepsCache.Load(key); ok {
-		return v.(ConfProtoPlugin)
+		return v.([]string)
 	}
 
-	var conf ConfProtoPlugin
+	var deps []string
 
 	if fs.isFile(srcRootRel, confRel) {
 		inMacro := false
@@ -7099,10 +6964,6 @@ func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
 			switch {
 			case strings.HasPrefix(line, "macro "+macro+"("):
 				inMacro = true
-
-				if _, value, ok := strings.Cut(line, `NAMESPACE="`); ok {
-					conf.namespace, _, _ = strings.Cut(value, `"`)
-				}
 			case inMacro && line == "}":
 				inMacro = false
 			case inMacro && strings.HasPrefix(line, "CPP_PROTO_PLUGIN"):
@@ -7114,16 +6975,16 @@ func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
 							break
 						}
 
-						conf.deps = append(conf.deps, f)
+						deps = append(deps, f)
 					}
 				}
 			}
 		}
 	}
 
-	confPluginDepsCache.Store(key, conf)
+	confPluginDepsCache.Store(key, deps)
 
-	return conf
+	return deps
 }
 
 func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses) ([]ANY, []ANY) {

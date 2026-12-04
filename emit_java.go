@@ -417,6 +417,7 @@ func (ctx *GenCtx) javaRegisterProducers(jm *JavaModule, frame *ModuleFrame) {
 
 	for _, stmt := range d.runPrograms {
 		add(stmt.OUTFiles)
+		add(stmt.OUTNoAutoFiles)
 
 		if stmt.StdoutFile != nil && !stmt.StdoutNoAuto {
 			add([]ANY{*stmt.StdoutFile})
@@ -888,20 +889,22 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 	args = append(args, internAnys(d.protocFlags)...)
 	args = append(args, protoVFS.rel().any())
 
-	for _, plugin := range d.javaProtoArgs {
-		if plugin.kotlinGrpc {
+	for _, arg := range d.javaProtoArgs {
+		switch {
+		case arg.kotlinGrpc:
 			kgrpc := b.resourcePath(globals, "KOTLIN_GRPC", "/grpc_kotlin")
 
 			args = append(args, internV("--plugin=protoc-gen-kotlin_grpc=", kgrpc.string(), "/grpc_kotlin").any(), strKotlinGrpcOutBJavaOut.any())
+		case arg.tool != 0:
+			ref, bin := ctx.toolRef(jm.instance.Platform, arg.tool)
+			name := arg.value.string()
 
-			continue
+			b.deps = append(b.deps, ref)
+			b.input(bin)
+			args = append(args, internV("--plugin=protoc-gen-", name, "=", bin.string()).any(), internV("--", name, "_out=$(B)/java_out").any())
+		default:
+			args = append(args, arg.value.any())
 		}
-
-		ref, bin := ctx.toolRef(jm.instance.Platform, plugin.tool)
-
-		b.deps = append(b.deps, ref)
-		b.input(bin)
-		args = append(args, internV("--plugin=protoc-gen-", plugin.name, "=", bin.string()).any(), internV("--", plugin.name, "_out=$(B)/java_out").any())
 	}
 
 	cwd := srcRootDirVFS

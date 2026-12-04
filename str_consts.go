@@ -65,7 +65,6 @@ var (
 	kwEXCLUDE                                                                                = internStr("EXCLUDE")
 	kwEXCLUDE_TAGS                                                                           = internStr("EXCLUDE_TAGS")
 	kwEXECUTABLE                                                                             = internStr("EXECUTABLE")
-	kwEXPERIMENTAL                                                                           = internStr("EXPERIMENTAL")
 	kwEXPERIMENTAL_FORK                                                                      = internStr("EXPERIMENTAL_FORK")
 	kwEXPORTS                                                                                = internStr("EXPORTS")
 	kwEXPORT_YMAPS_PROTO                                                                     = internStr("EXPORT_YMAPS_PROTO")

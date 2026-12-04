@@ -32,20 +32,6 @@ func dedupKeepOrder(in []string) []string {
 	return out
 }
 
-func prefixEach(prefix string, items []string) []string {
-	if len(items) == 0 {
-		return nil
-	}
-
-	out := make([]string, len(items))
-
-	for i, it := range items {
-		out[i] = prefix + it
-	}
-
-	return out
-}
-
 func isTokenPrefix(p, of []string) bool {
 	if len(p) > len(of) {
 		return false

@@ -311,7 +311,7 @@ type JavaData struct {
 	srcs                   []string
 	kotlinProto            bool
 	javaProtoCommonVersion string
-	javaProtoArgs          []JavaProtoPlugin
+	javaProtoArgs          []JavaProtoArg
 	protoEnv               *javaProtoEnvironment
 	protocFlags            []string
 	protoNamespace         string
@@ -383,8 +383,8 @@ type javaTestData struct {
 	ignoreClasspathClash []string
 }
 
-type JavaProtoPlugin struct {
-	name       string
+type JavaProtoArg struct {
+	value      STR
 	tool       ARG
 	kotlinGrpc bool
 }

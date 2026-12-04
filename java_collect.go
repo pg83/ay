@@ -778,6 +778,16 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		if jm.unit.proto && nameEnv == envJavaProtoArgs {
 			// Expand the makefile escapes and defer command modifiers until peer resources are bound.
 			value = substMacroDeeply(rawText, nil, Environment{}, nil, &substPolicy{makefile: true})
+
+			// The plugin handlers emit the tool and output arguments. Keep
+			// appended protoc options in the order they were configured.
+			for i, arg := range args[1:] {
+				flag, _, hasValue := strings.Cut(arg, "=")
+
+				if hasValue && strings.HasPrefix(flag, "--") && strings.HasSuffix(flag, "_opt") {
+					d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{value: javaArgSTR(ids, i+1, arg)})
+				}
+			}
 		} else {
 			value = strings.Join(args[1:], " ")
 		}
@@ -1118,7 +1128,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwGO_GRPC_GATEWAY_V2_OPENAPI_SRCS:
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV2Options), explicit: true})
 	case kwWITH_KOTLIN_GRPC:
-		d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoPlugin{kotlinGrpc: true})
+		d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{kotlinGrpc: true})
 	case kwJAVA_PROTO_PLUGIN:
 		javaProtoPluginMacro(d, args, ids)
 	case kwPROTO_NAMESPACE:
@@ -1178,7 +1188,10 @@ func javaProtoPluginMacro(d *JavaData, args []string, ids []ANY) {
 		return
 	}
 
-	d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoPlugin{name: args[0], tool: internArgSTR(javaArgSTR(ids, 1, args[1]))})
+	d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{
+		value: javaArgSTR(ids, 0, args[0]),
+		tool:  internArgSTR(javaArgSTR(ids, 1, args[1])),
+	})
 }
 
 func javaArgSTR(ids []ANY, i int, text string) STR {
