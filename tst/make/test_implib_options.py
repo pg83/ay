@@ -13,7 +13,7 @@ IMPLIB_MACRO = re.compile(r"(?ms)^macro GENERATE_IMPLIB\([^\n]*\) \{.*?^\}")
 
 
 class ImplibOptionsTest(MakeTest):
-    def configure_implib(self, command, peer="", *, operand=CONDITIONAL_INPUT, bundle_values='"yes":"no"'):
+    def configure_implib(self, command, peer="", *, operand=CONDITIONAL_INPUT, bundle_values='"yes":"no"', definitions=""):
         path = "build/ymake.core.conf"
         core = (self.root / path).read_text()
         macro = (
@@ -26,7 +26,7 @@ class ImplibOptionsTest(MakeTest):
         )
         core, count = IMPLIB_MACRO.subn(lambda _: macro, core)
         self.assertEqual(count, 1)
-        self.write_tree(path, core)
+        self.write_tree(path, core + definitions)
 
     def implib_args(self, graph, node, tool=IMPLIB):
         self.assertIn(tool, node["inputs"])
@@ -175,6 +175,21 @@ class ImplibOptionsTest(MakeTest):
         self.assertEqual(self.implib_args(graph, bundled), [
             IMPLIB, *self.option_args(), "--library-load-name=bundled name.so", f"$(B)/{PROJECT}/libanswer.so",
         ])
+
+    def test_import_library_conditional_can_call_a_configured_command(self):
+        self.configure_implib(
+            f"{IMPLIB_TOOL} {IMPLIB_OPTIONS} $IF(${{not;empty:SONAME}} THEN $_IMPLIB_LOAD_NAME($SONAME))",
+            definitions="\nmacro _IMPLIB_LOAD_NAME(Name) {\n    .CMD=--library-load-name $Name\n}\n",
+        )
+        self.write_import_library_pair("SONAME libanswer.so.1")
+        graph = self.graph()
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        self.assertEqual(self.implib_args(graph, external), [IMPLIB, *self.option_args(), "/usr/lib/libexternal.so"])
+        self.assertEqual(self.implib_args(graph, bundled), [
+            IMPLIB, *self.option_args(), "--library-load-name", "libanswer.so.1", f"$(B)/{PROJECT}/libanswer.so",
+        ])
+        self.assert_bundle_input(graph, bundled)
 
     def test_import_library_uses_the_tool_and_order_from_the_macro_command(self):
         uri = "sbr:123456789"
