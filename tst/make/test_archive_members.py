@@ -115,6 +115,7 @@ ARCHIVE(NAME wrapped.a seed.tar)""")
         self.sources("registration.cpp", "value.cpp")
         self.library("""SRCS(GLOBAL registration.cpp)
 RUN_PYTHON3(generate.py OUT ordinary.pyplugin ordinary.o OUT_GLOBAL metadata.pyplugin registration.o global.a generated.cpp)
+RUN_PYTHON3(generate.py OUT_GLOBAL standalone.pyplugin standalone.a)
 SRCS(value.cpp)""")
         graph = self.graph(LINUX)
 
@@ -123,6 +124,9 @@ SRCS(value.cpp)""")
         self.assert_archive(graph, "libanswer.global.a", self.paths("registration.o", "registration.cpp.o", "generated.cpp.o"),
                             ("ordinary.pyplugin", "registration.cpp.o", "generated.cpp.o"), self.paths("ordinary.pyplugin"))
         self.assertNotIn(f"$(B)/{PROJECT}/OUT_GLOBAL", self.node(graph, "registration.o")["outputs"])
+        standalone = self.node(graph, "standalone.pyplugin")
+        self.assertCountEqual(standalone["outputs"], self.paths("standalone.pyplugin", "standalone.a"))
+        self.assertIn(standalone["uid"], graph["result"])
 
     def test_retried_producer_contributes_members_when_it_is_ready(self):
         self.generator()
