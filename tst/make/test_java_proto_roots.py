@@ -165,6 +165,52 @@ END()
             "-Xfriend-paths=$(FRIEND_DIR)/literal",
         ])
 
+    def test_java_proto_binds_kotlin_flags_as_command_words(self):
+        self.write("ya.make", f"""JAVA_LIBRARY(answer)
+JDK_VERSION(17)
+WITH_KOTLIN()
+SET(FLAG_PREFIX library)
+INCLUDE(flags.inc)
+SET(FLAG_PREFIX library-late)
+JAVA_SRCS(Answer.kt)
+PEERDIR({PROJECT}/schema)
+END()
+""")
+        self.write("Answer.kt", "class Answer\n")
+        self.write("schema/ya.make", f"""PROTO_LIBRARY(schema)
+SRCS(answer.proto)
+ENABLE(KOTLIN_PROTO)
+SET(FLAG_PREFIX proto)
+INCLUDE(${{ARCADIA_ROOT}}/{PROJECT}/flags.inc)
+SET(FLAG_PREFIX proto-late)
+END()
+""")
+        self.write("schema/answer.proto", 'syntax = "proto3";\nmessage Answer {}\n')
+        self.write("flags.inc", r"""KOTLINC_FLAGS(
+    -module-name
+    ${FLAG_PREFIX}-module
+    "\"-Xfriend-paths=$FLAG_PREFIX/with space\""
+)
+KOTLINC_FLAGS(-Xfriend-paths=\\$FLAG_PREFIX/late)
+""")
+
+        graph = self.graph()
+        for jar, command_arg, prefix in (
+            ("answer.jar", "/kotlin-compiler.jar", "library"),
+            ("schema/schema.jar", "/build/scripts/compile_java.py", "proto"),
+        ):
+            with self.subTest(jar=jar):
+                node = self.node(graph, jar)
+                args, = [command["cmd_args"] for command in node["cmds"]
+                         if any(arg.endswith(command_arg) for arg in command["cmd_args"])]
+                end = args.index("-jvm-target")
+                self.assertEqual(args[end - 4:end], [
+                    "-module-name",
+                    f"{prefix}-module",
+                    f"-Xfriend-paths={prefix}/with space",
+                    f"-Xfriend-paths={prefix}-late/late",
+                ])
+
     def test_java_proto_uses_cpp_variant_generated_source(self):
         self.write("ya.make", "RECURSE(java native)\n")
         self.write("java/ya.make", f"JAVA_LIBRARY(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Answer.java)\nPEERDIR({PROJECT}/schema)\nEND()\n")
