@@ -6,6 +6,13 @@ import shlex
 from tst.make.lib import MakeTest, PROJECT, TS_CONFIG, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
+LINUX = ("--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
+CHECK_OUTPUTS = ("tests/test-results/ts_test_test/meta.json", "test-results/ts_lint_lint/meta.json")
+DECLARED_ENV = 'ENV("E2E_MESSAGE=two words")\nENV(E2E_ANSWER=42)\nENV(E2E_EMPTY=)\nENV(E2E_MODE=strict)'
+DECLARED_VALUES = {"E2E_MESSAGE": "two words", "E2E_ANSWER": "42", "E2E_EMPTY": "", "E2E_MODE": "strict"}
+NOTS_PLUGIN = "build/plugins/nots.py"
+
+
 class TypescriptTests(MakeTest):
     def package(self, macros=""):
         self.write("ya.make", f"TS_PACKAGE()\n{macros}\nEND()\nRECURSE_FOR_TESTS(tests)\n")
@@ -87,68 +94,95 @@ class TypescriptTests(MakeTest):
         args = next(cmd["cmd_args"] for cmd in suite["cmds"] if "run_ts_check" in cmd["cmd_args"])
         self.assertEqual(args[args.index("--command") + 1], command)
 
-    def script_checks(self, node_version, macros):
+    def script_checks(self, version, macros=""):
         self.package(f"TS_LINT(lint)\n{macros}")
         manifest = json.loads((self.project / "package.json").read_text())
-        manifest.update(engines={"node": node_version}, scripts={"lint": "true", "test": "true"})
+        manifest.update(engines={"node": version}, scripts={"lint": "true", "test": "true"})
         self.write("package.json", json.dumps(manifest))
         self.write("tests/ya.make", f"TS_TEST_FOR({PROJECT})\nTS_TEST(test)\n{macros}\nEND()\n")
 
+    def node_version(self, needs_libatomic):
+        versions = [version for version in nodejs_catalog(self.root)["versions"]
+                    if (int(version.split(".")[0]) >= 25) == needs_libatomic]
+        if not versions:
+            self.skipTest("no matching Node.js in the configured catalog")
+        return max(versions, key=lambda version: tuple(map(int, version.split("."))))
+
     def check_plugin_calls(self):
-        plugin = ast.parse((self.root / "build/plugins/nots.py").read_text(encoding="utf-8"))
-        configure = next(node for node in plugin.body if isinstance(node, ast.FunctionDef) and node.name == "_TS_CHECK_CONFIGURE")
+        plugin = ast.parse((self.root / "build/plugins/nots.py").read_text())
+        configure = next(node for node in plugin.body
+                         if isinstance(node, ast.FunctionDef) and node.name == "_TS_CHECK_CONFIGURE")
         return {ast.unparse(node.func) for node in ast.walk(configure) if isinstance(node, ast.Call)}
 
     def suite_args(self, graph, output):
         return [arg for command in self.node(graph, output)["cmds"] for arg in command["cmd_args"]]
+
+    def suite_env(self, graph, output):
+        args = self.suite_args(graph, output)
+        entries = [args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--env"]
+        self.assertEqual(len(entries), len({key for key, _ in entries}))
+        return dict(entries)
 
     def suite_recipes(self, graph, output):
         args = self.suite_args(graph, output)
         recipes = base64.b64decode(args[args.index("--recipes") + 1]).decode()
         return [shlex.split(line) for line in recipes.splitlines() if line.strip()]
 
+    def related_paths(self, graph, output):
+        args = self.suite_args(graph, output)
+        return {arg.replace("$(SOURCE_ROOT)", "$(S)") for i, arg in enumerate(args) if i and args[i - 1] == "--test-related-path"}
+
+    def edit_plugin_function(self, name, edit):
+        plugin = (self.root / NOTS_PLUGIN).read_text()
+        function = next(node for node in ast.parse(plugin).body
+                        if isinstance(node, ast.FunctionDef) and node.name == name)
+        body = ast.get_source_segment(plugin, function)
+        updated = edit(body)
+        self.assertNotEqual(body, updated)
+        self.write_tree(NOTS_PLUGIN, plugin.replace(body, updated, 1))
+
+    def user_recipe(self, directory="recipe"):
+        self.write(f"{directory}/ya.make", f"PREBUILT_PROGRAM(recipe)\nPRIMARY_OUTPUT(${{ARCADIA_ROOT}}/{PROJECT}/{directory}/setup.sh)\nEND()\n")
+        self.write(f"{directory}/setup.sh", "#!/bin/sh\nexit 0\n")
+        (self.project / directory / "setup.sh").chmod(0o755)
+        return f"{PROJECT}/{directory}/recipe"
+
+    def test_check_quoted_env_without_libatomic(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=False), DECLARED_ENV)
+        graph = self.graph("-k", "-t", *LINUX)
+        self.assertEqual(self.suite_env(graph, CHECK_OUTPUTS[0]), DECLARED_VALUES)
+        self.assertEqual(self.suite_env(graph, CHECK_OUTPUTS[1]), {})
+
     def test_libatomic_check_env(self):
-        versions = [version for version in nodejs_catalog(self.root)["versions"] if int(version.split(".")[0]) >= 25]
-        if not versions:
-            self.skipTest("the configured catalog has no Node.js 25 or later")
-        version = max(versions, key=lambda version: tuple(map(int, version.split("."))))
-        if "NODEJS_CATALOG_PATH" in ts_resource_paths(self.root):
-            resource, suffix = "NODEJS_" + version.replace(".", "_"), "/libs"
-        else:
-            resource, suffix = "LIBATOMIC_1_2_0", ""
-        declared_env = ["E2E_ANSWER=42"] if "df.prepare_env" in self.check_plugin_calls() else []
+        self.stub_nots_builder()
+        version = self.node_version(needs_libatomic=True)
+        preserves_env = "df.prepare_env" in self.check_plugin_calls()
+        bundled = "NODEJS_CATALOG_PATH" in ts_resource_paths(self.root)
+        name, suffix = ("NODEJS_" + version.replace(".", "_"), "/libs") if bundled else ("LIBATOMIC_1_2_0", "")
+        for declared in (False, True):
+            with self.subTest(declared=declared):
+                self.script_checks(version, DECLARED_ENV if declared else "")
+                graph = self.graph("-k", "-t", *LINUX)
+                for output in CHECK_OUTPUTS:
+                    with self.subTest(output=output):
+                        env = self.suite_env(graph, output)
+                        self.assertRegex(env.pop("LD_LIBRARY_PATH", ""), rf"^\$(?:\({name}-\d+\)|\(B\)/resources/{name}){suffix}$")
+                        self.assertEqual(env, DECLARED_VALUES if declared and preserves_env else {})
 
-        self.script_checks(version, "ENV(E2E_ANSWER=42)")
-        graph = self.graph("-t", "--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
-        for output in ("test-results/ts_lint_lint/meta.json", "tests/test-results/ts_test_test/meta.json"):
-            with self.subTest(output=output):
-                args = self.suite_args(graph, output)
-                env = [args[i + 1] for i, arg in enumerate(args) if arg == "--env"]
-                lib_paths = [value for value in env if value.startswith("LD_LIBRARY_PATH=")]
-                self.assertEqual(len(lib_paths), 1, env)
-                self.assertRegex(lib_paths[0], rf"^LD_LIBRARY_PATH=\$(?:\({resource}-\d+\)|\(B\)/resources/{resource}){suffix}$")
-                self.assertEqual([value for value in env if value not in lib_paths], declared_env)
-
-    def user_recipe(self):
-        self.write("recipe/ya.make", f"PREBUILT_PROGRAM(recipe)\nPRIMARY_OUTPUT(${{ARCADIA_ROOT}}/{PROJECT}/recipe/recipe.sh)\nEND()\n")
-        self.write("recipe/recipe.sh", "#!/bin/sh\nexit 0\n")
-        (self.project / "recipe/recipe.sh").chmod(0o755)
-        return f"{PROJECT}/recipe/recipe"
-
-    def test_check_recipes_follow_module_recipes(self):
-        recipe = self.user_recipe()
-        self.script_checks(nodejs_version(self.root), f"DEPENDS({PROJECT}/recipe)\nUSE_RECIPE({recipe} --answer 42)")
-        # The plugin appends saved user recipes after its setup in the newer configuration.
+    def test_check_recipe_order(self):
+        self.stub_nots_builder()
         setup_first = "__set_append" in self.check_plugin_calls()
-        setup = ["install-node-modules", "extract-output-tars"]
-        expected = setup + ["--answer"] if setup_first else ["--answer"] + setup
-
-        graph = self.graph("-t")
-        for output in ("test-results/ts_lint_lint/meta.json", "tests/test-results/ts_test_test/meta.json"):
-            with self.subTest(output=output):
-                recipes = self.suite_recipes(graph, output)
-                self.assertEqual([args[1] for args in recipes], expected)
-                self.assertEqual(recipes[-1 if setup_first else 0], [recipe, "--answer", "42"])
+        recipe = self.user_recipe()
+        for flags, operation in (((), "install-node-modules"), (("-DAUTOCHECK=yes",), "extract-node-modules")):
+            with self.subTest(operation=operation):
+                self.script_checks(self.node_version(needs_libatomic=False), f"DEPENDS({PROJECT}/recipe)\nUSE_RECIPE({recipe} first)\nUSE_RECIPE({recipe} second)")
+                graph = self.graph("-k", "-t", *LINUX, *flags)
+                for output in CHECK_OUTPUTS:
+                    with self.subTest(output=output):
+                        commands = [args[1] for args in self.suite_recipes(graph, output)]
+                        setup = [operation, "extract-output-tars"]
+                        self.assertEqual(commands, setup + ["first", "second"] if setup_first else ["first", "second"] + setup)
 
     def test_build_and_check_share_the_configured_bootstrap(self):
         config = (self.root / TS_CONFIG).read_text()
@@ -171,6 +205,193 @@ class TypescriptTests(MakeTest):
                 self.assertEqual([(script, action) for script, action, *_ in recipes],
                                  [(f"{bootstrap}/nots-recipe", action) for action in ("install-node-modules", "extract-output-tars")])
                 self.assertIn(producer["uid"], self.node(graph, output)["deps"])
+
+    def test_equivalent_recipe_variable_assignment(self):
+        if 'user_recipes = unit.get_subst("TEST_RECIPES_VALUE").strip()' not in (self.root / NOTS_PLUGIN).read_text():
+            self.skipTest("the check plugin does not save and reset user recipes")
+        self.stub_nots_builder()
+        recipe = self.user_recipe()
+        self.script_checks(self.node_version(needs_libatomic=False), f"DEPENDS({PROJECT}/recipe)\nUSE_RECIPE({recipe} user)")
+        self.edit_plugin_function("_TS_CHECK_CONFIGURE", lambda body: body.replace(
+            'unit.set(["TEST_RECIPES_VALUE", ""])',
+            'recipes_var = "TEST_RECIPES_VALUE"\n    empty = ""\n    unit.set([recipes_var, empty])',
+        ))
+        graph = self.graph("-k", "-t", *LINUX)
+        for output in CHECK_OUTPUTS:
+            self.assertEqual([args[1] for args in self.suite_recipes(graph, output)],
+                             ["install-node-modules", "extract-output-tars", "user"])
+
+    def test_plugin_calls_follow_module_branch_and_order(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=False))
+
+        def change_order(body):
+            output_recipe = "unit.on_setup_extract_output_tars_recipe(pm.module_path)"
+            in_test_module = 'unit.get("MODDIR").endswith("/tests")'
+            body = body.replace(output_recipe, f'if not {in_test_module}:\n        {output_recipe}')
+            return body.replace("if _use_hermetic_node_modules(unit):", f'''if {in_test_module}:
+        {output_recipe}
+    if False:
+        {output_recipe}
+    if _use_hermetic_node_modules(unit):''')
+
+        self.edit_plugin_function("_TS_CHECK_CONFIGURE", change_order)
+        graph = self.graph("-k", "-t", *LINUX)
+        self.assertEqual([args[1] for args in self.suite_recipes(graph, CHECK_OUTPUTS[0])],
+                         ["extract-output-tars", "install-node-modules"])
+        self.assertEqual([args[1] for args in self.suite_recipes(graph, CHECK_OUTPUTS[1])],
+                         ["install-node-modules", "extract-output-tars"])
+
+    def test_loader_env_uses_reachable_value_assignment(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=True), DECLARED_ENV)
+
+        def replace_loader_env(body):
+            configure = ast.parse(body).body[0]
+            branch = next(node for node in configure.body if isinstance(node, ast.If)
+                          and ast.unparse(node.test) == "unit.get('_LD_LIBRARY_PATH_ARGS')")
+            return body.replace(ast.get_source_segment(body, branch), '''if unit.get("_LD_LIBRARY_PATH_ARGS"):
+        env_var = "TEST_ENV_VALUE"
+        saved = unit.get_subst(env_var)
+        if False:
+            test_env_value = df.prepare_env(saved)
+        unit.set([env_var, '"CHECK_LOADER=library override"'])
+        test_env_value = df.TestEnv.value(unit, (), {})
+        unit.set([env_var, saved])''')
+
+        self.edit_plugin_function("_TS_CHECK_CONFIGURE", replace_loader_env)
+        graph = self.graph("-k", "-t", *LINUX)
+        for output in CHECK_OUTPUTS:
+            self.assertEqual(self.suite_env(graph, output), {"CHECK_LOADER": "library override"})
+
+    def test_runtime_config_data_requires_reachable_ondata(self):
+        self.stub_nots_builder()
+        self.write("ya.make", "RECURSE(app)\n")
+        self.package_checks_with_runtime_config()
+        self.write("app/runtime.json", "{}\n")
+
+        def change_data(body):
+            calls = [node for node in ast.walk(ast.parse(body)) if isinstance(node, ast.Expr)
+                     and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "unit.ondata"]
+            if not calls:
+                self.skipTest("the check plugin does not add runtime configuration data")
+            call = ast.get_source_segment(body, calls[0])
+            return body.replace(call, f'''if False:
+            {call}
+        data_prefix = "arcadia/" + pm.module_path
+        unit.ondata([data_prefix + "/runtime.json"])''')
+
+        self.edit_plugin_function("_TS_CHECK_CONFIGURE", change_data)
+        graph = self.graph("-k", "-t", *LINUX)
+        for output in CHECK_OUTPUTS:
+            related = self.related_paths(graph, "app/" + output)
+            self.assertIn(f"$(S)/{PROJECT}/app/runtime.json", related)
+            self.assertNotIn(f"$(S)/{PROJECT}/config/hooks.mjs", related)
+
+    def test_equivalent_tool_recipe_assignment(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=False))
+        baseline = self.graph("-k", "-t", *LINUX)
+        plugin = (self.root / NOTS_PLUGIN).read_text()
+        if 'unit.set(["_NOTS_RECIPE", tool_path + "/nots-recipe"])' not in plugin:
+            self.skipTest("the tool plugin does not assign the standalone recipe path")
+        self.edit_plugin_function("_NOTS_TOOL_CONFIGURE", lambda body: body.replace(
+            'unit.set(["_NOTS_RECIPE", tool_path + "/nots-recipe"])',
+            '''recipe = f"{tool_path}/nots-recipe"
+    unit.set(["_NOTS_RECIPE", recipe])
+    if False:
+        unit.set(["_NOTS_RECIPE", tool_path + "/inactive"])''',
+        ))
+        graph = self.graph("-k", "-t", *LINUX)
+        for output in CHECK_OUTPUTS:
+            self.assertEqual(self.suite_recipes(graph, output), self.suite_recipes(baseline, output))
+
+    def test_check_dart_fields_follow_aliases(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=False), DECLARED_ENV)
+        plugin = (self.root / NOTS_PLUGIN).read_text()
+        fields = next(node for node in ast.parse(plugin).body if isinstance(node, ast.Assign)
+                      and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "TS_LINT_DART_FIELDS")
+        old_fields = ast.get_source_segment(plugin, fields)
+        self.write_tree(NOTS_PLUGIN, plugin.replace(old_fields, f'''{old_fields}
+shared_env_field = df.TestEnv.value
+TS_LINT_DART_FIELDS += (shared_env_field,)''', 1))
+        graph = self.graph("-k", "-t", *LINUX)
+        for output in CHECK_OUTPUTS:
+            self.assertEqual(self.suite_env(graph, output), DECLARED_VALUES)
+
+    def test_check_recipe_setup_calls_configured_macros(self):
+        self.stub_nots_builder()
+        self.script_checks(self.node_version(needs_libatomic=False))
+        recipe = self.user_recipe()
+        self.user_recipe("support")
+        self.write("private/runtime.txt", "settings\n")
+        conf_path = "build/conf/ts/ts_check.conf"
+        conf = (self.root / conf_path).read_text()
+        signature = "macro _SETUP_INSTALL_NODE_MODULES_RECIPE(FOR_PATH) {"
+        if signature not in conf:
+            self.skipTest("the check configuration does not own the install recipe macro")
+        start = conf.index(signature)
+        end = conf.index("\n}", start) + len("\n}")
+        replacement = f'''{signature}
+    _CHECK_RUNTIME_RECIPE($FOR_PATH {recipe} {PROJECT}/recipe {PROJECT}/support)
+}}
+
+macro _CHECK_RUNTIME_RECIPE(TARGET, SCRIPT, SUPPORT...) {{
+    USE_RECIPE($SCRIPT install-node-modules --for-path $TARGET --mode "configured mode")
+    DATA(arcadia/$TARGET/private/runtime.txt)
+    DEPENDS($SUPPORT)
+}}'''
+        self.write_tree(conf_path, conf[:start] + replacement + conf[end:])
+        graph = self.graph("-k", "-t", *LINUX)
+        support = self.node(graph, "support/recipe")
+        for output in CHECK_OUTPUTS:
+            recipes = self.suite_recipes(graph, output)
+            self.assertEqual(recipes[0], [recipe, "install-node-modules", "--for-path", PROJECT, "--mode", "configured mode"])
+            self.assertEqual(recipes[1][1:], ["extract-output-tars", PROJECT])
+            self.assertNotEqual(recipes[1][0], recipe)
+            self.assertIn(f"$(S)/{PROJECT}/private/runtime.txt", self.related_paths(graph, output))
+            self.assertIn(support["uid"], self.node(graph, output)["deps"])
+
+    def package_checks_with_runtime_config(self):
+        self.write("app/ya.make", "TS_PACKAGE()\nTS_LINT(lint)\nEND()\nRECURSE_FOR_TESTS(tests)\n")
+        self.write("app/tests/ya.make", f"TS_TEST_FOR({PROJECT}/app)\nTS_TEST(test)\nEND()\n")
+        self.write("app/package.json", json.dumps({"name": "@e2e/app", "version": "1.0.0", "scripts": {"lint": "true", "test": "true"}}))
+        self.write("app/pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+        self.write("app/src/answer.ts", "export const answer = 42;\n")
+        self.write("app/nots.yaml", "nots:\n  commonConfigPath: ../config/common.yaml\n")
+        self.write("config/common.yaml", "pnpmfile: [hooks.mjs]\n")
+        self.write("config/hooks.mjs", "export default {};\n")
+
+    def test_check_recipe_runtime_inputs(self):
+        if "common_config_inputs" not in self.check_plugin_calls():
+            self.skipTest("the check plugin does not add package manager configuration as test data")
+        self.stub_nots_builder()
+        self.write("ya.make", "RECURSE(app)\n")
+        self.package_checks_with_runtime_config()
+        cases = (
+            ((), "install-node-modules"),
+            (("-DAUTOCHECK=yes",), "extract-node-modules"),
+            (("-DTS_HERMETIC=yes",), "extract-node-modules"),
+            (("-DAUTOCHECK=yes", "-DTS_HERMETIC_NODE_MODULES=no"), "install-node-modules"),
+        )
+        for flags, operation in cases:
+            with self.subTest(flags=flags):
+                graph = self.graph("-k", "-t", *LINUX, *flags)
+                for check_output in CHECK_OUTPUTS:
+                    output = "app/" + check_output
+                    with self.subTest(output=output):
+                        recipes = self.suite_recipes(graph, output)
+                        self.assertEqual([args[1] for args in recipes], [operation, "extract-output-tars"])
+                        if operation == "extract-node-modules":
+                            self.assertIn("node_modules.layer", recipes[0])
+                            self.assertIn("--squashfs-tools-path", recipes[0])
+                        else:
+                            related = self.related_paths(graph, output)
+                            expected = {f"$(S)/{PROJECT}/config/common.yaml", f"$(S)/{PROJECT}/config/hooks.mjs", f"$(S)/{PROJECT}/app/nots.yaml"}
+                            expected.update("$(S)/devtools/frontend_build_platform/nots/tier0-settings/src/" + name
+                                            for name in ("settings.yaml", "settings.schema.json", "pnpmfile.mjs"))
+                            self.assertLessEqual(expected, related)
 
     def test_legacy_jest_recipes_run_after_setup(self):
         self.require_legacy_ts_module("TS_TEST_JEST_FOR")
