@@ -1808,7 +1808,13 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 			text = internStr(env.subst(text.string(), nil, nil))
 		}
 
-		d.bodyDirCall(ctx, modulePath, kind, language, call.name, call.macro, platform.conf.state.macroArgs(text), env, onWarn, platform)
+		args := platform.conf.state.macroArgs(text)
+		name := platform.conf.program.specializeCall(call.name, args)
+		if dirStatement(name) {
+			d.bodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform)
+		} else if platform.conf.program.expandBodies.has(uint32(name)) {
+			d.bodyDirCall(ctx, modulePath, kind, language, name, platform.conf.alias(name), args, env, onWarn, platform)
+		}
 	}
 }
 
@@ -1821,8 +1827,8 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 
 			if dirStatement(callee) {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
-			} else if nested := platform.conf.alias(callee); nested != nil && nested.dirs {
-				d.bodyDirCall(ctx, modulePath, kind, language, callee, nested, args, env, onWarn, platform)
+			} else if platform.conf.program.expandBodies.has(uint32(callee)) {
+				d.bodyDirCall(ctx, modulePath, kind, language, callee, platform.conf.alias(callee), args, env, onWarn, platform)
 			}
 		})
 

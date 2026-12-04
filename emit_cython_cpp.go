@@ -6,10 +6,6 @@ import (
 )
 
 var (
-	cythonSourceDispatch       = internStr("_SRC")
-	cythonSourceExtension      = internStr("pyx")
-	cythonSourceSpecialization = confSpecializationName(cythonSourceDispatch, cythonSourceExtension.string())
-
 	cythonCppKV          = KV{P: pkCY, PC: pcYellow}
 	cythonPy2SysIncludes = []VFS{contribToolsCythonPy2CythonIncludes}
 	cythonPy3SysIncludes = []VFS{contribToolsCythonCythonIncludes}
@@ -174,28 +170,6 @@ func bindCythonTool(env Environment, run string) *CythonToolCommand {
 		args:   configuredCompilerFlags(command[tool.end:]+" $CYTHON_OPTIONS", env),
 		suffix: env.string(internEnv("CYTHON_SUFFIX")),
 	}
-}
-
-func (pm *IncludeParserManager) cythonSourceSpecialization(root *ConfFile, program *confProgram) *ConfMacro {
-	body := program.macros[cythonSourceSpecialization]
-
-	if body == nil || !body.dirs {
-		return nil
-	}
-
-	first := pm.confFirstMacroArg(root, cythonSourceDispatch)
-
-	if first == 0 {
-		return nil
-	}
-
-	// SRC calls the specialized body with the extension as the first argument
-	// of the generic signature. SRCS only reaches the specialized command.
-	macro := *body
-
-	macro.sig.positional = append([]STR{first}, body.sig.positional...)
-
-	return &macro
 }
 
 func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {

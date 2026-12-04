@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -96,9 +97,15 @@ type ConfStmt struct {
 	op     ConfOp
 }
 
-type ConfMacroDeclaration struct {
+type confMacroFormal struct {
 	name     STR
 	firstArg STR
+}
+
+type confMacroSpecialization struct {
+	macro   STR
+	pattern ANY
+	name    STR
 }
 
 type ConfFile struct {
@@ -108,7 +115,6 @@ type ConfFile struct {
 	branches []ConfBranch
 	stmts    []ConfStmt
 	macros   map[STR]*ConfMacro
-	declared []ConfMacroDeclaration
 	modules  []confModuleDefinition
 	variants map[string][]string
 	calls    map[STR][]string
@@ -118,6 +124,9 @@ type ConfFile struct {
 	selfPeer map[STR][]string
 	aliases  map[STR]map[STR]STR
 	limits   map[STR]*confMacroLimits
+
+	emptyFormals    []confMacroFormal
+	specializations []confMacroSpecialization
 
 	callNames  []string
 	callsGuard string
@@ -587,24 +596,6 @@ func (pm *IncludeParserManager) confFile(rel string) *ConfFile {
 	pm.cache.confFiles.put(key, f)
 
 	return f
-}
-
-func (pm *IncludeParserManager) confFirstMacroArg(f *ConfFile, name STR) STR {
-	for _, decl := range f.declared {
-		if decl.name == name {
-			return decl.firstArg
-		}
-	}
-
-	for _, stmt := range f.stmts {
-		if stmt.name == 0 {
-			if first := pm.confFirstMacroArg(pm.confFile(stmt.value), name); first != 0 {
-				return first
-			}
-		}
-	}
-
-	return 0
 }
 
 func appendCondOperators(dst []byte, expr string) []byte {
@@ -1078,6 +1069,12 @@ type confProgram struct {
 	commands    map[string]*confCommand
 	commandVars map[string]bool
 	lintersOK   map[STR]bool
+
+	emptyFormals    map[STR]STR
+	specializations map[STR]map[ANY]STR
+	expandBodies    BitSet
+	guardBodies     BitSet
+	dispatchCalls   BitSet
 }
 
 type confCommand struct {
@@ -1088,10 +1085,8 @@ type confCommand struct {
 
 type confTables struct {
 	state       *ConfState
-	macros      map[STR]*ConfMacro
-	inits       map[STR]*ConfMacro
+	program     *confProgram
 	source      []ConfStmtRef
-	files       []*ConfFile
 	byVariable  DenseMap[ENV, []ENV]
 	byTarget    DenseMap[ENV, []ConfStmtRef]
 	targetReads DenseMap[ENV, []ENV]
@@ -1100,12 +1095,15 @@ type confTables struct {
 	variants    DenseMap[STR, []ConfVariant]
 	peers       DenseMap[STR, []confPeerVariant]
 	moduleCount int
-	lintersOK   map[STR]bool
 	errors      []string
 }
 
 func (t *confTables) matches(program *confProgram) bool {
-	if !slices.Equal(t.files, program.tableFiles) {
+	if t.program == program {
+		return true
+	}
+
+	if !slices.Equal(t.program.tableFiles, program.tableFiles) {
 		return false
 	}
 
@@ -1121,7 +1119,10 @@ func (t *confTables) matches(program *confProgram) bool {
 		}
 	}
 
-	return i == len(t.source)
+	return i == len(t.source) &&
+		slices.Equal(t.program.expandBodies.words.s, program.expandBodies.words.s) &&
+		slices.Equal(t.program.dispatchCalls.words.s, program.dispatchCalls.words.s) &&
+		maps.Equal(t.program.inits, program.inits)
 }
 
 func (s *ConfState) tablesFor(program *confProgram) *confTables {
@@ -1131,7 +1132,7 @@ func (s *ConfState) tablesFor(program *confProgram) *confTables {
 		}
 	}
 
-	t := &confTables{state: s, files: program.tableFiles, macros: program.macros, inits: program.inits, lintersOK: program.lintersOK}
+	t := &confTables{state: s, program: program}
 
 	for _, r := range program.stmts {
 		if r.stmt.branch != 0 {
@@ -1160,6 +1161,14 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 
 	for name, macro := range f.macros {
 		p.macros[name] = macro
+	}
+
+	for _, formal := range f.emptyFormals {
+		p.addEmptyFormal(formal.name, formal.firstArg)
+	}
+
+	for _, specialization := range f.specializations {
+		p.addSpecialization(specialization.macro, specialization.pattern, specialization.name)
 	}
 
 	for name, command := range f.commands {
@@ -1207,8 +1216,16 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		p.tableFiles = append(p.tableFiles, imported.tableFiles...)
 
 		for name, macro := range imported.macros {
-			if previous, ok := p.macros[name]; !ok || previous != nil {
-				p.macros[name] = macro
+			p.macros[name] = macro
+		}
+
+		for name, first := range imported.emptyFormals {
+			p.addEmptyFormal(name, first)
+		}
+
+		for macro, specializations := range imported.specializations {
+			for pattern, name := range specializations {
+				p.addSpecialization(macro, pattern, name)
 			}
 		}
 
@@ -1232,12 +1249,80 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		p.tableFiles = append(p.tableFiles, f)
 	}
 
-	p.markMacroBodies()
-	p.markCommandVars()
-
 	f.program = p
 
 	return p
+}
+
+func (p *confProgram) addEmptyFormal(name, first STR) {
+	if p.emptyFormals == nil {
+		p.emptyFormals = map[STR]STR{}
+	}
+
+	p.emptyFormals[name] = first
+}
+
+func (p *confProgram) addSpecialization(macro STR, pattern ANY, name STR) {
+	if p.specializations == nil {
+		p.specializations = map[STR]map[ANY]STR{}
+	}
+
+	versions := p.specializations[macro]
+
+	if versions == nil {
+		versions = map[ANY]STR{}
+		p.specializations[macro] = versions
+	}
+
+	versions[pattern] = name
+}
+
+func (p *confProgram) bindSpecializations() {
+	// A file can contain specializations whose generic declaration comes
+	// from another file. Resolve signatures against the assembled program.
+	for name, versions := range p.specializations {
+		generic := p.macros[name]
+
+		for _, key := range versions {
+			if body := p.macros[key]; body != nil {
+				bound := *body
+
+				if generic != nil {
+					bound.sig.positional = generic.sig.positional
+					bound.sig.vararg = generic.sig.vararg
+				} else if first := p.emptyFormals[name]; first != 0 {
+					bound.sig.positional = append([]STR{first}, body.sig.positional...)
+				}
+
+				p.macros[key] = &bound
+			}
+		}
+
+		if command := p.commands[name.string()]; command != nil && command.cmd != "" {
+			// Upstream moves the generic command to the wildcard pattern.
+			// That pattern carries the command, with no macro body to expand.
+			fallback := internV(name.string(), "*")
+
+			versions[str5.any()] = fallback
+			p.macros[fallback] = nil
+		}
+	}
+}
+
+func (p *confProgram) specializeCall(name STR, args []ANY) STR {
+	if len(args) != 0 {
+		if versions := p.specializations[name]; versions != nil {
+			if body := versions[args[0]]; body != 0 {
+				return body
+			}
+
+			if fallback := versions[str5.any()]; fallback != 0 {
+				return fallback
+			}
+		}
+	}
+
+	return name
 }
 
 func (p *confProgram) markCommandVars() {
@@ -1301,43 +1386,83 @@ func scanCommandRefs(text string, visit func(ident string, call bool)) {
 }
 
 func (p *confProgram) markMacroBodies() {
-	var policyBodies []*ConfMacro
+	var policyBodies []STR
 
-	for _, macro := range p.macros {
+	for name, macro := range p.macros {
 		if macro == nil {
 			continue
 		}
 
 		dirs, policy := false, false
 
-		for i := range macro.calls {
-			call := &macro.calls[i]
-
-			call.macro = p.macros[call.name]
+		for _, call := range macro.calls {
 			dirs = dirs || dirStatement(call.name)
 			policy = policy || call.name == strPeerPolicy
 		}
 
-		macro.dirs, macro.peerPolicy = dirs, policy
+		if dirs {
+			p.expandBodies.add(uint32(name))
+		}
+
+		if macro.conditions {
+			p.guardBodies.add(uint32(name))
+		}
 
 		if policy {
-			policyBodies = append(policyBodies, macro)
+			policyBodies = append(policyBodies, name)
 		}
 	}
 
 	for grown := true; grown; {
 		grown = false
 
-		for _, macro := range p.macros {
-			if macro == nil || macro.dirs {
+		for name, versions := range p.specializations {
+			if p.dispatchCalls.has(uint32(name)) {
 				continue
 			}
 
-			for _, call := range macro.calls {
-				if nested := call.macro; nested != nil && nested.dirs {
-					macro.dirs, grown = true, true
+			// A guard on a generic macro is also argument-dependent: a
+			// specialization can replace the generic body with an empty one.
+			needsArgs := p.guardBodies.has(uint32(name))
+			if !needsArgs {
+				for _, body := range versions {
+					if p.expandBodies.has(uint32(body)) || p.guardBodies.has(uint32(body)) {
+						needsArgs = true
 
+						break
+					}
+				}
+			}
+
+			if needsArgs {
+				p.dispatchCalls.add(uint32(name))
+				grown = true
+			}
+		}
+
+		for name, macro := range p.macros {
+			if macro == nil {
+				continue
+			}
+
+			expands := p.expandBodies.has(uint32(name))
+			guards := p.guardBodies.has(uint32(name))
+
+			for _, call := range macro.calls {
+				if expands && guards {
 					break
+				}
+
+				if !expands && p.callNeedsExpansion(call.name) {
+					p.expandBodies.add(uint32(name))
+					expands = true
+					grown = true
+				}
+
+				if !guards && p.guardBodies.has(uint32(call.name)) {
+					p.guardBodies.add(uint32(name))
+					guards = true
+					grown = true
 				}
 			}
 		}
@@ -1348,30 +1473,57 @@ func (p *confProgram) markMacroBodies() {
 	}
 }
 
-func (p *confProgram) markPeerPolicyCallers(pending []*ConfMacro) {
-	callers := map[*ConfMacro][]*ConfMacro{}
+func (p *confProgram) markPeerPolicyCallers(pending []STR) {
+	callers := map[STR][]STR{}
 
-	for _, macro := range p.macros {
-		if macro == nil || macro.peerPolicy {
+	for name, macro := range p.macros {
+		if macro == nil {
 			continue
 		}
 
 		for _, call := range macro.calls {
-			if nested := call.macro; nested != nil {
-				callers[nested] = append(callers[nested], macro)
+			if p.macros[call.name] != nil {
+				callers[call.name] = append(callers[call.name], name)
+			}
+
+			for _, body := range p.specializations[call.name] {
+				if p.macros[body] != nil {
+					callers[body] = append(callers[body], name)
+				}
 			}
 		}
 	}
 
-	// Walk back from policy bodies so each reachable caller is marked once, even in a cycle.
+	// An imported body can have different callees in another program.
+	mark := func(name STR) bool {
+		macro := p.macros[name]
+
+		if macro.peerPolicy {
+			return false
+		}
+
+		bound := *macro
+		bound.peerPolicy = true
+		p.macros[name] = &bound
+
+		return true
+	}
+
+	for _, name := range pending {
+		mark(name)
+	}
+
 	for i := 0; i < len(pending); i++ {
 		for _, caller := range callers[pending[i]] {
-			if !caller.peerPolicy {
-				caller.peerPolicy = true
+			if mark(caller) {
 				pending = append(pending, caller)
 			}
 		}
 	}
+}
+
+func (p *confProgram) callNeedsExpansion(name STR) bool {
+	return p.expandBodies.has(uint32(name)) || p.dispatchCalls.has(uint32(name))
 }
 
 func (t *confTables) build() {
@@ -1385,7 +1537,7 @@ func (t *confTables) build() {
 	var counts DenseMap[ENV, int]
 	var dependencies []confDependency
 
-	for _, file := range t.files {
+	for _, file := range t.program.tableFiles {
 		if seen[file] {
 			continue
 		}
@@ -1671,8 +1823,7 @@ func (t *confTables) bodyDirs(module *confModule) []ConfMacroCall {
 			case dirStatement(call.name):
 				dirs = append(dirs, call)
 			default:
-				if macro := t.macros[call.name]; macro != nil && macro.dirs {
-					call.macro = macro
+				if t.program.callNeedsExpansion(call.name) {
 					dirs = append(dirs, call)
 				}
 			}
@@ -1913,7 +2064,7 @@ func (t *confTables) orderVariants(owner string, variants []ConfVariant, selfPee
 }
 
 func (t *confTables) varSteps(name STR, depth int) bool {
-	macro := t.inits[name]
+	macro := t.program.inits[name]
 
 	if macro == nil || depth > 8 {
 		return false
@@ -1986,7 +2137,7 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 		return append(out, confInitStep{variable: internEnv(words[0]), value: value, appended: true, original: true, expand: strings.IndexByte(value.string(), '$') >= 0}), true
 	}
 
-	macro := t.inits[name]
+	macro := t.program.inits[name]
 
 	if macro == nil || depth > 8 {
 		return out, false
@@ -2149,7 +2300,6 @@ type Conf struct {
 	noCommandDirs BitSet
 	argMemo       map[STR][]*confArgsMemo
 	argVolatile   map[STR]bool
-	cythonSrcBody *ConfMacro
 }
 
 type confArgsMemo struct {
@@ -2205,12 +2355,8 @@ func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
 
 	macro, present := c.program.macros[name]
 
-	if present && macro == nil {
-		return confStatementKey{name: name, multi: true}, true
-	}
-
 	if macro == nil {
-		return confStatementKey{name: name}, true
+		return confStatementKey{name: name, multi: present || c.program.specializations[name] != nil}, true
 	}
 
 	if depth < confMacroCallStackSize {
@@ -2271,6 +2417,13 @@ type confRecalc struct {
 
 func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment) *Conf {
 	program := pm.confProgram(root, nil)
+
+	if program.commandVars == nil {
+		program.bindSpecializations()
+		program.markMacroBodies()
+		program.markCommandVars()
+	}
+
 	stmts := program.stmts
 	scratch := pm.cache.conf
 
@@ -2368,7 +2521,6 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
 
 	c.sysinclList = strings.Fields(env.expandVariable(env.string(envSYSINCL)))
-	c.cythonSrcBody = pm.cythonSourceSpecialization(root, program)
 
 	tables.byTarget.idx.each(func(key, _ uint32) {
 		c.inherited.put(ENV(key), confStringBinding(platformEnv, ENV(key)))
@@ -2902,9 +3054,8 @@ type ConfMacroSignature struct {
 }
 
 type ConfMacroCall struct {
-	name  STR
-	args  STR
-	macro *ConfMacro
+	name STR
+	args STR
 }
 
 type ConfMacro struct {
@@ -2912,7 +3063,6 @@ type ConfMacro struct {
 	sig        ConfMacroSignature
 	calls      []ConfMacroCall
 	conditions bool
-	dirs       bool
 	peerPolicy bool
 	command    bool
 	foreach    bool
@@ -2947,8 +3097,7 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		throwFmt("conf: %s: malformed macro header %q", f.rel, header)
 	}
 
-	sig, specialization := f.state.parseMacroSignature(f.rel, params)
-	specialized := specialization != ""
+	sig, specialization, specialized := f.state.parseMacroSignature(f.rel, params)
 	key := internStr(strings.TrimSpace(name))
 	calls := body.calls
 
@@ -2956,15 +3105,11 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		f.lintersOK = append(f.lintersOK, key)
 	}
 
-	if !specialized && len(sig.positional) != 0 {
-		f.declared = append(f.declared, ConfMacroDeclaration{key, sig.positional[0]})
-	}
-
 	if body.cmd != "" || body.peerdir != "" || body.addincl != "" {
 		command := key.string()
 
 		if specialized {
-			command += ":" + strings.Trim(specialization, `"`)
+			command += ":" + specialization.string()
 		}
 
 		if f.commands == nil {
@@ -2990,7 +3135,16 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		calls = append(calls[:len(calls):len(calls)], ConfMacroCall{name: kwSET, args: internV(param, " $", param)})
 	}
 
-	if !specialized && len(calls) == 0 && !body.conditions && !body.command && !body.foreach {
+	if specialized {
+		name := confSpecializationName(key, specialization.string())
+
+		f.specializations = append(f.specializations, confMacroSpecialization{key, specialization, name})
+		key = name
+	} else if len(calls) == 0 && !body.conditions && !body.command && !body.foreach {
+		if len(sig.positional) != 0 {
+			f.emptyFormals = append(f.emptyFormals, confMacroFormal{key, sig.positional[0]})
+		}
+
 		return
 	}
 
@@ -2998,19 +3152,14 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		f.macros = map[STR]*ConfMacro{}
 	}
 
-	if specialized {
+	if specialized && len(calls) == 0 && !body.conditions {
+		// A command-only specialization still displaces the generic body.
 		f.macros[key] = nil
-
-		if len(calls) != 0 {
-			name := confSpecializationName(key, strings.Trim(specialization, `"`))
-
-			f.macros[name] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals}
-		}
 
 		return
 	}
 
-	if _, ok := f.macros[key]; !ok {
+	if _, ok := f.macros[key]; specialized || !ok {
 		f.macros[key] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals, conditions: body.conditions, command: body.command, foreach: body.foreach, guard: internEnv("env" + key.string())}
 	}
 }
@@ -3056,16 +3205,24 @@ func (body *confMacroBody) addLine(line string) {
 	}
 }
 
-func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignature, specialization string) {
+func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignature, specialization ANY, specialized bool) {
 	split := splitConfMacroParams(params, s.params[:0])
 
 	defer func() { s.params = split[:0] }()
 
-	for _, param := range split {
+	for i, param := range split {
 		if strings.HasPrefix(param, `"`) {
-			if specialization == "" {
-				specialization = param
+			if i != 0 {
+				throwFmt("conf: %s: only the first macro parameter can be specialized", rel)
 			}
+
+			value, tail := cutConfQuoted(rel, param)
+
+			if tail != "" || value == "*" {
+				throwFmt("conf: %s: malformed macro specialization %q", rel, param)
+			}
+
+			specialization, specialized = internStr(value).any(), true
 
 			continue
 		}
@@ -3138,17 +3295,22 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 		}
 	}
 
-	return sig, specialization
+	return sig, specialization, specialized
 }
 
 func splitConfMacroParams(params string, out []string) []string {
 	quoted, start := false, 0
 
 	for i := 0; i <= len(params); i++ {
+		if i < len(params) && quoted && params[i] == '\\' && i+1 < len(params) {
+			i++
+
+			continue
+		}
+
 		if i < len(params) && params[i] == '"' {
 			quoted = !quoted
 		}
-
 		if i == len(params) || params[i] == ',' && !quoted {
 			if param := strings.TrimSpace(params[start:i]); param != "" {
 				out = append(out, param)
@@ -3375,11 +3537,12 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 }
 
 func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, handled bool, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
-	macro := platform.conf.alias(v.Raw)
+	program := platform.conf.program
+	macro, declared := program.macros[v.Raw]
 
 	switch {
 	case macro != nil:
-	case handled:
+	case handled || declared:
 		return
 	case v.Name == tokInvalid:
 		w := Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q is not in the modelled set (line %d); skipped", modulePath, v.Raw.string(), v.Line)}
@@ -3397,10 +3560,10 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		return
 	}
 
-	cythonSource := platform.conf.cythonSrcBody
-
-	if handled && !macro.dirs && !macro.peerPolicy && (cythonSource == nil || v.Name != tokSrc) {
-		d.deferBodyGuards(platform, macro, 0)
+	if handled && !program.expandBodies.has(uint32(v.Raw)) && !macro.peerPolicy {
+		if program.guardBodies.has(uint32(v.Raw)) {
+			d.deferBodyGuards(platform, macro, 0)
+		}
 
 		return
 	}
@@ -3417,12 +3580,6 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		}
 
 		if handled && !baseMacro(name) && !dirStatement(name) {
-			if cythonSource != nil && name == cythonSourceDispatch && len(args) != 0 && args[0] == cythonSourceExtension.any() {
-				d.bodyDirCall(ctx, modulePath, kind, language, name, cythonSource, args, env, onWarn, platform)
-
-				return
-			}
-
 			d.deferGuard(platform, name)
 			expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, true, env, d, onWarn, platform)
 
@@ -3450,10 +3607,11 @@ func (d *ModuleData) deferBodyGuards(platform *Platform, macro *ConfMacro, depth
 			continue
 		}
 
-		d.deferGuardOf(platform, call.name, call.macro)
+		nested := platform.conf.alias(call.name)
+		d.deferGuardOf(platform, call.name, nested)
 
-		if call.macro != nil {
-			d.deferBodyGuards(platform, call.macro, depth+1)
+		if nested != nil {
+			d.deferBodyGuards(platform, nested, depth+1)
 		}
 	}
 }
@@ -3529,7 +3687,7 @@ func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, dept
 			}
 		}
 
-		visit(call.name, args)
+		visit(c.program.specializeCall(call.name, args), args)
 	}
 }
 
@@ -3765,7 +3923,7 @@ func (c *Conf) confErrors() []string {
 }
 
 func (c *Conf) allowedInLintersMake(name STR) bool {
-	return c.tables.lintersOK[name]
+	return c.program.lintersOK[name]
 }
 
 func (c *Conf) callsMacro(module *confModule, verdict *int8, name STR) bool {
