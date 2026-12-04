@@ -1878,6 +1878,7 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 		})
 
+		call.Expanded = true
 		platform.conf.setGuard(env, macro, &d.setVars)
 	} else if name == strNotsToolConfigure && d.nots != nil {
 		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
