@@ -101,11 +101,8 @@ func (s *EnvStore) settle(e ENV) {
 
 			ranges := s.textInputs[e]
 
-			if text := bytesString(buf); vfsHasPrefix(text) {
-				Environment{s: s}.setVFS(e, intern(text))
-			} else {
-				Environment{s: s}.setStrID(e, internBytes(buf))
-			}
+			// A joined value can start with a rooted path and contain several arguments.
+			Environment{s: s}.setStrID(e, internBytes(buf))
 
 			if ranges != nil {
 				s.textInputs[e] = ranges
@@ -167,7 +164,7 @@ func (e Environment) appendANYs(id ENV, args []ANY) {
 		if len(args) == 1 {
 			e.setFromANY(id, args[0])
 		} else {
-			e.setFromSTR(id, joinAnysSTR(args, " "))
+			e.setStrID(id, joinAnysSTR(args, " "))
 		}
 
 		return
