@@ -171,6 +171,7 @@ var (
 	envGoFmtAddCheck                          = internEnv("_GO_FMT_ADD_CHECK")
 	envGoFmtAllowSkip                         = internEnv("_GO_FMT_ALLOW_SKIP")
 	envGoPackageOverride                      = internEnv("_GO_PACKAGE_VALUE")
+	envGoProtoGenPlugins                      = internEnv("GO_PROTO_GEN_PLUGINS")
 	envGoRos                                  = internEnv("GO_ROS")
 	envGoVetAddCheck                          = internEnv("_GO_VET_ADD_CHECK")
 	envGoVetLintConfigs                       = internEnv("_GO_VET_LINT_CONFIGS")

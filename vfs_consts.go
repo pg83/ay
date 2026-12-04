@@ -104,7 +104,6 @@ var (
 	linkOScriptVFS                           = source("build/scripts/link_o.py")
 	linkSbomScriptVFS                        = source("build/internal/scripts/link_sbom.py")
 	lldToolchainSbomVFS                      = build("build/platform/lld/toolchain.component.sbom")
-	mapsDocProto                             = source("maps/doc/proto")
 	mapsDocProtoBuild                        = build("maps/doc/proto")
 	mergeFilesVFS                            = source("build/scripts/merge_files.py")
 	mergeProtosrcVFS                         = source("build/scripts/merge_protosrc.py")

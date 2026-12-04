@@ -241,7 +241,6 @@ var (
 	kwWITH_YA_1931                                                                           = internStr("WITH_YA_1931")
 	kwYQL_UDF_CONTRIB                                                                        = internStr("YQL_UDF_CONTRIB")
 	kwYQL_UDF_YDB                                                                            = internStr("YQL_UDF_YDB")
-	mapsDocProtoNS                                                                           = internStr("maps/doc/proto")
 	moduleLangTokenAgnostic                                                                  = internStr("AGNOSTIC")
 	moduleLangTokenCpp                                                                       = internStr("CPP")
 	moduleLangTokenPy2                                                                       = internStr("PY2")

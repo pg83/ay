@@ -1549,7 +1549,7 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
-	if isGoModuleType(d.unit.Type) || d.nots != nil && d.nots.Kind == tokProtoLibrary {
+	if d.nots != nil && d.nots.Kind == tokProtoLibrary {
 		d.grpc = env.bool(envGrpcEnabled)
 	}
 
@@ -4452,8 +4452,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		if len(v.Args) == 0 {
 			throwFmt("gen: PROTO_NAMESPACE expects at least 1 argument")
 		}
-
-		d.protoNamespace = ptr(v.Args[len(v.Args)-1])
+		return false
 	case tokUseSdcMeta:
 
 		d.setVars.set(strUSE_SDC_META, strYes)
@@ -4461,9 +4460,6 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 		d.setVars.set(str_GO_PACKAGE_VALUE, v.Args[0].str())
 		env.setStringID(envGoPackageOverride, v.Args[0].str())
-	case tokExportYmapsProto:
-		d.protoNamespace = ptr(mapsDocProtoNS.any())
-		d.protoAddInclGlobal = append(d.protoAddInclGlobal, mapsDocProto)
 	case tokYmapsSproto:
 		if env.bool(envGO_PROTO) {
 			break
