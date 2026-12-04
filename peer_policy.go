@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -19,19 +20,21 @@ const (
 )
 
 type PeerPolicyPattern struct {
-	prefix   string
-	prefixes []string
-	contains string
-	re       *regexp.Regexp
-	exact    bool
-	suffix   bool
-	invalid  bool
+	prefix         string
+	prefixes       []string
+	contains       string
+	re             *regexp.Regexp
+	exact          bool
+	suffix         bool
+	invalid        bool
+	searchPrefixes bool
 }
 
 func literalPrefixes(re *syntax.Regexp) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
-		if re.Flags&syntax.FoldCase != 0 {
+		// The regexp can match an invalid UTF-8 byte as a replacement rune.
+		if re.Flags&syntax.FoldCase != 0 || slices.Contains(re.Rune, utf8.RuneError) {
 			return nil
 		}
 
@@ -53,10 +56,17 @@ func literalPrefixes(re *syntax.Regexp) []string {
 
 		return out
 	case syntax.OpConcat:
-		head := literalPrefixes(re.Sub[0])
+		parts := re.Sub
 
-		if len(head) == 1 && len(re.Sub) > 1 && (re.Sub[0].Op == syntax.OpLiteral || re.Sub[0].Op == syntax.OpCapture && re.Sub[0].Sub[0].Op == syntax.OpLiteral) {
-			if tail := literalPrefixes(&syntax.Regexp{Op: syntax.OpConcat, Sub: re.Sub[1:]}); len(tail) > 0 {
+		if len(parts) > 1 && parts[0].Op == syntax.OpBeginText {
+			parts = parts[1:]
+		}
+
+		first := parts[0]
+		head := literalPrefixes(first)
+
+		if len(head) == 1 && len(parts) > 1 && (first.Op == syntax.OpLiteral || first.Op == syntax.OpCapture && first.Sub[0].Op == syntax.OpLiteral) {
+			if tail := literalPrefixes(&syntax.Regexp{Op: syntax.OpConcat, Sub: parts[1:]}); len(tail) > 0 {
 				for i := range tail {
 					tail[i] = head[0] + tail[i]
 				}
@@ -129,11 +139,15 @@ func peerPolicyPattern(pattern string) PeerPolicyPattern {
 
 	compiled := PeerPolicyPattern{re: re}
 
-	if parsed, err := syntax.Parse(anchored, syntax.Perl); err == nil && parsed.Op == syntax.OpConcat && parsed.Sub[0].Op == syntax.OpBeginText {
-		for _, prefix := range literalPrefixes(&syntax.Regexp{Op: syntax.OpConcat, Sub: parsed.Sub[1:]}) {
-			if prefix != "" {
-				compiled.prefixes = append(compiled.prefixes, prefix)
-			}
+	if parsed, err := syntax.Parse(anchored, syntax.Perl); err == nil {
+		switch {
+		case parsed.Op == syntax.OpConcat && parsed.Sub[0].Op == syntax.OpBeginText:
+			compiled.prefixes = literalPrefixes(parsed)
+		case parsed.Op == syntax.OpAlternate:
+			// A top-level alternative can start anywhere in the directory.
+			// Use its literals to rule out matches before running the regexp.
+			compiled.prefixes = literalPrefixes(parsed)
+			compiled.searchPrefixes = len(compiled.prefixes) > 0
 		}
 	}
 
@@ -150,6 +164,14 @@ func (p PeerPolicyPattern) matches(dir string) bool {
 		return strings.HasSuffix(dir, p.contains)
 	case p.contains != "":
 		return strings.Contains(dir, p.contains)
+	case p.searchPrefixes:
+		for _, prefix := range p.prefixes {
+			if strings.Contains(dir, prefix) {
+				return p.re.MatchString(dir)
+			}
+		}
+
+		return false
 	}
 
 	return strings.HasPrefix(dir, p.prefix) && (p.re == nil || p.re.MatchString(dir))
@@ -210,7 +232,7 @@ func (b *peerPolicySideBuilder) place(index int, pattern PeerPolicyPattern) {
 		k := b.key(pattern.prefix)
 
 		b.exact[k] = append(b.exact[k], index)
-	case pattern.re != nil && len(pattern.prefixes) > 0:
+	case len(pattern.prefixes) > 0 && !pattern.searchPrefixes:
 		for _, prefix := range pattern.prefixes {
 			k := b.key(prefix)
 
