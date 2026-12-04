@@ -164,7 +164,7 @@ func (s *IncludeScanner) putClosure(v VFS, cl Closure) {
 }
 
 func (s *IncludeScanner) cachedChildren(v VFS) ([]VFS, bool) {
-	return s.codegen.files.DenseMap2.get1(v)
+	return s.codegen.files.cachedPaths(v)
 }
 
 func (s *IncludeScanner) putChildren(v VFS, children []VFS, diagnostics []IncludeDiagnostic) ScannedChildren {
@@ -1373,13 +1373,12 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 		canIndex = canRelFilter(first, target) && !strings.Contains(target, "/./") && !strings.Contains(target, "//")
 	}
 
-	if canIndex {
-		idx := sc.cfg.ri
+	if canIndex && len(sc.cfg.ownAddIncl)+len(sc.cfg.peerAddInclSet) > 0 {
+		idx := s.parsers.includeSearchIndex(sc.cfg)
 
 		if idx.indexable {
 			bestRank := resolveNoRank
-
-			var bestAddincl VFS
+			var bestAddincl, bestSource VFS
 
 			cands, _ := s.parsers.addinclIndex.get(targetID)
 
@@ -1387,6 +1386,23 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 				if rp := idx.rank.get(uint64(a)); rp != nil && int(*rp) < bestRank {
 					bestRank = int(*rp)
 					bestAddincl = a
+				}
+			}
+
+			if first, qualified := firstComponent(target); qualified && cleanTarget && bestRank > 0 {
+				dirs, _ := s.parsers.addinclDirs.get(interned(first))
+				for _, a := range dirs {
+					rank := idx.rank.get(uint64(a))
+					if rank == nil || int(*rank) >= bestRank {
+						continue
+					}
+					if rel := s.parsers.fs.resolveSourceUnderClean(a.rel(), targetID, true); rel != 0 {
+						bestRank = int(*rank)
+						bestSource = rel.source()
+						if bestRank == 0 {
+							break
+						}
+					}
 				}
 			}
 
@@ -1420,7 +1436,10 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 
 			if bestRank != resolveNoRank {
 				if bestIsSource {
-					out = sourceJoined(bestAddincl.relString(), target)
+					out = bestSource
+					if out == 0 {
+						out = sourceJoined(bestAddincl.relString(), target)
+					}
 				} else {
 					out = bestBuild.OutputPath
 				}
