@@ -76,7 +76,7 @@ SRCS(GLOBAL registration.cpp)""")
         for file in ("hook.pyplugin", "unlisted.pyplugin", "seed.o", "seed.a"):
             self.write(f"library/{file}", "source file\n")
         self.library("""SRCS(z.cpp hook.pyplugin seed.o)
-RUN_PYTHON3(../generate.py OUT hook.pyplugin generated.pyplugin)
+RUN_PYTHON3(../generate.py OUT receipt.txt hook.pyplugin generated.pyplugin)
 SRCS(a.cpp seed.a)""", "library/")
         graph = self.graph(LINUX)
         sources = [f"$(S)/{PROJECT}/library/{file}" for file in ("hook.pyplugin", "seed.o", "seed.a")]
@@ -85,7 +85,18 @@ SRCS(a.cpp seed.a)""", "library/")
             with self.subTest(suffix=suffix):
                 objects = (f"library/z.cpp{suffix}", f"library/a.cpp{suffix}")
                 self.assert_archive(graph, "library/libanswer.a", [*sources, *self.paths("library/hook.pyplugin", "library/generated.pyplugin", *objects)],
-                                    ("library/hook.pyplugin", *objects), variant_object=objects[0])
+                                    ("library/hook.pyplugin", *objects), self.paths("library/receipt.txt"), variant_object=objects[0])
+
+    def test_explicit_member_must_resolve_before_generator_actions(self):
+        self.generator()
+        self.sources("value.cpp")
+
+        for path in ("generated.pyplugin", "${BINDIR}/generated.pyplugin"):
+            with self.subTest(path=path):
+                self.library(f"SRCS(value.cpp {path})\nRUN_PYTHON3(generate.py OUT generated.pyplugin)")
+                result = self.make(LINUX)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("generated.pyplugin", result.stderr)
 
     def test_output_matching_a_module_extension_can_be_the_only_member(self):
         self.generator()
