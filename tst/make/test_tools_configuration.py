@@ -89,6 +89,35 @@ class ToolsConfigurationTest(MakeTest):
         inputs = {path for node in self.graph()["graph"] for path in node["inputs"]}
         self.assertFalse({f"$(S)/{PROJECT}/{config}" for config in configs} - inputs)
 
+    def test_tool_configuration_resources_are_linked_into_the_python_program(self):
+        config = "conf/tools/tools/parent.tool.json"
+        self.write(config, '{"tool": {"type": "parent"}}')
+        self.write("conf/ya.conf.json", '{"bottles": {}}')
+        self.write("direct.txt", "direct resource\n")
+        self.write("main.py", "def main(): return 0\n")
+        self.write("ya.make", f"""
+PY3_PROGRAM(answer)
+RESOURCE_FILES(direct.txt)
+YA_TOOLS_CONF({PROJECT}/conf)
+PY_SRCS(MAIN main.py)
+END()
+""")
+        graph = self.graph()
+        binary = self.node(graph, "answer")
+        config_objects = set()
+        direct_objects = set()
+        for node in graph["graph"]:
+            if not any(path.startswith(f"$(B)/{PROJECT}/objcopy_") for path in node["outputs"]):
+                continue
+            if f"$(S)/{PROJECT}/{config}" in node["inputs"]:
+                config_objects.add(node["uid"])
+            if f"$(S)/{PROJECT}/direct.txt" in node["inputs"]:
+                direct_objects.add(node["uid"])
+        self.assertEqual(len(config_objects), 2)
+        self.assertEqual(len(config_objects.intersection(binary["deps"])), 1)
+        self.assertEqual(len(direct_objects), 1)
+        self.assertFalse(direct_objects.intersection(binary["deps"]))
+
     def test_depends_builds_program_with_selected_tool_configuration(self):
         if not ya_tools_conf_supports_tools(self.root):
             self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
