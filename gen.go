@@ -2770,30 +2770,21 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	pchFlagsGlobal = ctx.argSlices.internCopy(dedup(pchFlagsGlobal))
 
 	d.cc = ModuleCompileEnv{
-		CompilerEnv: Environment{s: &frame.ifEnv},
 		CFlagValues: effectiveCFlagsGlobal, CXXFlagValues: effectiveCXXFlagsGlobal, COnlyFlagValues: effectiveCOnlyFlagsGlobal,
-		FlagResourceUses:     [3][]STR{d.compilerFlagUses[compilerFlagsCommon].Private, d.compilerFlagUses[compilerFlagsCxx].Private, d.compilerFlagUses[compilerFlagsCOnly].Private},
 		StaticAnalyzer:       e.cppStaticAnalyzer(resourceGlobalsClosure),
 		PchFlagsGlobal:       pchFlagsGlobal,
 		InclArgs:             ctx.inclArgs,
-		Flags:                d.flags,
 		AddIncl:              dedupedAddIncl,
 		PeerAddInclGlobal:    selfPeerAddInclGlobal,
 		ProtoInclude:         effectiveProtoInclude,
 		ProtoIncludePeers:    peerProtoInclude,
 		SwigInclude:          moduleSwigInclude,
-		CFlags:               ownCFlags,
-		CXXFlags:             d.cxxFlags,
-		CXXFlagsVar:          d.cxxFlagsVar,
-		COnlyFlags:           d.cOnlyFlags,
-		ClangWarnings:        d.clangWarnings,
 		OwnCFlagsGlobal:      ownCFlagsGlobalSelf,
 		OwnCXXFlagsGlobal:    ownCXXFlagsGlobalSelf,
 		OwnCOnlyFlagsGlobal:  ownCOnlyFlagsGlobalSelf,
 		PeerCFlagsGlobal:     peerCFlagsGlobal,
 		PeerCXXFlagsGlobal:   peerCXXFlagsGlobal,
 		PeerCOnlyFlagsGlobal: peerCOnlyFlagsGlobal,
-		ModuleScopeCFlags:    d.moduleScopeCFlags,
 		NoBaseUnit:           instance.Language == LangFbsJavaNative,
 		SFlags:               d.sFlags,
 		SrcDirs:              d.srcDirs,
@@ -2813,13 +2804,13 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		ModuleTag:   perModuleCCTag,
 		Ragel6Flags: d.ragel6Flags,
 		BisonGenExt: d.bisonGenExt.string(),
-		NoOptimize:  d.noOptimize,
 		TC:          d.tc,
 
 		MainOutInducedInputs: len(d.cythonCpp) > 0,
 		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
 	}
 
+	d.bindLocalCompilerFlags(env)
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
 	var modulePeers []VFS

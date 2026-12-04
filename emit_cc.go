@@ -79,6 +79,20 @@ type ModuleCCInputs struct {
 	ExistingSource  VFS
 }
 
+func (d *ModuleData) bindLocalCompilerFlags(env Environment) {
+	cc := &d.cc
+	cc.CompilerEnv = env
+	cc.Flags = d.flags
+	cc.CFlags = d.cFlags
+	cc.CXXFlags = d.cxxFlags
+	cc.CXXFlagsVar = d.cxxFlagsVar
+	cc.COnlyFlags = d.cOnlyFlags
+	cc.ClangWarnings = configuredUserWarnings(env)
+	cc.FlagResourceUses = [3][]STR{d.compilerFlagUses[compilerFlagsCommon].Private, d.compilerFlagUses[compilerFlagsCxx].Private, d.compilerFlagUses[compilerFlagsCOnly].Private}
+	cc.ModuleScopeCFlags = d.moduleScopeCFlags
+	cc.NoOptimize = d.noOptimize
+}
+
 func newModuleCCInputs(env *ModuleCompileEnv) ModuleCCInputs {
 	return ModuleCCInputs{
 		ModuleCompileEnv: env,

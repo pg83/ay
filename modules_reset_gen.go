@@ -50,7 +50,6 @@ func (x *ModuleData) reset() {
 		cOnlyFlagsGlobal:     x.cOnlyFlagsGlobal[:0],
 		sFlags:               x.sFlags[:0],
 		protocFlags:          x.protocFlags[:0],
-		clangWarnings:        x.clangWarnings[:0],
 		ldFlags:              x.ldFlags[:0],
 		rpathFlagsGlobal:     x.rpathFlagsGlobal[:0],
 		objAddLibsGlobal:     x.objAddLibsGlobal[:0],

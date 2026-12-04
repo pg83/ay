@@ -40,6 +40,19 @@ func configuredCompilerFlags(text string, env Environment) []ANY {
 	return args
 }
 
+func configuredUserWarnings(env Environment) []ANY {
+	value := env.string(envUserWarnings)
+	if value == "$_CLANG_USER_WARNINGS_VALUE" {
+		value = env.string(envClangUserWarnings)
+	}
+
+	if value == "" {
+		return nil
+	}
+
+	return configuredCompilerFlags(value, env)
+}
+
 func commandArgumentExpression(text string, resolve func(string, bool) ([]ANY, string)) (args []ANY, identity STR) {
 	scratch := commandExpressionPool.Get().(*commandExpressionScratch)
 

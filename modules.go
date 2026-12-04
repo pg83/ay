@@ -271,7 +271,6 @@ type ModuleData struct {
 	fbsNamespaces           []ANY
 	flatcAddIncl            []VFS
 	flatcAddInclGlobal      []VFS
-	clangWarnings           []ANY
 	ldFlags                 []ANY
 	localLDFlags            LocalLinkerFlags
 	localLDFlagsReady       bool
@@ -1950,7 +1949,7 @@ func parseTimeStmt(s Stmt) bool {
 
 	if v, ok := s.(*UnknownStmt); ok {
 		switch v.Name {
-		case tokSetAppendWithGlobal, tokDeclareExternalHostResourcesBundleByJson, tokGlob, tokLateGlob, tokDeclareInDirs:
+		case tokSetAppendWithGlobal, tokClangWarnings, tokDeclareExternalHostResourcesBundleByJson, tokGlob, tokLateGlob, tokDeclareInDirs:
 			return true
 		}
 	}
@@ -4363,7 +4362,8 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
 		}
 
-		d.clangWarnings = append(d.clangWarnings, args...)
+		env.appendANYs(envClangUserWarnings, args)
+		d.setVars.append(envClangUserWarnings.str(), args)
 	case tokFbsNamespace:
 		if len(v.Args) == 0 {
 			throwFmt("FBS_NAMESPACE expects a namespace and optional path")

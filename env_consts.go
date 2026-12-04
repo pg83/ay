@@ -63,6 +63,8 @@ var (
 	envCLANG20_RESOURCE_GLOBAL                = internEnv("CLANG20_RESOURCE_GLOBAL")
 	envCLANG_BC_ROOT                          = internEnv("CLANG_BC_ROOT")
 	envCLANG_CL                               = internEnv("CLANG_CL")
+	envClangUserWarnings                      = internEnv("_CLANG_USER_WARNINGS_VALUE")
+	envUserWarnings                           = internEnv("_USER_WARNINGS_VALUE")
 	envCOMPILER_VERSION                       = internEnv("COMPILER_VERSION")
 	envCONSISTENT_DEBUG                       = internEnv("CONSISTENT_DEBUG")
 	envCORE_LIBS_OPTIMIZATION                 = internEnv("CORE_LIBS_OPTIMIZATION")
