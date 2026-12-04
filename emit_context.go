@@ -446,6 +446,15 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		for _, input := range chunk {
 			if info := e.codegen.lookup(input); info != nil {
 				if inputs := info.includedBuildInputs(); len(inputs) > 0 {
+					// Tool edges carry the tool itself. An explicit input edge
+					// can also refer to the same output.
+					if slices.Contains(node.ForeignDepRefs, info.ProducerRef) &&
+						!(explicitRoots && slices.ContainsFunc(node.input.roots, func(roots []VFS) bool {
+							return slices.Contains(roots, input)
+						})) {
+						continue
+					}
+
 					if included == nil {
 						included = inputChunkScratches.get()
 					}

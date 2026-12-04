@@ -24,6 +24,11 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	outputs := []VFS{out}
 
 	globals = e.scriptModuleResources([][]ResourceDecl{globals})
+
+	if d.hasStandaloneProducers() {
+		e.emitDeclaredProducers(nil)
+	}
+
 	result.ResourceGlobalClosure = globals
 	var direct, dependencies, native []VFS
 
@@ -58,14 +63,36 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
 	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
+	var peerOutputs []VFS
+	var peerIncludedBuilds [][]VFS
 
 	for _, peer := range peers {
 		if buildFromPeers {
 			inputs = append(inputs, e.rustPeerTemplateInputs(peer.result)...)
 		}
 
-		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
-			inputs = append(inputs, info.Includes...)
+		peerOutput := moduleOutputPath(peer.result)
+		if d.resourcePassPeers && peer.result.SbomComponentPath != nil {
+			peerOutputs = append(peerOutputs, *peer.result.SbomComponentPath)
+		}
+
+		info, _ := e.codegen.byRel.get(peerOutput.rel())
+
+		if info == nil {
+			continue
+		}
+
+		if moduleInputs := info.moduleInputs(); moduleInputs != nil {
+			inputs = append(inputs, moduleInputs.Includes...)
+		}
+
+		if d.resourcePassPeers {
+			if !info.InputsOnly {
+				peerOutputs = append(peerOutputs, peerOutput)
+			}
+			if builds := info.includedBuildInputs(); len(builds) > 0 {
+				peerIncludedBuilds = append(peerIncludedBuilds, builds)
+			}
 		}
 	}
 
@@ -84,16 +111,29 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	script := buildScriptsRustPy
 
 	inputs = append(inputs, script)
-	var textInputs, textTemplates []VFS
+	var textInputs, templateSources, templateOutputs []VFS
 
 	input := func(file string) VFS {
-		p := e.moduleSourceVFS(internAny(file))
+		p := e.resolveModuleSourceVFS(internAny(file), d.srcDirs)
 
 		inputs = append(inputs, p)
 		textInputs = append(textInputs, p)
 
-		if p.isSource() && srcIsTemplate(p) {
-			textTemplates = append(textTemplates, p)
+		if p.isBuild() && e.codegen.lookup(p) == nil {
+			e.ctx.onWarn(Warn{Kind: WarnMissingProducer, Where: makeFileWhere(instance.Path.relString()),
+				Error: "cannot find source file: " + ymakeVFS(p)})
+		} else if srcIsTemplate(p) {
+			if p.isSource() {
+				templateSources = append(templateSources, p)
+			} else {
+				e.includeClosure(p).each(func(file VFS) {
+					if file.isBuild() {
+						templateOutputs = append(templateOutputs, file)
+					} else {
+						templateSources = append(templateSources, file)
+					}
+				})
+			}
 		}
 
 		return p
@@ -213,18 +253,21 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	command := resourceGlobalArgumentValue(args, globals, &e.ctx.resourceEnv)
 
-	ref := e.emitLazyModuleNode(NodeSpec{Node: Node{Module: true, Platform: instance.Platform,
+	node := NodeSpec{Node: Node{Module: true, Platform: instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(command.Args...)), Env: envVarsVCS}),
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(outputs...), KV: &rustKV,
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
 		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...)), text: na.vfsList(textInputs...)},
-	}, nil)
+	}
 
-	if len(textTemplates) > 0 {
-		// ymake's JSON visitor carries the .in input itself across a build-from
-		// edge to this module. The TEXT view supplies no parsed includes.
+	// The JSON visitor passes peer outputs and their included producers through
+	// PassPeers. A template's included sources follow only a direct BuildFrom edge.
+	includedBuilds := na.dedupClosure(templateOutputs, [][]VFS{peerOutputs}, peerIncludedBuilds)
+	ref := e.registerLazyModuleOutputs(node, nil, nil, includedBuilds, nil)
+
+	if len(templateSources) > 0 {
 		e.codegen.forwardModuleIncludedDeps(out, &ModuleIncludedDeps{
-			Inputs: na.dedupClosure(textTemplates), BuildFromOnly: true,
+			Inputs: na.dedupClosure(templateSources), BuildFromOnly: true,
 		})
 	}
 

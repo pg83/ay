@@ -427,10 +427,7 @@ func (e *EmitContext) srcInsCandidate(tok ANY) []VFS {
 	return nil
 }
 
-func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]ProducerPos, []SrcMeta) {
-	d := e.d
-	module := e.instance.Path.relString()
-
+func (d *ModuleData) hasProducerPositions(cythonPlans []CythonStmtPlan) bool {
 	n := len(d.cudaSrcs) + len(d.implibs) + len(d.copyFiles) + len(d.configureFiles) + len(d.antlrRuns) + len(d.antlr4Grammars) +
 		len(d.decimalMD5) + len(d.buildMns) + len(d.splitCodegens) + len(d.baseCodegens) + len(d.runPrograms) + len(d.runPython) + len(d.runJavaPrograms) +
 		len(d.archiveAsm) + len(d.srcs) + len(d.ymapsSprotoSrcs) + len(d.llvmBc) + len(d.enumSrcs) +
@@ -438,17 +435,17 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		len(d.llvmCompile) + len(d.luaCompile) + len(d.userverProtos) + len(d.listProtos) + len(d.fromArchives) + len(d.pchFiles) + len(d.proto2Fbs) + len(d.pireInline) +
 		len(d.ragel6Builds)
 
-	if d.docs != nil {
-		n += len(d.docs.copies)
-	}
+	return n != 0 || d.docs != nil && len(d.docs.copies) != 0 ||
+		d.createBuildInfoFor != nil || d.lj21 != nil || len(cythonPlans) > 0 || len(d.swigC) > 0
+}
 
-	if d.createBuildInfoFor != nil {
-		n++
-	}
+func (d *ModuleData) hasStandaloneProducers() bool {
+	return d.hasProducerPositions(nil) || len(d.usrvFiles)+len(d.fromSandboxes)+len(d.bundles) != 0
+}
 
-	if d.lj21 != nil || len(cythonPlans) > 0 || len(d.swigC) > 0 {
-		n += 3
-	}
+func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]ProducerPos, []SrcMeta) {
+	d := e.d
+	module := e.instance.Path.relString()
 
 	goModule := isGoModuleType(d.moduleStmt.Name)
 
@@ -462,7 +459,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		reportFlagSyntax(d, module, e.ctx.onWarn)
 	}
 
-	if n == 0 {
+	if !d.hasProducerPositions(cythonPlans) {
 		return nil, nil
 	}
 

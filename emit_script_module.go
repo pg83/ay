@@ -22,6 +22,33 @@ func scriptInputs(scripts ...string) []VFS {
 }
 
 func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutputs ...VFS) NodeRef {
+	var templates []VFS
+	roots := node.input.roots
+
+	if roots == nil {
+		roots = node.Inputs
+	}
+
+	for _, chunk := range roots {
+		for _, input := range chunk {
+			if input.isBuild() && srcIsTemplate(input) && e.codegen.lookup(input) != nil {
+				templates = append(templates, input)
+			}
+		}
+	}
+
+	templates = e.ctx.na.dedupClosure(templates)
+
+	var includedInputs *IncludedInputPlan
+
+	if len(templates) > 0 {
+		includedInputs = &IncludedInputPlan{Roots: templates}
+	}
+
+	return e.registerLazyModuleOutputs(node, needs, ownedOutputs, templates, includedInputs)
+}
+
+func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutputs, includedBuilds []VFS, includedInputs *IncludedInputPlan) NodeRef {
 	ctx, reg, na := e.ctx, e.codegen, e.ctx.na
 	ref := ctx.emit.reserve()
 
@@ -72,31 +99,8 @@ func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutput
 		ownedOutputs = node.Outputs
 	}
 
-	var templates []VFS
-	roots := node.input.roots
-
-	if roots == nil {
-		roots = node.Inputs
-	}
-
-	for _, chunk := range roots {
-		for _, input := range chunk {
-			if input.isBuild() && srcIsTemplate(input) && reg.lookup(input) != nil {
-				templates = append(templates, input)
-			}
-		}
-	}
-
-	templates = na.dedupClosure(templates)
-
-	var includedInputs *IncludedInputPlan
-
-	if len(templates) > 0 {
-		includedInputs = &IncludedInputPlan{Roots: templates}
-	}
-
 	for _, out := range ownedOutputs {
-		reg.register(GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: templates, IncludedInputs: includedInputs})
+		reg.register(GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: includedBuilds, IncludedInputs: includedInputs})
 	}
 
 	return ref
