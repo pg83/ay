@@ -413,17 +413,31 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	for _, dep := range d.externalDeps {
-		if rel, ok := strings.CutPrefix(dep, "$(S)/"); ok {
-			b.input(source(rel))
+		if strings.HasPrefix(dep, "/") {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: "source file name is outside the build tree: " + dep})
+			b.input(source(jm.dir, "/", dep))
 
 			continue
 		}
 
-		if msg := ctx.javaExternalDependencyError(jm.dir, dep); msg != "" {
-			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: msg})
+		resolved := resolveSource(ctx, jm.instance, dep, d.srcDirs)
+		input := resolved.withGenerated(ctx.javaReg(jm), dep, d.srcDirs)
+		b.input(input)
+
+		switch {
+		case input.isBuild():
+			if ref := b.use(input); ref != 0 {
+				b.deps = append(b.deps, ref)
+
+				continue
+			}
+
+			dep = ymakeVFS(input)
+		case resolved.Existing || resolved.Fixed:
+			continue
 		}
 
-		b.input(source(jm.dir, "/", dep))
+		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: "cannot find source file: " + dep})
 	}
 
 	b.setKV(pkJV, pcLightBlue, true)
@@ -607,16 +621,4 @@ func javacScriptsOf() []VFS {
 	}
 
 	return javacScriptsLazy
-}
-
-func (ctx *GenCtx) javaExternalDependencyError(dir, dep string) string {
-	if strings.HasPrefix(dep, "/") {
-		return "source file name is outside the build tree: " + dep
-	}
-
-	if ctx.fs.isFilePathClean(path.Join(dir, dep)) || ctx.fs.isFilePathClean(path.Clean(dep)) {
-		return ""
-	}
-
-	return "cannot find source file: " + dep
 }
