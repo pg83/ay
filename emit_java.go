@@ -468,27 +468,31 @@ func (ctx *GenCtx) javaResourceGlobals(jm *JavaModule) []ResourceDecl {
 		return jm.resourceGlobals
 	}
 
-	var out []ResourceDecl
+	// Peer resolution can generate modules and borrow the deduper.
+	managed := ctx.javaManagedOf(jm)
+	out := slices.Clip(jm.globals)
 
-	seen := map[STR]bool{}
-
-	add := func(decls []ResourceDecl) {
-		for _, decl := range decls {
-			if !seen[decl.GlobalVar] {
-				seen[decl.GlobalVar] = true
-				out = append(out, decl)
+	if len(managed.mods)+len(managed.foreign) != 0 {
+		dedupers.with(func(seen *DeDuper) {
+			for _, decl := range jm.globals {
+				seen.addStable(decl.strID())
 			}
-		}
-	}
 
-	add(jm.globals)
+			add := func(decls []ResourceDecl) {
+				for _, decl := range decls {
+					if seen.addStable(decl.strID()) {
+						out = append(out, decl)
+					}
+				}
+			}
 
-	for e := range ctx.javaManagedPeersClosure(jm) {
-		if e.java != nil {
-			add(e.java.globals)
-		} else {
-			add(e.foreign.privateResourceGlobals)
-		}
+			for _, id := range managed.mods {
+				add(ctx.jc.byID[id].globals)
+			}
+			for _, peer := range managed.foreign {
+				add(peer.foreign.privateResourceGlobals)
+			}
+		})
 	}
 
 	jm.resourceGlobals, jm.resourceGlobalsDone = out[:len(out):len(out)], true
