@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"unsafe"
 )
 
@@ -65,6 +66,7 @@ type BucketCache struct {
 	h1Mismatches int
 	overflowed   int
 	scratch      [closureBuckets][]VFS
+	inherited    [closureBuckets][]VFS
 	bucketEpoch  uint32
 	selfBucket   int
 }
@@ -205,6 +207,8 @@ func (c *BucketCache) clearBucketEpochs() {
 }
 
 func (c *BucketCache) resetScratch(self VFS) {
+	clear(c.inherited[:])
+
 	for r := range c.scratch {
 		c.scratch[r] = c.scratch[r][:0]
 	}
@@ -233,11 +237,8 @@ func (c *BucketCache) spliceOne(seen *IdSet, v VFS) {
 }
 
 //go:noinline
-func (c *BucketCache) spliceBucketSlow(seen *IdSet, bucket []VFS) {
+func spliceBucketDistinct(epoch uint16, dst, bucket []VFS) []VFS {
 	gen := unsafe.SliceData(idSetCells.gen.s)
-	epoch := seen.epoch
-	r := closureBucketIndex(bucket[0])
-	dst := c.scratch[r]
 
 	// Share the loop overhead across entries, most of which are already visited.
 	const groupSize = 8
@@ -260,7 +261,7 @@ func (c *BucketCache) spliceBucketSlow(seen *IdSet, bucket []VFS) {
 		dst = spliceBucketVFS(gen, epoch, dst, v)
 	}
 
-	c.scratch[r] = dst
+	return dst
 }
 
 func spliceBucketVFS(gen *uint16, epoch uint16, dst []VFS, v VFS) []VFS {
@@ -281,8 +282,9 @@ func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
 	}
 
 	r := closureBucketIndex(bucket[0])
+	dst := c.scratch[r]
 
-	if len(c.scratch[r]) == 0 && r != c.selfBucket {
+	if len(dst) == 0 && r != c.selfBucket {
 		gen := unsafe.SliceData(idSetCells.gen.s)
 		epoch := seen.epoch
 
@@ -293,28 +295,80 @@ func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
 			*cell = epoch
 		}
 
-		c.scratch[r] = append(c.scratch[r], bucket...)
+		c.scratch[r] = append(dst, bucket...)
+		c.inherited[r] = bucket
 
 		return
 	}
 
-	c.spliceBucketSlow(seen, bucket)
+	merged := spliceBucketDistinct(seen.epoch, dst, bucket)
+
+	if len(merged) != len(dst) {
+		c.scratch[r] = merged
+	}
 }
 
 func (c *BucketCache) storeScratch(self VFS) Closure {
 	buckets := c.chunks.alloc(closureBuckets)[:0]
 
 	for r := 0; r < closureBuckets; r++ {
-		if len(c.scratch[r]) == 0 {
+		dst := c.scratch[r]
+
+		if len(dst) == 0 {
 			continue
 		}
 
-		buckets = append(buckets, c.internBucket(c.scratch[r]))
+		bucket := c.inherited[r]
+
+		// Once a partition takes its first bucket, merging can only append
+		// entries. Reuse that bucket while its contents are still identical.
+		if len(bucket) != len(dst) {
+			bucket = c.internBucket(dst)
+		}
+
+		buckets = append(buckets, bucket)
 	}
 
 	list := c.internBucketList(buckets)
 
 	return Closure{self: self, buckets: list}
+}
+
+// prependClosureChild builds a closure from one child whose buckets can be shared.
+func (c *BucketCache) prependClosureChild(self VFS, child Closure) (Closure, bool) {
+	buckets := child.bucketList()
+	selfPartition := closureBucketIndex(self)
+	childPartition := closureBucketIndex(child.self)
+	at, end := len(buckets), len(buckets)
+	var existing []VFS
+
+	for i, bucket := range buckets {
+		partition := closureBucketIndex(bucket[0])
+
+		if partition == selfPartition && slices.Contains(bucket, self) {
+			return Closure{}, false
+		}
+
+		if at == len(buckets) && partition >= childPartition {
+			at, end = i, i
+
+			if partition == childPartition {
+				existing = bucket
+				end++
+			}
+		}
+	}
+
+	dst := append(c.scratch[childPartition][:0], child.self)
+	dst = append(dst, existing...)
+	c.scratch[childPartition] = dst
+
+	out := c.chunks.alloc(closureBuckets)[:0]
+	out = append(out, buckets[:at]...)
+	out = append(out, c.internBucket(dst))
+	out = append(out, buckets[end:]...)
+
+	return Closure{self: self, buckets: c.internBucketList(out)}, true
 }
 
 func (c *BucketCache) storeBuckets(self VFS, rest []VFS) Closure {

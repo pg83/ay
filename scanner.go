@@ -824,11 +824,33 @@ func (sc *ScanCtx) dfs(abs VFS) {
 		sc.ensureClosure(ch)
 	}
 
+	opaque := sc.opaqueInputs(abs)
+
+	if abs.isSource() && len(opaque) == 0 {
+		if len(children) == 0 {
+			s.putClosure(abs, Closure{self: abs, incomplete: incomplete, hasDiagnostics: hasDiagnostics})
+
+			return
+		}
+
+		if len(children) == 1 && children[0].isSource() && children[0] != abs {
+			if child, ok := s.closure(children[0]); ok && child.self == children[0] {
+				if cl, shared := s.buckets.prependClosureChild(abs, child); shared {
+					cl.hasDiagnostics = hasDiagnostics || child.hasDiagnostics
+					cl.incomplete = incomplete || child.incomplete
+					s.putClosure(abs, cl)
+
+					return
+				}
+			}
+		}
+	}
+
 	sc.tjc.closure.reset(vfsBound())
 	sc.tjc.closure.add(abs)
 	s.buckets.resetScratch(abs)
 
-	for _, input := range sc.opaqueInputs(abs) {
+	for _, input := range opaque {
 		s.buckets.spliceOne(&sc.tjc.closure, input)
 	}
 
