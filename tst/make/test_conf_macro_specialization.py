@@ -2,6 +2,12 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 class ConfMacroSpecializationTest(MakeTest):
+    def compile_args(self, declaration):
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        self.write("ya.make", f"LIBRARY()\n{declaration}\nEND()\n")
+        compiled = self.node(self.graph("-k", "--target-platform=default-linux-x86_64"), "answer.cpp.o")
+        return [arg.replace("$(SOURCE_ROOT)", "$(S)") for cmd in compiled["cmds"] for arg in cmd["cmd_args"]]
+
     def peer_includes(self, declaration, peers):
         for i, peer in enumerate(peers):
             self.write(f"{peer}/ya.make", f"""LIBRARY(peer{i})
@@ -10,16 +16,8 @@ SRCS(peer.cpp)
 END()
 """)
             self.write(f"{peer}/peer.cpp", f"int peer{i}() {{ return {i}; }}\n")
-        self.write("answer.cpp", "int answer() { return 42; }\n")
-        self.write("ya.make", f"LIBRARY()\n{declaration}\nEND()\n")
-        compiled = self.node(self.graph("-k", "--target-platform=default-linux-x86_64"), "answer.cpp.o")
         prefix = f"-I$(S)/{PROJECT}/"
-        return [
-            arg.replace("$(SOURCE_ROOT)", "$(S)").removeprefix(prefix)
-            for command in compiled["cmds"]
-            for arg in command["cmd_args"]
-            if arg.replace("$(SOURCE_ROOT)", "$(S)").startswith(prefix)
-        ]
+        return [arg.removeprefix(prefix) for arg in self.compile_args(declaration) if arg.startswith(prefix)]
 
     def cpp_source_includes(self, declaration):
         core = "build/ymake.core.conf"
@@ -39,6 +37,28 @@ END()
 
     def test_srcs_uses_only_the_cpp_command_property(self):
         self.assertEqual(self.cpp_source_includes("SRCS(answer.cpp)"), ["command_peer"])
+
+    def test_selected_body_runs_nested_guards(self):
+        core = "build/ymake.core.conf"
+        config = (self.root / core).read_text()
+        header = 'macro _SRC("cpp", SRC, SRCFLAGS...) {\n'
+        self.assertIn(header, config)
+        config = config.replace(header, header + '''    E2E_NESTED_GUARD()
+    when ($OS_LINUX == "yes") {
+        CFLAGS+=-DE2E_GUARD_SPECIALIZATION
+    }
+''', 1)
+        self.write_tree(core, config + '''
+macro E2E_NESTED_GUARD() {
+    when ($OS_LINUX == "yes") {
+        CFLAGS+=-DE2E_GUARD_NESTED
+    }
+}
+''')
+        for declaration, expected in (("SRC", ["-DE2E_GUARD_NESTED"]), ("SRCS", [])):
+            with self.subTest(declaration=declaration):
+                args = self.compile_args(f"{declaration}(answer.cpp)")
+                self.assertEqual([arg for arg in args if arg.startswith("-DE2E_GUARD_")], expected)
 
     def imported_macro_includes(self, selector):
         core = "build/ymake.core.conf"
