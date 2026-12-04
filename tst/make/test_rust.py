@@ -254,8 +254,9 @@ COPY_FILE(seed.txt payload.txt)""")
         self.assertIn(payload["outputs"][0], leaf["inputs"])
         self.assertIn(leaf["uid"], generator["deps"])
         self.assertIn(leaf["outputs"][0], generator["inputs"])
-        self.assertIn(middle["uid"], indirect["deps"])
-        self.assertIn(middle["outputs"][0], indirect["inputs"])
+        for crate in (middle, leaf):
+            self.assertIn(crate["uid"], indirect["deps"])
+            self.assertIn(crate["outputs"][0], indirect["inputs"])
 
         for node, sources in ((leaf, ("src/lib.rs", "config.h.in", "seed.in")),
                               (middle, ("config.h.in", "seed.in")), (top, ()),
@@ -298,6 +299,37 @@ Path(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes())
             self.assertIn(producer["uid"], node["deps"], node["outputs"][0])
             self.assertIn(producer["outputs"][0], node["inputs"], node["outputs"][0])
             self.assertEqual({p for p in node["inputs"] if p.startswith(prefix)}, {prefix + "seed.in"})
+
+    def test_build_script_tool_keeps_its_archive_dependencies(self):
+        project = self.project_name
+        self.consumer("api")
+        self.crate("api", "api", f"CRATE_PROC_MACROS({project}/macros)")
+        self.crate("macros", "macro", f"CRATE_BUILD_SCRIPT({project}/script)", "CRATE_PROC_MACRO")
+        self.crate("script", "build_answer", f"CRATE_BUILD_DEPS({project}/leaf)", "RUST_BUILD_SCRIPT")
+        self.crate("leaf", "leaf", "CRATE_INPUTS(generated.in)\nCOPY_FILE(seed.in generated.in)")
+        self.write("leaf/seed.in", "42\n")
+
+        graph = self.graph()
+        macro = self.node(graph, "macros/libmacro.so")
+        script = self.node(graph, "script/build_answer")
+        leaf = self.node(graph, "leaf/libleaf-host.a")
+        template = self.node(graph, "leaf/generated.in")
+        self.assertIn(script["uid"], macro["deps"])
+        for node in (leaf, template):
+            self.assertIn(node["uid"], script["deps"])
+            self.assertNotIn(node["uid"], macro["deps"])
+            self.assertNotIn(node["outputs"][0], macro["inputs"])
+
+    def test_rejects_text_input_without_a_producer(self):
+        project = self.project_name
+        self.write("assets/ya.make", "GEN_LIBRARY(assets)\nEND()\n")
+        for operand, file in (("${BINDIR}/missing.in", "missing.in"),
+                              (f"${{ARCADIA_BUILD_ROOT}}/{project}/assets/missing.txt", "assets/missing.txt")):
+            with self.subTest(input=file):
+                self.crate(".", "answer", f"PEERDIR({project}/assets)\nCRATE_INPUTS({operand})")
+                result = self.make()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"cannot find source file: $B/{project}/{file}", result.stderr)
 
     def test_memory_sanitizer_runtime_peer(self):
         self.host_fixture()
