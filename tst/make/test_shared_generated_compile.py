@@ -241,6 +241,16 @@ END()
         self.write("main.cpp", "int main() { return 0; }\n")
         self.assert_explicit_generated_native_source(self.graph(), "proto/")
 
+    def test_explicit_generated_source_uses_the_same_owner_in_pic_and_non_pic(self):
+        self.explicit_generated_native_source("proto/")
+        self.write("ya.make", "RECURSE(proto shared)\n")
+        self.write("shared/ya.make", f"DLL(consumer)\nPEERDIR({PROJECT}/proto)\nSRCS(consumer.cpp)\nEND()\n")
+        self.write("shared/consumer.cpp", "int consumer() { return 0; }\n")
+        graph = self.graph("--target-platform=default-linux-x86_64")
+        for suffix in (".o", ".pic.o"):
+            with self.subTest(suffix=suffix):
+                self.assert_explicit_generated_native_source(graph, "proto/", suffix)
+
     def explicit_generated_native_source(self, directory):
         self.write(directory + "ya.make", """\
 PROTO_LIBRARY()
@@ -257,15 +267,52 @@ END()
 """)
         self.write(directory + "answer.proto", 'syntax = "proto3"; message Answer {}\n')
 
-    def assert_explicit_generated_native_source(self, graph, directory):
-        generated = self.node(graph, directory + "answer.pb.cc")
-        compiled = self.node(graph, directory + "answer.pb.cc.o")
-        self.assertIn(generated["uid"], compiled["deps"])
+    def assert_explicit_generated_native_source(self, graph, directory, suffix=".o"):
+        compiled = self.node(graph, directory + "answer.pb.cc" + suffix)
+        source = f"$(B)/{PROJECT}/{directory}answer.pb.cc"
+        generators = [node for node in graph["graph"]
+                      if source in node["outputs"] and node["uid"] in compiled["deps"]]
+        self.assertEqual(len(generators), 1, source)
         flags = {
             arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
             if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}
         }
         self.assertEqual(flags, {"-DOTHER_OWNER"})
+
+    def test_configured_module_input_does_not_submit_an_extension_command(self):
+        config = "build/internal/conf/project_specific/apphost.conf"
+        self.write_tree(config, (self.root / config).read_text() + """\
+
+multimodule PROTO_LIBRARY {
+    module ZZZ_INPUT_PROTO: _CPP_PROTO {
+        .EXTS=.cpp
+        MODULE_SUFFIX=.input$_CPP_PROTO_MODULE_SUFFIX
+        DISABLE(START_TARGET)
+    }
+}
+""")
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO ZZZ_INPUT_PROTO)
+COPY_FILE(source.tmpl shared.cpp AUTO)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == ZZZ_INPUT_PROTO)
+    CFLAGS(-DOTHER_OWNER)
+ENDIF()
+END()
+""")
+        self.write("source.tmpl", "int answer() { return 1; }\n")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        graph = self.graph()
+        generated = self.node(graph, "shared.cpp")
+        compiled = self.node(graph, "shared.cpp.o")
+        self.assertIn(generated["uid"], compiled["deps"])
+        flags = [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+                 if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}]
+        self.assertEqual(flags, ["-DNATIVE_OWNER"])
 
     def test_shared_source_rule_uses_the_declaring_variant(self):
         config = "build/internal/conf/project_specific/apphost.conf"
