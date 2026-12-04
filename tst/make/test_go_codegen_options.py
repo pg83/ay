@@ -31,7 +31,13 @@ class GoCodegenOptionsTest(MakeTest):
     def test_contributed_mockgen_packages_keep_their_public_import_path(self):
         self.write_tree("vendor/ay_e2e/example/ya.make", "GO_LIBRARY()\nVERSION(1.0.0)\nLICENSE(MIT)\nSRCS(api.go)\nEND()\n")
         self.write_tree("vendor/ay_e2e/example/api.go", "package example\ntype Answerer interface { Answer() int }\n")
-        self.write("ya.make", "GO_PROGRAM(reflector)\nGO_MOCKGEN_CONTRIB_FROM(ay_e2e/example)\nGO_MOCKGEN_TYPES(Answerer)\nGO_MOCKGEN_REFLECT()\nEND()\n")
+        # The Go vendor policy allows PEERDIRs between vendor packages.
+        self.project_name = "vendor/ay_e2e/reflector"
+        self.write_tree(
+            f"{self.project_name}/ya.make",
+            "GO_PROGRAM(reflector)\nVERSION(1.0.0)\nLICENSE(MIT)\n"
+            "GO_MOCKGEN_CONTRIB_FROM(ay_e2e/example)\nGO_MOCKGEN_TYPES(Answerer)\nGO_MOCKGEN_REFLECT()\nEND()\n",
+        )
         generated = self.node(self.graph(), "main.go")
         args = [arg for command in generated["cmds"] for arg in command["cmd_args"]]
         self.assertIn("ay_e2e/example", args)
