@@ -57,3 +57,58 @@ class GeneratedVariantsTest(MakeTest):
         self.write("answer.cpp", "int answer() { return 42; }\n")
         graph = self.graph()
         self.assertTrue(any("abi" in path and path.endswith(".a") for node in graph["graph"] if node["uid"] in graph["result"] for path in node["outputs"]))
+
+    def test_yql_native_objects_keep_their_variant_commands(self):
+        self.write("ya.make", f"""\
+PROGRAM(consumer)
+YQL_CURRENT_ABI_VERSION()
+SRCS(main.cpp)
+PEERDIR({PROJECT}/variant)
+END()
+RECURSE(variant)
+""")
+        self.write("main.cpp", "int main() { return 0; }\n")
+        self.write("variant/ya.make", f"""\
+YQL_LIBRARY(answer)
+SRCS(handwritten.cpp)
+COPY(WITH_CONTEXT AUTO FROM {PROJECT}/original copied.cpp)
+GENERATE_ENUM_SERIALIZATION(choice.h)
+END()
+""")
+        self.write("variant/handwritten.cpp", "int handwritten() { return 1; }\n")
+        self.write("original/copied.cpp", "int copied() { return 2; }\n")
+        self.write("variant/choice.h", "enum class Choice { First };\n")
+
+        graph = self.graph()
+        prefix = f"$(B)/{PROJECT}/variant/"
+        generated = {
+            "copied.cpp": self.node(graph, "variant/copied.cpp"),
+            "choice.h_serialized.cpp": self.node(graph, "variant/choice.h_serialized.cpp"),
+        }
+        self.assertIn(f"$(S)/{PROJECT}/original/copied.cpp", generated["copied.cpp"]["inputs"])
+        self.assertIn(f"$(S)/{PROJECT}/variant/choice.h", generated["choice.h_serialized.cpp"]["inputs"])
+
+        sources = ("handwritten.cpp", *generated)
+        variants = ("stable", "current")
+        objects = {
+            output for node in graph["graph"] if node["kv"]["p"] == "CC"
+            for output in node["outputs"] if output.startswith(prefix)
+        }
+        self.assertEqual(objects, {f"{prefix}{src}.abi_{abi}.o" for src in sources for abi in variants})
+
+        consumer = self.node(graph, "consumer")
+        abi_flags = {f"-DUSE_{abi.upper()}_UDF_ABI_VERSION" for abi in variants}
+        for abi in variants:
+            archive = self.node(graph, f"variant/yql-abi-{abi}-answer.a")
+            self.assertEqual(archive["uid"] in consumer["deps"], abi == "current")
+            for src in sources:
+                with self.subTest(abi=abi, source=src):
+                    obj = self.node(graph, f"variant/{src}.abi_{abi}.o")
+                    self.assertIn(obj["uid"], archive["deps"])
+                    if src in generated:
+                        self.assertIn(prefix + src, obj["inputs"])
+                        self.assertIn(generated[src]["uid"], obj["deps"])
+                    else:
+                        self.assertIn(f"$(S)/{PROJECT}/variant/{src}", obj["inputs"])
+                    flags = [arg for cmd in obj["cmds"] for arg in cmd["cmd_args"] if arg in abi_flags]
+                    self.assertEqual(flags, [f"-DUSE_{abi.upper()}_UDF_ABI_VERSION"])
