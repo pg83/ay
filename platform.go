@@ -365,9 +365,6 @@ func buildPlatformIfEnv(p *Platform) Environment {
 		}
 	}
 
-	env.setString(envARCADIA_ROOT, "$(S)")
-	env.setString(envARCADIA_BUILD_ROOT, "$(B)")
-
 	if !env.hasBindingID(envUSE_ARCADIA_COMPILER_RUNTIME) {
 		env.setBool(envUSE_ARCADIA_COMPILER_RUNTIME, !(env.bool(envLOCAL) && env.bool(envXCODE)))
 	}

@@ -2684,9 +2684,8 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment,
 		program.markCommandVars()
 	}
 
-	// Imports and generated assignments, including the preset epilogue,
-	// share one parse order. Begin without the flattened generator values:
-	// an earlier default or append must see only preceding assignments.
+	// Ymake reads imports and generated assignments in order, then
+	// evaluates the queued assignments against those same raw values.
 	globals := Environment{s: &pm.cache.conf.globals}
 	clear(globals.s.kind)
 
@@ -2696,35 +2695,35 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment,
 		}
 	}
 
-	for i, kind := range globals.s.kind {
-		if kind != envAbsent {
-			key := ENV(i)
-			confEnvValue(globals, key).apply(platformEnv, key)
-		}
-	}
-
-	// Ymake runs the queued conditions once the global assignments are read.
 	tables := pm.cache.conf.tablesFor(program)
 	for _, r := range tables.source {
-		if r.file.holds(r.stmt.branch, platformEnv) {
-			applyConfStmt(platformEnv, *r.stmt, true)
+		if r.file.holds(r.stmt.branch, globals) {
+			applyConfStmt(globals, *r.stmt, true)
 		}
 	}
 
-	if rebaseToolchainRoot != nil {
-		for i, kind := range platformEnv.s.kind {
-			if kind != envStr && kind != envVFS {
-				continue
-			}
+	for i, kind := range globals.s.kind {
+		if kind == envAbsent {
+			continue
+		}
 
-			key := ENV(i)
-			value := platformEnv.string(key)
+		key := ENV(i)
 
+		if rebaseToolchainRoot != nil {
+			value := globals.string(key)
 			if rebased := rebaseToolchainRoot.Replace(value); rebased != value {
 				platformEnv.setString(key, rebased)
+
+				continue
 			}
 		}
+
+		confEnvValue(globals, key).apply(platformEnv, key)
 	}
+
+	// Command rendering uses the graph's logical roots.
+	platformEnv.setString(envARCADIA_ROOT, "$(S)")
+	platformEnv.setString(envARCADIA_BUILD_ROOT, "$(B)")
 
 	// The default style peer uses the platform's latest version. A module may
 	// set its own version without changing the inherited peer.
