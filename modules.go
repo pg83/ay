@@ -1202,7 +1202,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.protoCmdPeers = protoCmdPeers(d)
 	}
 
-	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || len(d.pySrcs) > 0 {
+	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || d.pythonSourcesNeedResourcePeer() {
 		ensureResourcePeer(modulePath, d)
 	}
 
@@ -5835,11 +5835,11 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 		if extIsPy(src) {
 			pyModules = append(pyModules, scope.moduleNameSTR(modulePath, src))
+		}
 
-			if !d.usePython2 && scope.isPytestSource(modulePath, src) {
-				scope.TestModule = true
-				d.pySrcGroups[group].HasTestSources = true
-			}
+		if !d.usePython2 && scope.isPytestSource(modulePath, src) {
+			scope.TestModule = true
+			d.pySrcGroups[group].HasTestSources = true
 		}
 
 		decl := DeclaredSource{Token: srcID.any()}

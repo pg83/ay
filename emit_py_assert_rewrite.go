@@ -19,7 +19,7 @@ func (s PyScope) isPytestSource(module, src string) bool {
 	case s.ModuleName != nil:
 		return strings.HasPrefix(s.ModuleName.string(), pyTestModulePrefix)
 	case s.TopLevel:
-		name := strings.TrimSuffix(src, ".py")
+		name := relStem(src)
 
 		return strings.HasPrefix(name, pyTestModulePrefix) || strings.HasPrefix(name, pyTestNamespace+"/")
 	case s.Namespace != nil:

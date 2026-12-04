@@ -50,6 +50,29 @@ func (d *ModuleData) bindPyResfs(env Environment, conf *Conf) {
 	d.pyResfs.assertRewrite = rewrite && !d.pyBuildNoPYC && !d.pyResfs.external && !env.is(envPy3AssertRewrite, strNo)
 }
 
+func (d *ModuleData) packsPythonSources() bool {
+	return d.pyResfs.static && (!d.pyBuildNoPY || !d.pyBuildNoPYC)
+}
+
+func (d *ModuleData) pythonSourcesNeedResourcePeer() bool {
+	if len(d.pySrcs) == 0 {
+		return false
+	}
+
+	// Static packs reach the linker through the resfs plugin. Legacy registrations,
+	// external source metadata, entry points and rewritten bytecode use RESOURCE.
+	if !d.packsPythonSources() || d.pyResfs.external || d.pyMain != nil || d.importMask.resource != nil {
+		return true
+	}
+
+	if !d.pyResfs.assertRewrite {
+		return false
+	}
+
+	return slices.ContainsFunc(d.pySrcGroups, func(group PySrcGroup) bool { return group.HasTestSources }) ||
+		slices.ContainsFunc(d.swigC, func(src SwigSrc) bool { return strings.HasPrefix(src.Module, pyTestModulePrefix) })
+}
+
 func (na *NodeArenas) selectivePyExtra(enabled bool) *NodeExtra {
 	if !enabled {
 		return nil
@@ -172,7 +195,7 @@ func pyResfsNamespaceRoot(rel, arg string) STR {
 
 func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool {
 	d := e.d
-	pack := d.pyResfs.static && (!d.pyBuildNoPY || !d.pyBuildNoPYC)
+	pack := d.packsPythonSources()
 	rewrite := d.pyResfs.assertRewrite && group.HasTestSources
 
 	if !pack && !rewrite && !d.pyResfs.external {
