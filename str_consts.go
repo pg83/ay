@@ -606,7 +606,6 @@ var (
 	strKernelMatrixnetMnSseH                                                                 = internStr("kernel/matrixnet/mn_sse.h")
 	strKotlin                                                                                = internStr("--kotlin")
 	strKotlinCompiler                                                                        = internStr("--kotlin-compiler")
-	strKotlinGrpcOutBJavaOut                                                                 = internStr("--kotlin_grpc_out=$(B)/java_out")
 	strKotlinOutBJavaOut                                                                     = internStr("--kotlin_out=$(B)/java_out")
 	strKt                                                                                    = internStr("**/*.kt")
 	strKtlint                                                                                = internStr("ktlint")

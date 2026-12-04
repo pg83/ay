@@ -311,8 +311,7 @@ type JavaData struct {
 	srcs                   []string
 	kotlinProto            bool
 	javaProtoCommonVersion string
-	javaProtoArgs          []JavaProtoArg
-	protoEnv               *javaProtoEnvironment
+	protoCommand           *javaProtoCommand
 	protocFlags            []string
 	protoNamespace         string
 	protoAddIncl           []javaAddIncl
@@ -381,12 +380,6 @@ type javaTestData struct {
 	cwd              string
 
 	ignoreClasspathClash []string
-}
-
-type JavaProtoArg struct {
-	value      STR
-	tool       ARG
-	kotlinGrpc bool
 }
 
 type JavaModule struct {
@@ -584,10 +577,6 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	jm.closureReady = true
 	jm.globals = javaOwnGlobals(jm.unmanageable)
-
-	if unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
-		jm.data.protoEnv = ctx.javaProtoCommandEnv(jm, env)
-	}
 
 	jm.setupIncDirs()
 

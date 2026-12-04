@@ -75,28 +75,32 @@ func commandVariableUseIn(text string, env Environment, name ENV, stack []ENV) c
 	return usage
 }
 
-func configuredCommandEnv(text, commandVar string, env Environment, na *NodeArenas) EnvVars {
+func configuredCommandText(text, commandVar, argsVar string, env Environment) string {
 	command := commandWithRef(text, commandVar)
 
 	if command != "" {
 		text = command
 	}
 
-	// Record resource use only while expanding environment assignments.
-	scope := env
-	scope.resourceUses = nil
-	expanded := substMacroDeeply(text, nil, scope, nil, &substPolicy{
+	// Resource use is recorded when the selected operands are rendered.
+	env.resourceUses = nil
+	expanded := substMacroDeeply(text, nil, env, nil, &substPolicy{
 		command:       true,
 		keepModifiers: true,
-		literal:       func(name string) bool { return name == commandVar },
+		literal:       func(name string) bool { return name == commandVar || name == argsVar },
 	})
 
 	// An expanded alias can supply the executable reference or a command separator.
 	if command == "" || strings.Contains(expanded, "&&") {
-		expanded = commandWithRef(expanded, commandVar)
+		return commandWithRef(expanded, commandVar)
 	}
 
-	var values map[string]string
+	return expanded
+}
+
+func configuredCommandEnv(text, commandVar string, env Environment, na *NodeArenas) EnvVars {
+	expanded := configuredCommandText(text, commandVar, "", env)
+	values := map[string]string{}
 
 	for ref := range commandRefs(expanded) {
 		if ref.flags&modEnv == 0 {
@@ -109,17 +113,13 @@ func configuredCommandEnv(text, commandVar string, env Environment, na *NodeAren
 			value = env.string(internedEnv(ref.name))
 		}
 
-		for _, assignment := range splitShellWords(env.expand(value)) {
-			if name, val, _ := strings.Cut(assignment, "="); name != "" {
-				if values == nil {
-					values = map[string]string{}
-				}
-
-				values[name] = val
-			}
-		}
+		setCommandEnvironment(values, env.expand(value))
 	}
 
+	return commandEnvironment(values, na)
+}
+
+func commandEnvironment(values map[string]string, na *NodeArenas) EnvVars {
 	if len(values) == 0 {
 		return envVarsVCS
 	}
@@ -133,4 +133,12 @@ func configuredCommandEnv(text, commandVar string, env Environment, na *NodeAren
 	}
 
 	return na.envList(sortedEnvVars(values)...)
+}
+
+func setCommandEnvironment(values map[string]string, text string) {
+	for _, assignment := range splitShellWords(text) {
+		if name, value, _ := strings.Cut(assignment, "="); name != "" {
+			values[name] = value
+		}
+	}
 }

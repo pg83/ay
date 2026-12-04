@@ -69,7 +69,8 @@ type ConfState struct {
 	expansions *BumpAllocator[confMacroExpansion]
 	calls      *BumpAllocator[confMacroCallExpansion]
 
-	structuredCommands map[*confCommand]structuredCommand
+	structuredCommands    map[*confCommand]structuredCommand
+	structuredMacroBodies map[*confCommand]structuredCommand
 }
 
 func newConfState() *ConfState {

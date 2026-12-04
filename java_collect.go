@@ -550,7 +550,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 func javaConfBodyToo(name STR) bool {
 	switch name {
-	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR, kwWITH_KOTLIN_GRPC, kwJAVA_PROTO_PLUGIN:
+	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR:
 		return true
 	}
 
@@ -773,23 +773,10 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		nameEnv := internEnvSTR(nameID)
 		rawText := strings.Join(anyStrs(raw[1:]), " ")
 
-		var value string
+		value := strings.Join(args[1:], " ")
 
 		if jm.unit.proto && nameEnv == envJavaProtoArgs {
-			// Expand the makefile escapes and defer command modifiers until peer resources are bound.
-			value = substMacroDeeply(rawText, nil, Environment{}, nil, &substPolicy{makefile: true})
-
-			// The plugin handlers emit the tool and output arguments. Keep
-			// appended protoc options in the order they were configured.
-			for i, arg := range args[1:] {
-				flag, _, hasValue := strings.Cut(arg, "=")
-
-				if hasValue && strings.HasPrefix(flag, "--") && strings.HasSuffix(flag, "_opt") {
-					d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{value: javaArgSTR(ids, i+1, arg)})
-				}
-			}
-		} else {
-			value = strings.Join(args[1:], " ")
+			value = expandSourceScalarVarRefView(rawText, env)
 		}
 
 		if prev, ok := env.lookupENV(nameEnv); ok && prev != "" {
@@ -1127,10 +1114,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV1Options), explicit: true})
 	case kwGO_GRPC_GATEWAY_V2_OPENAPI_SRCS:
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV2Options), explicit: true})
-	case kwWITH_KOTLIN_GRPC:
-		d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{kotlinGrpc: true})
-	case kwJAVA_PROTO_PLUGIN:
-		javaProtoPluginMacro(d, args, ids)
 	case kwPROTO_NAMESPACE:
 		env.setString(envProtoNamespace, args[len(args)-1])
 		d.addProtoInclude(args, true)
@@ -1181,17 +1164,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	}
 
 	return true
-}
-
-func javaProtoPluginMacro(d *JavaData, args []string, ids []ANY) {
-	if len(args) < 2 {
-		return
-	}
-
-	d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoArg{
-		value: javaArgSTR(ids, 0, args[0]),
-		tool:  internArgSTR(javaArgSTR(ids, 1, args[1])),
-	})
 }
 
 func javaArgSTR(ids []ANY, i int, text string) STR {

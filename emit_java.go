@@ -263,6 +263,10 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 	ctx.javaRegisterProducers(jm, frame)
 	ctx.javaRegisterFiles(jm)
 
+	if jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
+		jm.data.protoCommand = ctx.javaBindProtoCommand(jm, Environment{s: &frame.ifEnv})
+	}
+
 	outs := jm.outputs()
 
 	if len(outs) == 0 {
@@ -390,46 +394,13 @@ func (ctx *GenCtx) javaRegisterProducers(jm *JavaModule, frame *ModuleFrame) {
 
 	e.emitDeclaredProducers(nil)
 
-	add := func(tokens []ANY) {
-		for _, token := range tokens {
-			out := copyFileOutputVFS(jm.dir, token.string())
-
-			if !jm.acceptsInput(out) {
-				continue
+	// Module input extensions take precedence over noauto, including for
+	// redirected stdout. Other outputs enter through explicit source bindings.
+	for _, index := range e.prodOrder {
+		for _, out := range e.prodPos[index].outs {
+			if info := e.codegen.lookup(out); info != nil && jm.acceptsInput(info.OutputPath) {
+				jm.macroOuts = javaPushUniq(jm.macroOuts, info.OutputPath)
 			}
-
-			jm.macroOuts = javaPushUniq(jm.macroOuts, out)
-		}
-	}
-
-	for _, entry := range d.copyFiles {
-		add([]ANY{internAny(entry.Dst)})
-	}
-
-	for _, stmt := range d.fromSandboxes {
-		add(stmt.OUTFiles)
-		add(stmt.OUTNoAutoFiles)
-	}
-
-	for _, entry := range d.bundles {
-		add([]ANY{internAny(entry.Name)})
-	}
-
-	for _, stmt := range d.runPrograms {
-		add(stmt.OUTFiles)
-		add(stmt.OUTNoAutoFiles)
-
-		if stmt.StdoutFile != nil && !stmt.StdoutNoAuto {
-			add([]ANY{*stmt.StdoutFile})
-		}
-	}
-
-	for _, stmt := range d.runPython {
-		add(stmt.OUTFiles)
-		add(stmt.OUTNoAutoFiles)
-
-		if stmt.StdoutFile != nil {
-			add([]ANY{*stmt.StdoutFile})
 		}
 	}
 }
@@ -838,27 +809,70 @@ func (ctx *GenCtx) javaEmitEvProto(jm *JavaModule, scanCtx *ScanContext, ev VFS)
 	return out
 }
 
-type javaProtoEnvironment struct {
+type javaProtoCommand struct {
+	args      []ANY
+	files     []VFS
+	tools     []javaProtoTool
 	vars      EnvVars
 	resources []STR
 }
 
-func (ctx *GenCtx) javaProtoCommandEnv(jm *JavaModule, env Environment) *javaProtoEnvironment {
-	command := jm.instance.Platform.conf.program.commands["_JAVA_PROTO_CMD"]
+type javaProtoTool struct {
+	binary VFS
+	ref    NodeRef
+}
+
+func (ctx *GenCtx) javaBindProtoCommand(jm *JavaModule, env Environment) *javaProtoCommand {
+	conf := jm.instance.Platform.conf
+	command := conf.program.commands["_JAVA_PROTO_CMD"]
 
 	if command == nil {
 		return nil
 	}
 
-	commandEnv := env.cloneInto(&ctx.javaProtoEnv)
-
 	for _, decl := range ctx.javaResourceGlobals(jm) {
-		commandEnv.setResource(decl)
+		env.setResource(decl)
 	}
 
-	out := new(javaProtoEnvironment)
-	commandEnv.resourceUses = &out.resources
-	out.vars = configuredCommandEnv(command.cmd, "JAVA_PROTOC", commandEnv, ctx.na)
+	out := new(javaProtoCommand)
+	env.resourceUses = &out.resources
+	vars := map[string]string{}
+
+	scope := commandBindings{
+		env:  env,
+		conf: conf,
+		resolve: func(flags macroFlags, operand ANY) ANY {
+			if flags&modTool != 0 {
+				ref, bin := ctx.toolRef(jm.instance.Platform, internArgSTR(operand.relOrSelf()))
+				tool := javaProtoTool{binary: bin, ref: ref}
+
+				if !slices.Contains(out.tools, tool) {
+					out.tools = append(out.tools, tool)
+				}
+
+				return bin.any()
+			}
+
+			input := resolveSourceOrGeneratedANY(ctx, jm.instance, operand, jm.data.srcDirs)
+			out.files = javaPushUniq(out.files, input)
+
+			return input.any()
+		},
+		setEnv: func(text string) {
+			setCommandEnvironment(vars, text)
+		},
+	}
+
+	argsVar := envJavaProtoArgs.string()
+	text := configuredCommandText(command.cmd, "JAVA_PROTOC", argsVar, env)
+
+	for ref := range commandRefs(text) {
+		if ref.flags&modEnv != 0 || !ref.raw && ref.name == argsVar {
+			out.args = scope.appendRef(out.args, &ref)
+		}
+	}
+
+	out.vars = commandEnvironment(vars, ctx.na)
 
 	return out
 }
@@ -889,21 +903,20 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 	args = append(args, internAnys(d.protocFlags)...)
 	args = append(args, protoVFS.rel().any())
 
-	for _, arg := range d.javaProtoArgs {
-		switch {
-		case arg.kotlinGrpc:
-			kgrpc := b.resourcePath(globals, "KOTLIN_GRPC", "/grpc_kotlin")
+	configured := d.protoCommand
 
-			args = append(args, internV("--plugin=protoc-gen-kotlin_grpc=", kgrpc.string(), "/grpc_kotlin").any(), strKotlinGrpcOutBJavaOut.any())
-		case arg.tool != 0:
-			ref, bin := ctx.toolRef(jm.instance.Platform, arg.tool)
-			name := arg.value.string()
+	if configured != nil {
+		args = append(args, configured.args...)
 
-			b.deps = append(b.deps, ref)
-			b.input(bin)
-			args = append(args, internV("--plugin=protoc-gen-", name, "=", bin.string()).any(), internV("--", name, "_out=$(B)/java_out").any())
-		default:
-			args = append(args, arg.value.any())
+		for _, tool := range configured.tools {
+			b.input(tool.binary)
+			b.deps = append(b.deps, tool.ref)
+		}
+
+		b.input(configured.files...)
+
+		for _, in := range configured.files {
+			b.deps = append(b.deps, b.use(in))
 		}
 	}
 
@@ -915,9 +928,9 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 
 	b.cmd(args, cwd)
 
-	if env := d.protoEnv; env != nil {
-		b.cmds[0].Env = env.vars
-		b.cmds[0].Resources = env.resources
+	if configured != nil {
+		b.cmds[0].Env = configured.vars
+		b.cmds[0].Resources = configured.resources
 	}
 
 	b.input(protoVFS)

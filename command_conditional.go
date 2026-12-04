@@ -18,8 +18,14 @@ type commandArgument struct {
 type commandTerm struct {
 	literal string
 	ref     *macroRef
+	call    *commandCall
 	choice  *commandIf
 	test    commandBool
+}
+
+type commandCall struct {
+	name string
+	args structuredCommand
 }
 
 type commandIf struct {
@@ -46,17 +52,33 @@ func parseStructuredCommand(text string) structuredCommand {
 }
 
 func (s *ConfState) structuredCommand(command *confCommand) structuredCommand {
-	if parsed, ok := s.structuredCommands[command]; ok {
+	return cachedStructuredCommand(&s.structuredCommands, command, command.cmd)
+}
+
+func (s *ConfState) structuredMacroBody(command *confCommand) structuredCommand {
+	if parsed, ok := s.structuredMacroBodies[command]; ok {
 		return parsed
 	}
 
-	parsed := parseStructuredCommand(command.cmd)
+	// A command macro's body is substituted before it enters the caller's
+	// command expression. This makes escaped command modifiers active.
+	text := substMacroDeeply(command.cmd, nil, Environment{}, nil, &substPolicy{makefile: true})
 
-	if s.structuredCommands == nil {
-		s.structuredCommands = make(map[*confCommand]structuredCommand)
+	return cachedStructuredCommand(&s.structuredMacroBodies, command, text)
+}
+
+func cachedStructuredCommand(cache *map[*confCommand]structuredCommand, command *confCommand, text string) structuredCommand {
+	if parsed, ok := (*cache)[command]; ok {
+		return parsed
 	}
 
-	s.structuredCommands[command] = parsed
+	parsed := parseStructuredCommand(text)
+
+	if *cache == nil {
+		*cache = make(map[*confCommand]structuredCommand)
+	}
+
+	(*cache)[command] = parsed
 
 	return parsed
 }
@@ -83,7 +105,7 @@ func (p *structuredCommandParser) arguments(inCall bool) structuredCommand {
 	}
 
 	if inCall {
-		throwFmt("unclosed IF in structured command: %s", p.text)
+		throwFmt("unclosed call in structured command: %s", p.text)
 	}
 
 	return args
@@ -143,8 +165,14 @@ func (p *structuredCommandParser) term(quote byte, inCall bool) commandTerm {
 		if ref, ok := scanMacroRef(p.text, start, true); ok {
 			p.pos = ref.end
 
-			if quote == 0 && ref.name == "IF" && p.text[start+1] != '{' && p.pos < len(p.text) && p.text[p.pos] == '(' {
-				return commandTerm{choice: p.conditional()}
+			if quote == 0 && p.text[start+1] != '{' && p.pos < len(p.text) && p.text[p.pos] == '(' {
+				args := p.callArgs()
+
+				if ref.name == "IF" {
+					return commandTerm{choice: commandConditional(args)}
+				}
+
+				return commandTerm{call: &commandCall{name: ref.name, args: args}}
 			}
 
 			return commandTerm{ref: &ref, test: parseCommandBool(p.text[start:ref.end])}
@@ -190,7 +218,7 @@ func commandLiteral(text string, quoted bool) commandTerm {
 	return commandTerm{literal: text}
 }
 
-func (p *structuredCommandParser) conditional() *commandIf {
+func (p *structuredCommandParser) callArgs() structuredCommand {
 	p.depth++
 
 	if p.depth > 256 {
@@ -201,6 +229,10 @@ func (p *structuredCommandParser) conditional() *commandIf {
 	args := p.arguments(true)
 	p.depth--
 
+	return args
+}
+
+func commandConditional(args structuredCommand) *commandIf {
 	var call commandIf
 	var branch *structuredCommand
 	hasCondition := false
@@ -261,16 +293,25 @@ type commandBindings struct {
 	locals  []confMacroBinding
 	env     Environment
 	resolve func(macroFlags, ANY) ANY
+	setEnv  func(string)
+	conf    *Conf
+	depth   int
 }
 
-func (b commandBindings) lookup(ref *macroRef) macroValues {
+func (b commandBindings) value(ref *macroRef) macroValues {
 	if ref.raw {
 		return macroValues{single: commandLiteral(ref.name, true).literal, one: true}
 	}
 
 	values, _ := macroLookup(ref.name, b.locals, b.env, nil, substCommand)
 
-	if values.one && values.vfs == 0 {
+	return values
+}
+
+func (b commandBindings) lookup(ref *macroRef) macroValues {
+	values := b.value(ref)
+
+	if !ref.raw && values.one && values.vfs == 0 {
 		value := substMacroDeeply(values.single, b.locals, b.env, nil, substVariables)
 
 		if value == "" {
@@ -412,6 +453,8 @@ func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []
 		}
 
 		return out
+	case term.call != nil:
+		return b.appendCall(out, term.call)
 	case term.ref == nil:
 		return append(out, internAny(term.literal))
 	case term.test.op != "":
@@ -425,12 +468,88 @@ func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []
 	}
 }
 
+func (b commandBindings) nested() commandBindings {
+	if b.depth == confMacroCallStackSize {
+		throwFmt("recursion in structured command expansion")
+	}
+
+	b.depth++
+
+	return b
+}
+
+func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
+	if b.conf == nil {
+		throwFmt("no configuration for command call %s", call.name)
+	}
+
+	program := b.conf.program
+	var scratch [8]ANY
+	args := b.nested().appendArgs(scratch[:0], call.args)
+	name := internStr(call.name)
+	macro := program.macros[name]
+	command := program.commands[call.name]
+
+	if len(args) > 0 && program.specializations[name][args[0]] != 0 {
+		command = program.commands[call.name+":"+args[0].string()]
+	}
+
+	if macro == nil || command == nil {
+		throwFmt("unknown configured command %s", call.name)
+	}
+
+	binding := b.conf.state.bind(macro, args)
+
+	if binding.failure != "" {
+		throwFmt("%s: %s", call.name, binding.failure)
+	}
+
+	b = b.nested()
+	b.locals = binding.locals
+
+	return b.appendArgs(out, b.conf.state.structuredMacroBody(command))
+}
+
 func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
+	if b.setEnv != nil && ref.flags&modEnv != 0 {
+		values := b.value(ref)
+
+		for i := 0; i < values.count(); i++ {
+			b.setEnv(substMacroDeeply(values.at(i), b.locals, b.env, nil, substCommand))
+		}
+
+		return out
+	}
+
 	if ref.flags&modHide != 0 && ref.flags&(modInput|modTool) == 0 {
 		return out
 	}
 
-	values := b.lookup(ref)
+	var values macroValues
+
+	if b.conf != nil && ref.flags == 0 && !ref.raw {
+		values = b.value(ref)
+
+		if values.one && values.vfs == 0 {
+			text := values.single
+
+			if text == "" {
+				return out
+			}
+
+			if !strings.ContainsAny(text, "$ \\&\"'") && strings.IndexFunc(text, unicode.IsSpace) < 0 {
+				return append(out, internAny(text))
+			}
+
+			return b.nested().appendArgs(out, parseStructuredCommand(text))
+		}
+	} else {
+		values = b.lookup(ref)
+
+		if b.conf != nil && ref.raw && ref.flags&(modInput|modTool) != 0 {
+			values.single = substMacroDeeply(values.single, b.locals, b.env, nil, substCommand)
+		}
+	}
 
 	if values.count() == 0 {
 		return out
