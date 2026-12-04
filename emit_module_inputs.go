@@ -240,17 +240,14 @@ func (e *EmitContext) collectExplicitArchiveInput(meta SrcMeta) bool {
 }
 
 type archiveActionInput struct {
-	path VFS
-	ref  NodeRef
+	info *GeneratedFileInfo
 	meta SrcMeta
 }
 
-func (e *EmitContext) registerArchiveInput(info *GeneratedFileInfo, global bool) {
-	// ymake routes the committed action's outputs before processing them by extension.
-	if info != nil && info.ProducerRef != 0 && e.archiveInputExts.accepts(info.OutputPath) {
-		e.actionArchiveInputs = append(e.actionArchiveInputs, archiveActionInput{
-			path: info.OutputPath, ref: info.ProducerRef, meta: SrcMeta{Global: global},
-		})
+func (e *EmitContext) registerArchiveInput(info *GeneratedFileInfo) {
+	// QueueCommandOutputs skips temporary outputs before AddSource checks the module's extensions.
+	if info != nil && info.ProducerRef != 0 && info.OutputFlags.queued() && e.archiveInputExts.accepts(info.OutputPath) {
+		e.actionArchiveInputs = append(e.actionArchiveInputs, archiveActionInput{info: info})
 	}
 }
 
@@ -258,9 +255,38 @@ func (e *EmitContext) collectActionArchiveInputs() {
 	inputs := e.actionArchiveInputs
 	e.actionArchiveInputs = inputs[:0]
 	for _, input := range inputs {
-		e.collectArchiveInput(input.path, input.ref, input.meta)
+		info := input.info
+		meta := input.meta
+		meta.Global = info.OutputFlags&outputGlobal != 0
+		e.collectArchiveInput(info.OutputPath, info.ProducerRef, meta)
 	}
 	clear(inputs)
+}
+
+func (e *EmitContext) collectStandaloneActionOutput(info *GeneratedFileInfo) {
+	if !info.OutputFlags.queued() {
+		return
+	}
+
+	// Some plugin actions are submitted after the extension queue has drained.
+	input := info.OutputPath
+	meta := SrcMeta{Global: info.OutputFlags&outputGlobal != 0}
+	if e.archiveInputExts.declared() {
+		if e.archiveInputExts.accepts(input) {
+			e.collectArchiveInput(input, info.ProducerRef, meta)
+		}
+		return
+	}
+
+	exts, _ := e.instance.Platform.conf.moduleInputExts(e.d.confModule)
+	if exts.declared() && !exts.accepts(input) {
+		return
+	}
+	if meta.Global {
+		e.addModuleGlobalInput(input)
+	} else {
+		e.appendObject(info.ProducerRef, input, meta)
+	}
 }
 
 func (e *EmitContext) collectArchiveInput(input VFS, ref NodeRef, meta SrcMeta) {

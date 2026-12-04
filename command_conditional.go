@@ -451,6 +451,17 @@ func (b commandBindings) visitInputs(command structuredCommand, visit func(ANY))
 	b.appendArgs(nil, command)
 }
 
+func (b commandBindings) visitOutputs(command structuredCommand, visit func(macroFlags, ANY)) {
+	b.planning, b.discardArgs = true, true
+	b.resolve = nil
+	b.env.resourceUses = nil
+	b.effects = &commandEffects{attribute: func(flags macroFlags, _, value ANY) ANY {
+		visit(flags, value)
+		return value
+	}}
+	b.appendArgs(nil, command)
+}
+
 func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY {
 	for _, arg := range command {
 		switch len(arg.terms) {
@@ -632,7 +643,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	induced := !b.planning && flags&modInducedDeps != 0 && b.effects != nil && b.effects.inducedInclude != nil
 	expandValue := b.conf != nil && !ref.raw && flags&^modHide == 0
 	tracksInput := b.resolve != nil && (flags&modInput != 0 || !b.planning && flags&modTool != 0)
-	tracksAttribute := attributes && (flags&modOutput != 0 ||
+	tracksAttribute := attributes && (flags&(modOutput|modTmp) != 0 ||
 		!b.planning && flags&(modCwd|modOutputInclude|modEnv|modKeyValue|modRequirements) != 0)
 	if b.discardArgs && flags != 0 && !expandValue && !tracksInput && !tracksAttribute && !induced {
 		return out
@@ -681,7 +692,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	} else {
 		values = b.lookup(ref)
 
-		if b.conf != nil && ref.raw && (induced || flags&(modInput|modTool|modCwd|modOutput|modOutputInclude) != 0) {
+		if b.conf != nil && ref.raw && (induced || flags&(modInput|modTool|modCwd|modOutput|modOutputInclude|modTmp) != 0) {
 			values.single = substMacroDeeply(values.single, b.locals, b.env, nil, substCommand)
 		}
 	}
@@ -742,7 +753,7 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 		if flags&modOutput == 0 {
 			value = structuredPath(value, flags)
 		}
-		if attributes && (flags&modOutput != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
+		if attributes && (flags&(modOutput|modTmp) != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
 			value = b.effects.attribute(flags, operand, value)
 		}
 		if induced && value != strEmpty.any() {

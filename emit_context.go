@@ -95,6 +95,7 @@ type EmitContext struct {
 	archiveInputExts    confInputExts
 	archiveGlobalExts   confInputExts
 	archiveAction       bool
+	sourceOutputFlags   actionOutputFlags
 	actionArchiveInputs []archiveActionInput
 }
 
@@ -629,7 +630,7 @@ func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
 	if e.archiveAction {
 		for i := range e.actionArchiveInputs {
 			input := &e.actionArchiveInputs[i]
-			if input.path == out && input.ref == ref {
+			if input.info.OutputPath == out && input.info.ProducerRef == ref {
 				// An object producer can attach source metadata to its registered output.
 				input.meta = meta
 				return
@@ -667,7 +668,7 @@ func (e *EmitContext) enqueueSrc(meta SrcMeta) {
 	}
 
 	for _, input := range e.actionArchiveInputs {
-		if input.path == meta.Source.vfs() {
+		if input.info.OutputPath == meta.Source.vfs() {
 			return
 		}
 	}
@@ -698,12 +699,15 @@ func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 	info.OwnerModule = e.instance.Path
 	info.OwnerChain = e.frame.owned
 	info.OwnerSerial = e.frame.serial
+	info.OutputFlags |= e.sourceOutputFlags
 
-	e.collectScriptOutput(info.OutputPath)
+	if info.OutputFlags.queued() {
+		e.collectScriptOutput(info.OutputPath)
+	}
 
 	generated := e.codegen.register(info)
 	if e.archiveAction {
-		e.registerArchiveInput(generated, info.GlobalOutput)
+		e.registerArchiveInput(generated)
 	}
 
 	return generated

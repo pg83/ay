@@ -194,7 +194,7 @@ func (e *EmitContext) resourceSourceMeta(items []ResourceItem, output VFS) SrcMe
 	return SrcMeta{Source: output.any(), Global: true}
 }
 
-func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS, payload []ANY, resources []STR, inputs, buildFrom InputChunks, textInputs []VFS, deps []NodeRef) NodeRef {
+func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS, flags actionOutputFlags, payload []ANY, resources []STR, inputs, buildFrom InputChunks, textInputs []VFS, deps []NodeRef) NodeRef {
 	if info := e.codegen.lookup(outputObj); info != nil && info.ResourceObjcopy && info.OwnerModule == e.instance.Path && info.OwnerSerial != e.frame.serial {
 		return info.ProducerRef
 	}
@@ -212,7 +212,7 @@ func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS
 
 	ref := e.emitNode(node)
 
-	e.register(GeneratedFileSpec{OutputPath: outputObj, ProducerRef: ref, ResourceObjcopy: true})
+	e.register(GeneratedFileSpec{OutputPath: outputObj, ProducerRef: ref, ResourceObjcopy: true, OutputFlags: flags})
 
 	return ref
 }
@@ -579,10 +579,14 @@ func (e *EmitContext) packObjcopyResourceChunk(chunk []ResourceItem, p ResourceP
 
 	outputObj := build(dir, sep, "objcopy_", hash, ".o")
 	deps := oc.deps
-	ref := e.buildObjcopyNode(oc, &pyObjcopyKV, outputObj, payload, resourceUses, inputs, buildFrom, e.resourceTextInputs(chunk), deps)
+	flags := e.configuredOutputFlags("RUN_PYTHON3", "OUT_GLOBAL", outputObj, outputGlobal)
+	ref := e.buildObjcopyNode(oc, &pyObjcopyKV, outputObj, flags, payload, resourceUses, inputs, buildFrom, e.resourceTextInputs(chunk), deps)
 	meta := e.resourceSourceMeta(chunk, outputObj)
 
-	e.collectObj(ref, outputObj, meta)
+	if flags.queued() {
+		meta.Global = flags&outputGlobal != 0
+		e.collectObj(ref, outputObj, meta)
+	}
 
 	return ref, outputObj
 }

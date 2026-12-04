@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -80,12 +81,17 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 	}
 
 	for _, outVFS := range outputs {
+		var flags actionOutputFlags
+		if slices.ContainsFunc(run.OUTNoAutoFiles, func(token ANY) bool { return outVFSByToken[token] == outVFS }) {
+			flags = outputNoAuto
+		}
 		e.register(GeneratedFileSpec{
 			OutputPath:      outVFS,
 			ProducerRef:     jvRef,
 			ProducerMainOut: outputs[0],
 			ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: antlrParsedIncludes(instance.Path.relString(), run)},
 			OnUse:           pending,
+			OutputFlags:     flags,
 		})
 	}
 

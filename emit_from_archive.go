@@ -63,18 +63,23 @@ func (e *EmitContext) emitFromArchive(stmt FromArchiveEntry) {
 	for i, out := range outputs {
 		e.scanner.inheritInducedIncludes(out, induced, nil)
 
+		var flags actionOutputFlags
+		if i >= len(stmt.OUTFiles) {
+			flags = outputNoAuto
+		}
 		info := e.register(GeneratedFileSpec{
 			OutputPath: out, ProducerRef: ref, OnUse: pending,
 			ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: parsed},
 			ProducerMainOut: outputs[0],
+			OutputFlags:     flags,
 		})
 
-		e.collectExtractionOutput(info, i < len(stmt.OUTFiles))
+		e.collectExtractionOutput(info)
 	}
 }
 
-func (e *EmitContext) collectExtractionOutput(info *GeneratedFileInfo, auto bool) {
-	if !auto {
+func (e *EmitContext) collectExtractionOutput(info *GeneratedFileInfo) {
+	if info.OutputFlags&outputNoAuto != 0 {
 		return
 	}
 

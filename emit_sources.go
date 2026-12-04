@@ -2,11 +2,20 @@ package main
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 )
 
 func (e *EmitContext) emitOneSource(meta SrcMeta) {
+	var scope actionOutputFlags
+	if meta.Global {
+		scope = outputGlobal
+	}
+	if scope != e.sourceOutputFlags {
+		previous := e.sourceOutputFlags
+		e.sourceOutputFlags = scope
+		defer func() { e.sourceOutputFlags = previous }()
+	}
+
 	if e.instance.Language == LangDocsProto {
 		if srcExtClassOf(meta.Source) == srcExtProto {
 			e.emitProtoDoc(e.sourceForEmission(meta))
@@ -232,7 +241,7 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 		return false
 	}
 
-	if input.isBuild() && e.noAutoOutput(input) {
+	if input.isBuild() && info.OutputFlags&outputNoAuto != 0 && info.OwnerModule == e.instance.Path {
 		e.warnUnconfiguredSource(input)
 
 		return true
@@ -259,32 +268,6 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 
 func (e *EmitContext) warnUnconfiguredSource(input VFS) {
 	e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
-}
-
-func (e *EmitContext) noAutoOutput(v VFS) bool {
-	module := e.instance.Path.relString()
-
-	declared := func(files []ANY, stdout *ANY, stdoutNoAuto bool) bool {
-		if stdoutNoAuto && stdout != nil && copyFileOutputVFS(module, stdout.string()) == v {
-			return true
-		}
-
-		return slices.ContainsFunc(files, func(f ANY) bool { return copyFileOutputVFS(module, f.string()) == v })
-	}
-
-	for _, stmt := range e.d.runPrograms {
-		if declared(stmt.OUTNoAutoFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
-			return true
-		}
-	}
-
-	for _, stmt := range e.d.runPython {
-		if declared(stmt.OUTNoAutoFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {

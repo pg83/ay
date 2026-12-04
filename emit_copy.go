@@ -40,7 +40,7 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
 
 	if info == nil && e.archiveAction {
 		// A sibling can reuse a registered copy without submitting a new node.
-		e.registerArchiveInput(e.codegen.lookup(st.dstVFS), false)
+		e.registerArchiveInput(e.codegen.lookup(st.dstVFS))
 	}
 
 	if !e.archiveInputExts.declared() && demanded && extIsArchiveMember(entry.Dst) {
@@ -101,6 +101,9 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 			SourcePath:     srcVFS,
 			ProducerRef:    ref,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
+		}
+		if !entry.Auto {
+			info.OutputFlags = outputNoAuto
 		}
 
 		if entry.WithContext {

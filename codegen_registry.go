@@ -30,6 +30,34 @@ type GeneratedFileInfo struct {
 	InputsOnly      bool
 	ResourceObjcopy bool
 	SharedCompile   bool
+	OutputFlags     actionOutputFlags
+}
+
+type actionOutputFlags uint8
+
+const (
+	outputGlobal actionOutputFlags = 1 << iota
+	outputNoAuto
+	outputTemporary
+	outputUndeclared
+)
+
+func actionOutputModifiers(flags macroFlags) actionOutputFlags {
+	var output actionOutputFlags
+	if flags&modGlobal != 0 {
+		output |= outputGlobal
+	}
+	if flags&modNoAuto != 0 {
+		output |= outputNoAuto
+	}
+	if flags&modTmp != 0 {
+		output |= outputTemporary
+	}
+	return output
+}
+
+func (flags actionOutputFlags) queued() bool {
+	return flags&(outputTemporary|outputUndeclared) == 0
 }
 
 type GeneratedFileRare struct {
@@ -149,7 +177,7 @@ type GeneratedFileSpec struct {
 	InputsOnly          bool
 	ResourceObjcopy     bool
 	SharedCompile       bool
-	GlobalOutput        bool
+	OutputFlags         actionOutputFlags
 }
 
 type CollectionPeerInfo struct {

@@ -630,7 +630,13 @@ func (e *EmitContext) emitPyResfsPack(name, flag string, items []PyResfsItem, re
 
 	ref := e.ctx.emit.emitNodePtr(&node.Node)
 
-	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, GeneratorRefs: toolRefs})
-	e.moduleGlobals = append(e.moduleGlobals, out)
-	e.moduleGlobalInputs = append(e.moduleGlobalInputs, out)
+	macro := pyResfsPackMacro
+	if selective && e.d.pyResfs.selectivePack {
+		macro = "_PY3_RESFS_PACK_SELECTIVE"
+	}
+	flags := e.configuredOutputFlags(macro, "OUT", out, outputGlobal|outputNoAuto)
+	info := e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, GeneratorRefs: toolRefs, OutputFlags: flags})
+	if !e.archiveAction {
+		e.collectStandaloneActionOutput(info)
+	}
 }

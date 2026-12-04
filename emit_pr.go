@@ -280,6 +280,11 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		parsed := prOutputParsedIncludes(ctx.na, out.any(), stmt, protoImportPbH)
+		var flags actionOutputFlags
+		if stmt.StdoutNoAuto && stdoutVFS != nil && out == *stdoutVFS ||
+			slices.ContainsFunc(stmt.OUTNoAutoFiles, func(token ANY) bool { return outVFSByToken[token] == out }) {
+			flags = outputNoAuto
+		}
 		e.register(GeneratedFileSpec{
 			OutputPath:      out,
 			BuildInputs:     snap.inVFSs,
@@ -288,6 +293,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 			GeneratorRefs:   generatorRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, parsed),
 			OnUse:           pending,
+			OutputFlags:     flags,
 		})
 	}
 

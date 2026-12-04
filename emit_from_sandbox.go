@@ -16,7 +16,6 @@ var fromSandboxScriptInputs = []VFS{
 type SandboxRecipe struct {
 	Stmt    *FromSandboxStmt
 	Outputs []VFS
-	Auto    int
 	Python3 ANY
 }
 
@@ -62,12 +61,8 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 	if info := e.existingSandbox(stmt); info != nil {
 		recipe := info.sandbox()
 
-		for i, out := range recipe.Outputs {
-			local := info.specification()
-
-			local.OutputPath = out
-
-			e.collectExtractionOutput(e.register(local), i < recipe.Auto)
+		for _, out := range recipe.Outputs {
+			e.collectExtractionOutput(e.register(e.codegen.mustInfo(out).specification()))
 		}
 
 		return
@@ -85,12 +80,16 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 	ref := ctx.emit.reserve()
 	pending := e.pendingEmit(func() { e.emitReservedNode(node, ref) })
 	parsed := extractionOutputIncludes(ctx.na, stmt.OutputIncludes)
-	recipe := &SandboxRecipe{Stmt: stmt, Outputs: outVFSs, Auto: auto, Python3: e.d.tc.Python3}
+	recipe := &SandboxRecipe{Stmt: stmt, Outputs: outVFSs, Python3: e.d.tc.Python3}
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
 	for i, out := range outVFSs {
 		e.scanner.inheritInducedIncludes(out, induced, nil)
 
+		var flags actionOutputFlags
+		if i >= auto {
+			flags = outputNoAuto
+		}
 		info := e.register(GeneratedFileSpec{
 			OutputPath:     out,
 			Sandbox:        recipe,
@@ -99,9 +98,10 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 
 			ProducerMainOut: outVFSs[0],
 			OnUse:           pending,
+			OutputFlags:     flags,
 		})
 
-		e.collectExtractionOutput(info, i < auto)
+		e.collectExtractionOutput(info)
 	}
 }
 
