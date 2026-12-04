@@ -161,6 +161,18 @@ class ProvisionTest(unittest.TestCase):
         self.assertTrue((self.slice / marker.name).is_file())
         self.assertFalse((self.slice / MODULE).exists())
 
+        module.unlink()
+        module.mkdir()
+        definition = self.source / DEFINITION
+        contents = "class BuildMethodOptions:\n    pass\n"
+        definition.write_text(contents)
+        self.build_slice()
+        self.assertEqual((self.slice / DEFINITION).read_text(), contents)
+
+        definition.unlink()
+        self.build_slice()
+        self.assertFalse(os.path.lexists(self.slice / DEFINITION))
+
     def test_frontend_module_copy_does_not_follow_a_link_outside_the_checkout(self):
         outside = self.work / "external"
         outside.mkdir()
@@ -210,23 +222,46 @@ class ProvisionLiveTest(unittest.TestCase):
             if arg == "--flags"
         )
 
+    def stock_runner_flags(self, source, args, graph, prefix=()):
+        # The checkout's launcher supplies the embedded BuildMethodOptions.
+        # Disable the ymake servers so the initial strace can finish.
+        stock_args = ["--no-prefetch", "--no-ymake-tool-servermode", "--no-ymake-pic-servermode"]
+        with patch.dict(os.environ, YA_SOURCE_ROOT=str(source)):
+            cmd = [*prefix, str(source / "ya"), *provision.run_command([*args[:-1], *stock_args, args[-1]])]
+            self.assertEqual(provision.ya_run(cmd, source, str(graph)).returncode, 0)
+        return self.runner_flags(graph, args[-1])
+
+    def frontend_layouts(self, source):
+        module = source / MODULE
+        definition = source / DEFINITION
+        yield "regular"
+
+        shared = module.with_name("shared_flags.py")
+        definition.rename(shared)
+        definition.symlink_to("../shared_flags.py")
+        yield "leaf-link"
+        definition.unlink()
+        shared.rename(definition)
+
+        moved = module.with_name("frontend_options")
+        module.rename(moved)
+        module.symlink_to(moved.name, target_is_directory=True)
+        yield "parent-link"
+        module.unlink()
+        moved.rename(module)
+
     def test_sliced_distbuild_runner_matches_current_stock_ya(self):
         source, ay, index = (Path(os.environ[name]).resolve(strict=True) for name in LIVE_TOOLS)
         target = "devtools/ya/test/tests/exectest/cannot_use_system_tools"
         args = ["make", "-G", "-j0", "--dist", "--sandboxing", "--cache-tests",
-                "--no-yt-store", "-t", "--test-tag=ya:manual", target]
-        with tempfile.TemporaryDirectory() as work_path, patch.dict(os.environ, YA_SOURCE_ROOT=str(source)):
+                "--no-yt-store", "--no-src-links", "-t", "--test-tag=ya:manual", target]
+        with tempfile.TemporaryDirectory() as work_path, patch.dict(os.environ, GOGC="100", YA_NO_REPORT="1"):
             os.environ.pop("SSH_AUTH_SOCK", None)
             work = Path(work_path)
             trace = work / "trace"
-            reference = work / "ya.json"
-            # Use the executable stock launcher directly so the checkout is only read.
             strace = [os.environ.get("STRACE", "strace"), "-f", "-y", "-qq", "-s", "4096",
                       "-e", "trace=%file,getdents64", "-o", str(trace)]
-            self.assertEqual(provision.ya_run(
-                [*strace, str(source / "ya"), *provision.run_command(args)], source, str(reference),
-            ).returncode, 0)
-            expected = self.runner_flags(reference, target)
+            expected = self.stock_runner_flags(source, args, work / "stock.json", strace)
             self.assertTrue(expected)
             reads, listed, exists, links = provision.parse_trace(trace, str(source))
             self.assertNotIn(DEFINITION, reads | exists | links.keys())
@@ -235,23 +270,46 @@ class ProvisionLiveTest(unittest.TestCase):
             sliced = work / "slice"
             with contextlib.redirect_stdout(io.StringIO()):
                 provision.build_slice(source, sliced, reads, listed, exists, links)
-            archive = provision.pack_validation_archive(str(sliced), work / "slice.tar.zst")
-            indexed = work / "slice.indexed"
-            with indexed.open("wb") as output, subprocess.Popen(
-                ["zstd", "-qdc", "--", archive], stdout=subprocess.PIPE,
-            ) as tar:
-                subprocess.run([index, "--root-marker", ".arcadia.root"], stdin=tar.stdout, stdout=output, check=True)
-                self.assertEqual(tar.wait(), 0)
+            (sliced / "ya").chmod(0o755)
 
+            definition = (source / DEFINITION).read_bytes()
             env = provision.ya_env()
             env.pop("YA_SOURCE_ROOT", None)
-            for root in (sliced, indexed):
-                with self.subTest(root=root.name):
-                    actual = work / f"{root.name}.json"
-                    with actual.open("wb") as output:
-                        subprocess.run([ay, *args, "--source-root", root], cwd=work, env=env,
-                                       stdout=output, stderr=subprocess.PIPE, check=True, timeout=120)
-                    self.assertEqual(self.runner_flags(actual, target), expected)
+            uncached = ("--no-tree-index",)
+            for name in self.frontend_layouts(sliced):
+                with self.subTest(layout=name):
+                    case = work / name
+                    case.mkdir()
+                    archive_path = case / "slice.tar"
+                    with tarfile.open(archive_path, "w") as archive:
+                        archive.add(sliced, arcname="checkout")
+                    with tarfile.open(archive_path) as archive:
+                        archive.extractall(case, filter="data")
+                    physical = case / "checkout"
+                    self.assertEqual((physical / DEFINITION).read_bytes(), definition)
+                    stock = self.stock_runner_flags(physical, args, case / "stock.json")
+                    self.assertEqual(stock, expected)
+
+                    indexed = case / "slice.indexed"
+                    with archive_path.open("rb") as archive, indexed.open("wb") as output:
+                        subprocess.run([index, "--root-marker", ".arcadia.root"], stdin=archive,
+                                       stdout=output, check=True, timeout=120)
+                    cache = ("--tree-index", case / "tree-index")
+                    for label, root, extra in (("physical", physical, uncached), ("indexed", indexed, uncached),
+                                               ("cold", indexed, cache), ("warm", indexed, cache)):
+                        with self.subTest(source=label):
+                            actual = case / f"{label}.json"
+                            with actual.open("wb") as output:
+                                subprocess.run([ay, *args, "--source-root", root, *extra], cwd=work, env=env,
+                                               stdout=output, stderr=subprocess.PIPE, check=True, timeout=120)
+                            self.assertEqual(self.runner_flags(actual, target), stock)
+
+            with self.subTest(layout="absent"):
+                # The stock launcher still has the current embedded definition.
+                # The pinned feature_cython_py2_inputs graph in dev/config.json
+                # covers the historical omitted-source defaults.
+                (sliced / DEFINITION).unlink()
+                self.assertEqual(self.stock_runner_flags(sliced, args, work / "stock-absent.json"), expected)
 
 
 if __name__ == "__main__":
