@@ -1,3 +1,5 @@
+import re
+
 from tst.make.lib import MakeTest, PROJECT
 
 
@@ -167,3 +169,47 @@ PREPARE_INDUCED_DEPS(TO_BOTH h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/includes/shared.h
         )
         self.check_inputs(self.node(graph, "answer.proto"), self.paths("S", "generate.py"))
         self.check_compile_pair(graph)
+
+    def test_configured_plugin_action_owns_tool_options_and_properties(self):
+        path = "build/conf/proto.conf"
+        conf = (self.root / path).read_text()
+        conf, count = re.subn(
+            r"(?m)^    SET_APPEND\(CPP_PROTO_OPTS \$_PROTO_PLUGIN_ARGS_BASE\(\$NAME \$TOOL \$EXTRA_OUT_FLAG\)\)$",
+            "    SET_APPEND(CPP_PROTO_OPTS $_E2E_CPP_PLUGIN_ACTION())",
+            conf,
+        )
+        self.assertEqual(count, 1)
+        self.write_tree(path, conf + rf"""
+macro _E2E_CPP_PLUGIN_ACTION() {{
+    .CMD=$_PROTO_PLUGIN_ARGS_BASE(configured {PROJECT}/tools/selected mode=configured level=2) \$_FMT_INDUCED_DEPS(cpp ${{ARCADIA_ROOT}}/{PROJECT}/includes/configured_source.h) \$_FMT_INDUCED_DEPS(h ${{ARCADIA_ROOT}}/{PROJECT}/includes/configured_header.h)
+}}
+""")
+        self.tool("writer", f"INDUCED_DEPS(h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/includes/unused.h)")
+        self.tool("selected", f"INDUCED_DEPS(h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/includes/selected.h)")
+        self.library()
+        self.schema()
+        self.headers("configured_source", "configured_header", "selected", "unused")
+        graph = self.graph()
+
+        producer = self.node(graph, "answer.writer.hpp")
+        expected_tool = f"$(B)/{PROJECT}/tools/selected/selected"
+        args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in producer["cmds"][0]["cmd_args"]]
+        self.assertEqual([arg for arg in args if arg.startswith(("--plugin=protoc-gen-configured=", "--configured_"))], [
+            f"--plugin=protoc-gen-configured={expected_tool}", "--configured_out=$(B)/",
+            "--configured_opt=mode=configured", "--configured_opt=level=2",
+        ])
+        self.check_inputs(producer, self.paths("S", "answer.proto") | {expected_tool})
+        self.assertIn(self.node(graph, "tools/selected/selected")["uid"], producer["deps"])
+
+        for filename in ("answer.pb.cc", "answer.writer.cc"):
+            with self.subTest(source=filename):
+                self.check_inputs(
+                    self.node(graph, filename + ".o"),
+                    self.paths("B", filename, "answer.pb.h") | self.header_inputs("configured_source", "selected"),
+                )
+        for filename, outputs in (("use_base.cpp", ()), ("use_writer.cpp", ("answer.writer.hpp",))):
+            with self.subTest(source=filename):
+                self.check_inputs(
+                    self.node(graph, filename + ".o"),
+                    self.paths("B", "answer.pb.h", *outputs) | self.paths("S", filename) | self.header_inputs("configured_header", "selected"),
+                )
