@@ -7,6 +7,7 @@ import (
 
 var (
 	strYqlPrebuiltFinalize     = internStr("_YQL_PREBUILT_FINALIZE")
+	strYqlInternalizedFinalize = internStr("_YQL_INTERNALIZED_SOURCE_FINALIZE")
 	strYqlPythonSourceFinalize = internStr("_YQL_PYTHON_UDF_SOURCE_FINALIZE")
 	strYqlAddUdfDepsContrib    = internStr("_ADD_YQL_UDF_DEPS_CONTRIB")
 	strYqlPrebuiltToolCmd      = internStr("$_YQL_PREBUILT_TOOL_CMD")
@@ -23,7 +24,8 @@ var (
 func setupYqlModule(d *ModuleData, name TOK, env Environment, conf *Conf) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
 
-	if name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) {
+	if name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) ||
+		name == tokYqlInternalizedLibrary || name == tokYqlInternalizedLibraryFat {
 		d.yqlConfigEpilogue = conf.moduleProperty(d.confModule, moduleEpilogue)
 	}
 
@@ -191,6 +193,9 @@ func (d *ModuleData) callYqlConfig(ctx *GenCtx, modulePath string, kind ModuleKi
 			run(tokSuppressions.str(), ctx.varWords(env.str(envYqlSourceSuppressions)))
 			collect(kwSRCS, ctx.varWords(env.str(envYqlSourceSrcs)))
 			collectStmts(ctx, modulePath, kind, language, []Stmt{&PeerdirStmt{Paths: ctx.varWords(env.str(envYqlSourcePeers)), Implicit: python}}, env, d, onWarn, platform)
+		case strYqlInternalizedFinalize:
+			collect(kwSRCS, ctx.varWords(env.str(envYqlSourceSrcs)))
+			collect(kwPEERDIR, ctx.varWords(env.str(envYqlSourcePeers)))
 		case strYqlPythonSourceFinalize:
 			setup := internStr("_MAKE_YQL_PYTHON_UDF")
 

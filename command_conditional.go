@@ -293,6 +293,7 @@ type commandBindings struct {
 	locals  []confMacroBinding
 	env     Environment
 	resolve func(macroFlags, ANY) ANY
+	output  func(string) VFS
 	setEnv  func(string)
 	conf    *Conf
 	depth   int
@@ -521,7 +522,9 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		return out
 	}
 
-	if ref.flags&modHide != 0 && ref.flags&(modInput|modTool) == 0 {
+	declaresOutput := b.output != nil && ref.flags&modOutput != 0
+
+	if ref.flags&modHide != 0 && ref.flags&(modInput|modTool) == 0 && !declaresOutput {
 		return out
 	}
 
@@ -570,8 +573,12 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			value = b.resolve(ref.flags, value)
 		}
 
-		if ref.flags&modHide != 0 {
+		if ref.flags&modHide != 0 && !declaresOutput {
 			continue
+		}
+
+		if file := value.vfs(); file != 0 && ref.flags&modRootRel != 0 {
+			value = file.rel().any()
 		}
 
 		if ref.flags&^(modInput|modTool) == 0 {
@@ -581,11 +588,23 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		}
 
 		if value, keep := applyMacroMods(ref, value.string(), prefix, suffix); keep {
+			var arg ANY
+
+			if declaresOutput {
+				arg = b.output(value).any()
+
+				if ref.flags&modHide != 0 {
+					continue
+				}
+			} else {
+				arg = internAny(value)
+			}
+
 			if separate {
 				out = append(out, internAny(head))
 			}
 
-			out = append(out, internAny(value))
+			out = append(out, arg)
 		}
 	}
 

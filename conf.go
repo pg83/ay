@@ -44,6 +44,7 @@ const (
 	moduleUsesPeersLateOutputs
 	moduleIncludeTag
 	moduleEpilogue
+	moduleTransition
 	modulePropertyCount
 )
 
@@ -170,6 +171,8 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleIncludeTag
 	case ".EPILOGUE":
 		property = moduleEpilogue
+	case ".TRANSITION":
+		property = moduleTransition
 	default:
 		return false
 	}

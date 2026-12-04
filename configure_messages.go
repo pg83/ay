@@ -20,7 +20,7 @@ var (
 	testSizeTimeouts     = map[string]int{"small": 60, "medium": 600, "large": 3600}
 	protoModelKeywords   = []string{"FILE", "OUTPUT_INCLUDES", "PROTODESC", "PROTODESC_NAME"}
 	usrvProtoKeywords    = []string{"FILE", "FILES", "IMPORTS", "OPTS_FILE", "ORIGINS", "OUTPUT_INCLUDES", "PROTODESC", "PROTODESC_NAME"}
-	libraryModuleTypes   = map[TOK]bool{tokLibrary: true, tokPy3Library: true, tokGoLibrary: true, tokProtoLibrary: true}
+	libraryModuleTypes   = map[TOK]bool{tokLibrary: true, tokPy3Library: true, tokGoLibrary: true, tokProtoLibrary: true, tokYqlInternalizedLibrary: true}
 	tsColors             = strings.NewReplacer("{COLORS.red}", tsRed, "{COLORS.green}", tsGreen, "{COLORS.yellow}", tsYell, "{COLORS.cyan}", tsCyan, "{COLORS.reset}", tsReset)
 )
 

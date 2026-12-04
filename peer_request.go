@@ -83,6 +83,13 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		return result
 	}
 
+	if declaration != nil && declaration.Name == tokYqlInternalizedLibraryFat {
+		result := &ModuleEmitResult{ModuleStmtName: declaration.Name, excluded: true}
+		ctx.memoPut(request, result)
+
+		return result
+	}
+
 	peer, result := ctx.resolvePeerInstance(request, declaration)
 
 	if result == nil {

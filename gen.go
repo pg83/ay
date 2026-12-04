@@ -2123,7 +2123,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			continue
 		}
 
-		if peerResult.isPROGRAM && !(isRustModule(d.moduleStmt.Name) && peerResult.ModuleStmtName == tokCrateProcMacro) {
+		if peerResult.ModuleStmtName == tokYqlInternalizedLibraryFat ||
+			peerResult.isPROGRAM && !(isRustModule(d.moduleStmt.Name) && peerResult.ModuleStmtName == tokCrateProcMacro) {
 			if kind == peerKindUserPeer {
 				ctx.onWarn(incompatiblePeerWarn(instance, p))
 			}
@@ -2968,6 +2969,18 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genYqlPrebuiltCopy(d.yqlPrebuiltInput, yqlPrebuiltOutput(instance, d), resourceGlobalsClosure, false)
 	}
 
+	if moduleName == tokYqlInternalizedLibraryFat {
+		ref, out := e.emitYqlFatArchive(env, peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs)
+		result := &ModuleEmitResult{
+			ModuleStmtName: moduleName, ARRef: ref, ARPath: &out, LDRef: ref, LDPath: &out,
+			ResourceGlobalClosure: resourceGlobalsClosure, TestSuites: e.styleSuites(resourceGlobalsClosure),
+		}
+
+		ctx.memoPut(instance, result)
+
+		return result
+	}
+
 	if isProgramModuleType(d.moduleStmt.Name) || isDllModuleType(d.moduleStmt.Name) {
 		binaryName := programBinaryName(instance, d.moduleStmt) + instance.Platform.programSuffix()
 
@@ -3169,6 +3182,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result.SbomComponentRef = ownSbomRef
 	result.SbomComponentPath = ownSbomPath
 	result.ResourceGlobalClosure = resourceGlobalsClosure
+
+	if arPath != nil && (d.yqlPrebuiltInput != 0 || moduleName == tokYqlInternalizedLibrary) {
+		e.register(GeneratedFileSpec{OutputPath: *arPath, ProducerRef: arRef, ProducerMainOut: *arPath, ModuleType: d.moduleStmt.Name})
+	}
 
 	if isGoModuleType(d.moduleStmt.Name) {
 		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, *arPath, resourceGlobalsClosure)...)
@@ -3673,8 +3690,17 @@ func (ctx *GenCtx) enterDirectory(instance ModuleInstance, dir *DirEvaluation, s
 }
 
 func declaredInstance(instance ModuleInstance, name TOK) ModuleInstance {
-	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent && picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib) {
-		instance.Platform = instance.Platform.pic()
+	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent {
+		pic := picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib)
+
+		if name == tokYqlInternalizedLibraryFat {
+			conf := instance.Platform.conf
+			pic = conf.moduleProperty(conf.module(name.str(), ""), moduleTransition).string() == "pic"
+		}
+
+		if pic {
+			instance.Platform = instance.Platform.pic()
+		}
 	}
 
 	if instance.Language == LangPy && name != tokProtoLibrary && name != tokRosLibrary && name != tokFbsLibrary {
