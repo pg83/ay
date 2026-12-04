@@ -135,7 +135,8 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	}
 
 	if e.deferCC && !e.producersOnly() {
-		for lo := 0; e.d.unit.Tag != unitTagPy3Bin && lo < len(e.resources); {
+		// Collection applies the module's macro limits before plugins add their resource batches.
+		for lo := 0; lo < len(e.resources); {
 			hi := lo + 1
 
 			for hi < len(e.resources) && !e.resources[hi-1].EndsBatch {
