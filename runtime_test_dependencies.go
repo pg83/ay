@@ -37,6 +37,9 @@ func (e *EmitContext) recordTestDependencyModule(result *ModuleEmitResult, decla
 	if name == tokPackageFinal || name == tokCiGroup || d.nots != nil && e.instance.Language != LangTSPrepare || declaration == tokSdcUnion && e.instance.Language == LangCPP {
 		final = true
 	}
+	if declaration == tokProtoLibrary && d.confModule != nil {
+		final = d.confModule.has(moduleIsFinalTarget)
+	}
 
 	sharedObject, unrollBundle := testDependencySharedObject(name), false
 

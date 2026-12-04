@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	peerRequested PeerRequest = 1 << (36 + iota)
+	peerRequested PeerRequest = 1 << iota
 	peerGo
 	peerOptional
 	peerExplicit
@@ -37,6 +37,7 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		peer.Language = Language(entry.resolved >> 1 & 15)
 		peer.Demand = ModuleDemand(entry.resolved & variantDemandMask >> variantDemandShift)
 		peer.YqlCurrent = entry.resolved&(1<<13) != 0
+		peer.configuredVariant = uint16(entry.resolved >> 16)
 
 		if entry.resolved&variantPIC != 0 {
 			peer.Platform = peer.Platform.pic()
@@ -104,7 +105,7 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 	return result
 }
 
-type PeerRequest uint64
+type PeerRequest uint8
 
 func makePeerRequest(d *ModuleData) PeerRequest {
 	r := peerRequested
@@ -227,20 +228,17 @@ func (ctx *GenCtx) selectPeerVariant(peer *ModuleInstance, request ModuleInstanc
 
 	tags := ctx.peerTagSet(request.PeerTags)
 
-	for _, variant := range peer.Platform.conf.peerVariants(owner) {
+	for i, variant := range peer.Platform.conf.peerVariants(owner) {
 		if !slices.Contains(tags, variant.tag) {
 			continue
 		}
 
-		shape, ok := shapes[variant.sub]
+		candidate, ok := peer.Platform.conf.variantInstance(*peer, owner, variant, i)
 
 		if !ok {
 			throwFmt("gen: %s: PEERDIR to %s selects %s of %s, which ay does not model", request.PeerFrom.relString(), peer.Path.relString(), variant.sub.string(), owner.string())
 		}
 
-		candidate := *peer
-
-		candidate.Kind, candidate.Language, candidate.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
 		candidate = ctx.finishPeerInstance(candidate, request.Peer, declaration.Name)
 
 		result := genModule(ctx, candidate)

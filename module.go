@@ -74,15 +74,16 @@ type FlagSet struct {
 type ModuleDemand uint8
 
 type ModuleInstance struct {
-	Path       VFS
-	PeerFrom   VFS
-	Kind       ModuleKind
-	Language   Language
-	Platform   *Platform
-	Peer       PeerRequest
-	PeerTags   STR
-	Demand     ModuleDemand
-	YqlCurrent bool
+	Path              VFS
+	PeerFrom          VFS
+	Kind              ModuleKind
+	Language          Language
+	Platform          *Platform
+	PeerTags          STR
+	configuredVariant uint16 // One-based position in the multimodule's configured variant order.
+	Peer              PeerRequest
+	Demand            ModuleDemand
+	YqlCurrent        bool
 }
 
 func newToolInstance(host *Platform, path string) ModuleInstance {

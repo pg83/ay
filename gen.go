@@ -79,8 +79,8 @@ var dirLoopsReported, makeFilesReported bool
 
 const (
 	variantDemandShift   = 5
-	variantDemandMask    = uint16(0x7) << variantDemandShift
-	variantPIC           = uint16(1) << 14
+	variantDemandMask    = uint32(0x7) << variantDemandShift
+	variantPIC           = uint32(1) << 14
 	peerKindImplicit     = 0
 	peerKindUserPeer     = 2
 	peerKindUnitTestPeer = 3
@@ -308,10 +308,10 @@ type GenCtx struct {
 
 type moduleMemoEntry struct {
 	result   *ModuleEmitResult
-	peer     PeerRequest
+	variant  uint32
+	resolved uint32
 	tags     STR
-	variant  uint16
-	resolved uint16
+	peer     PeerRequest
 }
 
 type moduleMemoChunk struct {
@@ -611,8 +611,9 @@ type DirEvaluation struct {
 	owned        ownerChain
 	subscribers  []STR
 	recurseKinds []TOK
-	path         VFS
 	module       *ModuleStmt
+	protoTags    *protoVariantTags
+	path         VFS
 	declared     bool
 	recorded     bool
 	rejectAsPeer bool
@@ -1655,6 +1656,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		declaration = frame.entry.declaration
 
+		if frame.entry.moduleName() == tokProtoLibrary && !ctx.protoVariantEnabled(instance, declaration, nil) {
+			result := &ModuleEmitResult{ModuleStmtName: tokProtoLibrary, excluded: true}
+			ctx.memoPut(instance, result)
+			return result
+		}
+
 		return genJavaModule(ctx, instance, frame.entry.moduleName(), stmts, env)
 	}
 
@@ -1735,13 +1742,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.moduleVariants = sandboxVariants
 	}
 
-	if moduleName != tokPy3Program {
+	if moduleName == tokProtoLibrary {
+		excluded = !ctx.protoVariantEnabled(instance, declaration, d)
+	} else if moduleName != tokPy3Program {
 		tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
 		excluded = tag != 0 && moduleExcludesTag(d, tag)
-	}
-
-	if moduleName == tokProtoLibrary && instance.Language == LangDocsProto {
-		excluded = excluded || d.moduleVariants&(1<<LangDocsProto) == 0
 	}
 
 	if isSandboxPythonTask(moduleName) {
@@ -1822,18 +1827,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	if d.nots != nil {
-		if d.moduleStmt.Name == tokProtoLibrary {
-			_, included := d.excludeTags[protoModuleTag(instance.Language, d.moduleStmt.Schema)]
-
-			if !included {
-				result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name}
-
-				ctx.memoPut(instance, result)
-
-				return result
-			}
-		}
-
 		result := e.emitNotsModule()
 
 		ctx.memoPut(instance, result)
@@ -2792,6 +2785,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		MainOutInducedInputs: len(d.cythonCpp) > 0,
 		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
 	}
+	if instance.configuredVariant != 0 {
+		if suffix := strings.TrimPrefix(env.expand(env.string(envObjectSuffix)), "."); suffix != "" {
+			d.cc.ObjSuf = internStr(suffix)
+		}
+	}
 
 	d.bindLocalCompilerFlags(env)
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
@@ -3280,8 +3278,8 @@ func (ctx *GenCtx) scannerFor(instance ModuleInstance) *IncludeScanner {
 	return ctx.scannerForPlatform(instance.Platform)
 }
 
-func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint16 {
-	pbit := uint16(0)
+func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint32 {
+	pbit := uint32(0)
 
 	switch in.Platform {
 	case ctx.host:
@@ -3295,7 +3293,7 @@ func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint16 {
 		pbit |= 1 << 13
 	}
 
-	return uint16(in.Path&1)<<15 | uint16(in.Kind)<<8 | uint16(in.Demand)<<variantDemandShift | uint16(in.Language)<<1 | pbit
+	return uint32(in.configuredVariant)<<16 | uint32(in.Path&1)<<15 | uint32(in.Kind)<<8 | uint32(in.Demand)<<variantDemandShift | uint32(in.Language)<<1 | pbit
 }
 
 func (ctx *GenCtx) memoGet(in ModuleInstance) *ModuleEmitResult {
@@ -3305,7 +3303,7 @@ func (ctx *GenCtx) memoGet(in ModuleInstance) *ModuleEmitResult {
 }
 
 func (ctx *GenCtx) memoEntry(in ModuleInstance) (moduleMemoEntry, bool) {
-	mask := ^uint16(0)
+	mask := ^uint32(0)
 
 	if in.Peer == 0 {
 		mask &^= variantDemandMask
@@ -3328,7 +3326,7 @@ func (ctx *GenCtx) memoPut(in ModuleInstance, result *ModuleEmitResult) {
 	ctx.memoPutResolved(in, result, 0)
 }
 
-func (ctx *GenCtx) memoPutResolved(in ModuleInstance, result *ModuleEmitResult, resolved uint16) {
+func (ctx *GenCtx) memoPutResolved(in ModuleInstance, result *ModuleEmitResult, resolved uint32) {
 	ctx.memo.add(in.Path.rel(), moduleMemoEntry{result: result, variant: ctx.instanceVariant(in), peer: in.Peer, tags: in.PeerTags, resolved: resolved})
 }
 

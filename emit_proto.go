@@ -516,7 +516,14 @@ func appendPbHCompanions(dst []IncludeDirective, pbhImports []IncludeDirective, 
 }
 
 func (e *EmitContext) emitCppProtoFamilySource(meta SrcMeta, spec *ProtoSpec) {
-	for _, cc := range e.emitProtoPB(e.sourceForEmission(meta), spec) {
+	source := e.sourceForEmission(meta)
+	var sources []VFS
+	if command := e.configuredProtoCommand(spec); command != 0 {
+		sources = e.emitConfiguredProto(source, command)
+	} else {
+		sources = e.emitProtoPB(source, spec)
+	}
+	for _, cc := range sources {
 		child := meta
 
 		child.Source = cc.any()
@@ -525,6 +532,103 @@ func (e *EmitContext) emitCppProtoFamilySource(meta SrcMeta, spec *ProtoSpec) {
 	}
 
 	e.markProtoPendingAR()
+}
+
+var (
+	envProtoCommand         = internEnv("_PROTO_CMDLINE")
+	envCppProtoCommand      = internEnv("_CPP_PROTO_CMDLINE")
+	strProtoCommandIncludes = internStr("_PROTO__INCLUDE")
+)
+
+func (e *EmitContext) configuredProtoCommand(spec *ProtoSpec) STR {
+	if e.instance.configuredVariant == 0 || spec.options != envCppProtoOpts {
+		return 0
+	}
+	env := e.d.cc.CompilerEnv
+	command := env.str(envProtoCommand)
+	if command == env.str(envCppProtoCommand) || command == internStr("$_CPP_PROTO_CMDLINE") {
+		return 0
+	}
+	return command
+}
+
+func (e *EmitContext) emitConfiguredProto(source VFS, command STR) []VFS {
+	ctx, conf := e.ctx, e.instance.Platform.conf
+	na := ctx.na
+	var includeScratch [12]ANY
+	include := append(includeScratch[:0], bldRootDirVFS.any(), srcRootDirVFS.any())
+	for _, dir := range e.commandScope().protoInclude {
+		include = append(include, dir.any())
+	}
+	locals := [...]confMacroBinding{
+		nativeCommandLocal("SRC", []ANY{source.any()}),
+		{name: strProtoCommandIncludes, values: include, bound: true},
+	}
+	var outputIncludes []IncludeDirective
+	var outputScratch [8]protoOutput
+	declared := outputScratch[:0]
+	main := -1
+	bindings := commandBindings{
+		env: e.d.cc.CompilerEnv, locals: locals[:], moduleVars: locals[1:], legacyCalls: true,
+		effects: &commandEffects{attribute: func(flags macroFlags, operand, value ANY) ANY {
+			if flags&modOutput != 0 {
+				out := javaProtoOutputPath(e.instance.Path.relString(), flags, operand, value.string())
+				if flags&modTmp == 0 {
+					if flags&modMain != 0 && main < 0 {
+						main = len(declared)
+					}
+					declared = append(declared, protoOutput{path: out, flags: flags})
+				}
+				return out.any()
+			}
+			if flags&modOutputInclude != 0 {
+				output := copyFileOutputVFS(e.instance.Path.relString(), value.string())
+				outputIncludes = append(outputIncludes, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(output.any())})
+			}
+			return value
+		}},
+	}
+	bound := e.bindNativeCommand(conf.state.structuredTemplate(command.string()), bindings, KV{})
+	if len(declared) == 0 {
+		throwFmt("gen: %s: no outputs in the configured protoc command", source.relString())
+	}
+	if main > 0 {
+		first := declared[main]
+		copy(declared[1:main+1], declared[:main])
+		declared[0] = first
+	}
+	outputs := na.vfs.alloc(len(declared))[:len(declared):len(declared)]
+	for i, out := range declared {
+		outputs[i] = out.path
+	}
+	na.vfs.commit(len(outputs))
+
+	ref := ctx.emit.reserve()
+	tools := na.vfsList(bound.tools...)
+	toolRefs := na.refList(bound.toolRefs...)
+	roots := na.rootInputList(bound.inputs)
+	commandEnv := bound.commandEnv(na, envVarsVCS)
+	pending := e.pendingEmit(func() {
+		imports := e.scanner.walkClosure(source, e.d.scanCtx, scanDomainProto)
+		inputs := na.inputList(tools, append(roots, imports.bucketList()...)...)
+		node := Node{Platform: e.instance.Platform, Env: commandEnv,
+			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(bound.args), Cwd: bound.cwd, Env: commandEnv}),
+			KV:   &bound.kv, Extra: nodeExtraKVExts(bound.extra), Outputs: outputs,
+			Inputs: inputs, ForeignDepRefs: toolRefs, Resources: na.strs.list(bound.resources...),
+		}
+		e.emitReservedNode(NodeSpec{Node: node, input: InputSpec{roots: inputs[1:]}}, ref)
+	})
+	parsed := ParsedIncludeSet{parsedIncludesLocal: na.dirs.list(outputIncludes...)}
+	sources := e.orderedCC[:0]
+	for _, out := range declared {
+		e.register(GeneratedFileSpec{OutputPath: out.path, ProducerRef: ref, ProducerMainOut: outputs[0],
+			GeneratorRefs: toolRefs, ParsedIncludes: parsed, OnUse: pending})
+		if out.flags&modNoAuto == 0 && isCCSourceExt(out.path.relString()) {
+			sources = append(sources, out.path)
+		}
+	}
+	e.orderedCC = sources[:0]
+	return sources
 }
 
 func (e *EmitContext) markProtoPendingAR() {

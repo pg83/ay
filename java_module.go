@@ -521,14 +521,6 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 		genModule(ctx, native)
 	}
 
-	if unit.proto && jm.data.excludeTags[env.string(envMODULE_TAG)] {
-		r := &ModuleEmitResult{ModuleStmtName: moduleName}
-
-		ctx.memoPut(instance, r)
-
-		return r
-	}
-
 	ctx.recordConfiguration(instance, nil, jm.data.test.depends)
 
 	for _, check := range jm.data.styleChecks {

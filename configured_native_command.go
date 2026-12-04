@@ -99,7 +99,11 @@ func (e *EmitContext) bindNativeCommand(command structuredCommand, bindings comm
 			return path.any()
 		}
 	}
-	bindings.effects = &commandEffects{attribute: func(flags macroFlags, _ ANY, value ANY) ANY {
+	effects := bindings.effects
+	bindings.effects = &commandEffects{attribute: func(flags macroFlags, operand, value ANY) ANY {
+		if effects != nil && effects.attribute != nil {
+			value = effects.attribute(flags, operand, value)
+		}
 		if flags&modOutput != 0 {
 			return copyFileOutputVFS(e.instance.Path.relString(), value.string()).any()
 		}

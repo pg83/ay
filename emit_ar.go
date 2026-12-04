@@ -113,8 +113,22 @@ func (e *EmitContext) appendArchiveTail(moduleDir string) {
 	}
 }
 
-func (e *EmitContext) arName(moduleDir, prefix, name string) string {
+func (e *EmitContext) archiveAffixes(prefix string) (string, string) {
 	prefix, suffix := e.instance.Platform.archiveNaming(prefix)
+	if e.instance.configuredVariant != 0 {
+		env := Environment{s: &e.frame.ifEnv}
+		if v, ok := env.lookupENV(envMODULE_PREFIX); ok {
+			prefix = env.expand(v)
+		}
+		if v, ok := env.lookupENV(envMODULE_SUFFIX); ok {
+			suffix = env.expand(v)
+		}
+	}
+	return prefix, suffix
+}
+
+func (e *EmitContext) arName(moduleDir, prefix, name string) string {
+	prefix, suffix := e.archiveAffixes(prefix)
 	start := len(e.resStrBuf)
 
 	if name != "" {
@@ -132,7 +146,7 @@ func (e *EmitContext) arName(moduleDir, prefix, name string) string {
 
 func (e *EmitContext) globalArName(moduleDir, prefix, name string) string {
 	base := e.arName(moduleDir, prefix, name)
-	_, suffix := e.instance.Platform.archiveNaming(prefix)
+	_, suffix := e.archiveAffixes(prefix)
 	start := len(e.resStrBuf)
 
 	e.resStrBuf = append(e.resStrBuf, base[:len(base)-len(suffix)]...)

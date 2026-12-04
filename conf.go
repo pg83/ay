@@ -3880,7 +3880,7 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 
 	switch {
 	case macro != nil:
-	case handled || declared:
+	case handled || declared || program.emptyFormals[v.Raw] != 0:
 		return
 	case v.Raw == strNotsToolConfigure && d.nots != nil:
 		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)

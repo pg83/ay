@@ -2357,7 +2357,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		}
 
 		if sources, ok := s.(*SrcsStmt); ok && !d.interpreting && d.confMacroDepth == 0 {
-			if entry := ctx.entryOf(d); entry != nil && entry.compileVariant != nil {
+			if entry := ctx.entryOf(d); entry != nil && (entry.compileVariant != nil || entry.instance.configuredVariant != 0) {
 				if alias := platform.conf.moduleAlias(d.confModule, kwSRCS); alias != kwSRCS {
 					expandConfMacro(ctx, modulePath, kind, language,
 						UnknownStmt{Raw: alias, Args: expandStmtTokens(sources.Sources, env), Line: sources.Line}, false, env, d, onWarn, platform)
@@ -2459,6 +2459,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			var configured *confModule
 			if entry := ctx.entryOf(d); entry != nil {
 				configured = entry.compileVariant
+				if entry.instance.configuredVariant != 0 {
+					configured = entry.instance.configuredSubmodule(owner)
+				}
 				if configured != nil {
 					d.confModule = configured
 					env.setStringID(envMODULE_TAG, configured.sub)
@@ -2871,6 +2874,14 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		case *EndStmt:
 			if !d.processModuleEnd(fs, modulePath, v.Line, onWarn) {
 				continue
+			}
+
+			// The first configured submodule fixes the directory's variant set
+			// before its epilogue or any of the other variants can run.
+			if m := d.confModule; m != nil && m.order == 0 && (m.owner == tokProtoLibrary.str() || m.owner == strProtoSchema) {
+				if entry := ctx.entryOf(d); entry != nil && entry.dir.protoTags == nil {
+					entry.dir.storeProtoTags(d)
+				}
 			}
 
 			if d.discovering {

@@ -69,6 +69,9 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 
 		return selected
 	}
+	if name == tokProtoLibrary {
+		return ctx.protoDependencyInstances(instance, declaration)
+	}
 
 	frame := ctx.pushFrame()
 
@@ -107,56 +110,11 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 		first.Language = LangPy2
 	}
 
-	if declaration.Schema {
-		first.Language = LangCPP
-	}
-
 	env := buildIfEnvInto(&frame.ifEnv, first)
 	d := collectModuleInto(ctx, first, moduleStmts(ctx, dir), env, ctx.onWarn, &frame.d, nil)
 
-	if declaration.Schema {
-		var instances []ModuleInstance
-
-		for _, unit := range []struct {
-			language Language
-			included bool
-		}{
-			{LangCPP, true},
-			{LangJava, true},
-			{LangPy2, true},
-			{LangPy, true},
-			{LangGo, true},
-			{LangTS, false},
-			{LangTSPrepare, false},
-			{LangDescProto, true},
-			{LangProtoDescriptions, true},
-		} {
-			excluded, specified := d.excludeTags[protoModuleTag(unit.language, true)]
-
-			if excluded || d.onlyTags && !specified || !unit.included && !specified {
-				continue
-			}
-
-			peer := instance
-
-			peer.Language = unit.language
-
-			if unit.language == LangJava {
-				peer.Kind = KindJavaMain
-			}
-
-			instances = append(instances, peer)
-		}
-
-		return instances
-	}
-
 	instances := []ModuleInstance{instance}
 	variants := d.moduleVariants
-
-	if name == tokProtoLibrary && !moduleExcludesTag(d, strPyProto) {
-		variants |= 1 << LangPy2
-	}
 
 	if name == tokPy23Library || name == tokPy23NativeLibrary || name == tokPy23Test {
 		variants |= 1 << LangPy2

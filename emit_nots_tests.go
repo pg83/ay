@@ -85,7 +85,12 @@ func (e *EmitContext) notsSuite(name string, globals []ResourceDecl, meta TestMe
 	return s
 }
 
-func (e *EmitContext) notsSuiteDependencies(target string, legacyRecipeTool bool) []NodeRef {
+func (e *EmitContext) notsSuitePeers(target string) []string {
+	pm := e.ctx.parsers
+	return pm.notsPeers(target, pm.notsJSON(target+"/package.json"))
+}
+
+func (e *EmitContext) notsSuiteDependencies(target string, peers []string, legacyRecipeTool bool) []NodeRef {
 	prepare := e.codegen.use(build(target, "/package.json"))
 	refs := []NodeRef{prepare.ProducerRef}
 
@@ -93,9 +98,7 @@ func (e *EmitContext) notsSuiteDependencies(target string, legacyRecipeTool bool
 		refs = append(refs, prepare.nots().ToolRefs...)
 	}
 
-	pj := e.ctx.parsers.notsJSON(target + "/package.json")
-
-	for _, peer := range e.ctx.parsers.notsPeers(target, pj) {
+	for _, peer := range peers {
 		info := e.codegen.use(build(peer, "/output.tar"))
 
 		refs = append(refs, info.ProducerRef)
@@ -203,7 +206,7 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 
 	related = sortedUniqueByText(append(related, source(target, "/package.json").any()))
 
-	deps := e.notsSuiteDependencies(target, false)
+	deps := e.notsSuiteDependencies(target, e.notsSuitePeers(target), false)
 
 	for _, check := range checks {
 		kind, ciType := "test", "test"
@@ -314,7 +317,9 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 
 	s := e.notsSuite(name, globals, e.d.test)
 
-	s.deps = append(e.notsSuiteDependencies(target, true), ref)
+	peers := e.notsSuitePeers(target)
+	e.ctx.recordConfiguration(e.instance, nil, internStrs(peers))
+	s.deps = append(e.notsSuiteDependencies(target, peers, true), ref)
 	s.runInputs = []VFS{e.instance.Path}
 	s.supportsCanonization = true
 	s.smoothShutdown = []string{"SIGUSR2"}
@@ -398,6 +403,7 @@ func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []A
 	}
 
 	var suites []*TestSuite
+	var deps []NodeRef
 
 	node := state.Nodejs
 
@@ -451,12 +457,17 @@ func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []A
 			}
 		}
 
+		if deps == nil {
+			peers := e.notsSuitePeers(dir)
+			e.ctx.recordConfiguration(e.instance, nil, internStrs(peers))
+			deps = e.notsSuiteDependencies(dir, peers, true)
+		}
 		s := e.notsSuite(check.name, state.Globals, e.d.test)
 
 		s.ciType = strStyle
 		s.relatedPaths = sortedUniqueByText(append(related, source(path.Join(dir, check.config)).any(), source(dir, "/package.json").any()))
 		s.runInputs = []VFS{build(dir, "/package.json")}
-		s.deps = e.notsSuiteDependencies(dir, true)
+		s.deps = slices.Clone(deps)
 		s.runCwd = build(dir).string()
 		s.recipes = e.notsRecipes(notsBuilderDir+"/builder", dir, head, state.Globals, false, check.name == "ts_biome", true)
 		s.runCmd = func(work string, _ TestChunk) []ANY {
