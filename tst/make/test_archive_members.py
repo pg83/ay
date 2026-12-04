@@ -1,0 +1,156 @@
+from tst.make.lib import MakeTest, PROJECT
+
+
+LINUX = "--target-platform=default-linux-x86_64"
+
+
+class ArchiveMembersTest(MakeTest):
+    def library(self, statements, directory=""):
+        self.write(f"{directory}ya.make", f"LIBRARY(answer)\nNO_PLATFORM()\n{statements}\nEND()\n")
+
+    def generator(self):
+        self.write("generate.py", "print('generated output')\n")
+
+    def sources(self, *files):
+        for file in files:
+            self.write(file, "static_assert(true);\n")
+
+    def assert_archive(self, graph, output, members, producers, extra_inputs=()):
+        archive = self.node(graph, output)
+        args, = [command["cmd_args"] for command in archive["cmds"]
+                 if any(arg.endswith("/build/scripts/link_lib.py") for arg in command["cmd_args"])]
+        args = [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in args]
+        self.assertTrue(args[0].endswith("/bin/python3"), args)
+        self.assertEqual(args[1], "$(S)/build/scripts/link_lib.py")
+        self.assertTrue(args[2].endswith("/bin/llvm-ar"), args)
+        self.assertEqual(args[3:], ["LLVM_AR", "gnu", "$(B)", "None", "--", "--", f"$(B)/{PROJECT}/{output}", *members])
+        self.assertCountEqual(archive["inputs"], ["$(S)/build/scripts/link_lib.py", *members, *extra_inputs])
+
+        fixture_nodes = {node["uid"] for node in graph["graph"]
+                         if any(f"/{PROJECT}/" in path for path in node["outputs"])}
+        self.assertCountEqual([uid for uid in archive["deps"] if uid in fixture_nodes],
+                              [self.node(graph, file)["uid"] for file in producers])
+
+    @staticmethod
+    def paths(*members):
+        return [f"$(B)/{PROJECT}/{member}" for member in members]
+
+    def test_direct_generated_members_precede_compiled_objects(self):
+        self.generator()
+        self.sources("z.cpp", "a.cpp", "registration.cpp")
+        self.write("template.txt", "generated input\n")
+        self.library("""SRCS(z.cpp)
+RUN_PYTHON3(generate.py OUT z.pyplugin z.o z.a ignored.txt OUT_NOAUTO quiet.pyplugin quiet.o unused.cpp)
+COPY_FILE(template.txt copied.pyplugin)
+SRCS(a.cpp)
+COPY_FILE(template.txt copied.ld AUTO)
+RUN_PYTHON3(generate.py OUT a.a a.pyplugin a.o generated.cpp)
+RUN_PYTHON3(generate.py STDOUT stdout.pyplugin)
+RUN_PYTHON3(generate.py STDOUT_NOAUTO quiet.ld)
+RUN_PYTHON3(generate.py OUT unused.txt)
+SRCS(GLOBAL registration.cpp)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths(
+            "z.pyplugin", "z.o", "z.a", "quiet.pyplugin", "quiet.o", "copied.pyplugin", "copied.ld",
+            "a.a", "a.pyplugin", "a.o", "stdout.pyplugin", "quiet.ld", "z.cpp.o", "a.cpp.o", "generated.cpp.o"),
+            ("z.pyplugin", "copied.pyplugin", "copied.ld", "a.a", "stdout.pyplugin", "quiet.ld", "z.cpp.o", "a.cpp.o", "generated.cpp.o"))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("registration.cpp.o"), ("registration.cpp.o",))
+
+    def test_explicit_source_members_have_separate_paths_from_generated_members(self):
+        self.generator()
+        self.sources("z.cpp", "a.cpp")
+        for file in ("hook.pyplugin", "unlisted.pyplugin", "seed.o", "seed.a"):
+            self.write(file, "source file\n")
+        self.library("""SRCS(z.cpp hook.pyplugin seed.o)
+RUN_PYTHON3(generate.py OUT hook.pyplugin generated.pyplugin)
+SRCS(a.cpp seed.a)""")
+        graph = self.graph(LINUX)
+        sources = [f"$(S)/{PROJECT}/{file}" for file in ("hook.pyplugin", "seed.o", "seed.a")]
+        self.assert_archive(graph, "libanswer.a", [*sources, *self.paths("hook.pyplugin", "generated.pyplugin", "z.cpp.o", "a.cpp.o")],
+                            ("hook.pyplugin", "z.cpp.o", "a.cpp.o"))
+
+    def test_output_matching_a_module_extension_can_be_the_only_member(self):
+        self.generator()
+        self.write("ya.make", "RECURSE(member ignored fake generated consumer)\n")
+        self.library("RUN_PYTHON3(../generate.py OUT_NOAUTO lone.pyplugin)", "member/")
+        self.library("""RUN_PYTHON3(../generate.py OUT text.txt)
+RUN_PYTHON3(../generate.py OUT_NOAUTO unused.cpp)
+IF(OS_WINDOWS)
+    RUN_PYTHON3(../generate.py OUT inactive.pyplugin)
+ENDIF()""", "ignored/")
+        self.library("ENABLE(_FAKE_MODULE)\nRUN_PYTHON3(../generate.py OUT fake.pyplugin)", "fake/")
+        self.write("generated/ya.make", "GEN_LIBRARY(producer)\nRUN_PYTHON3(../generate.py OUT peer.pyplugin)\nEND()\n")
+        self.library(f"PEERDIR({PROJECT}/generated)\nSRCS(value.cpp)", "consumer/")
+        self.sources("consumer/value.cpp")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "member/libanswer.a", self.paths("member/lone.pyplugin"), ("member/lone.pyplugin",))
+        self.assert_archive(graph, "consumer/libanswer.a", self.paths("consumer/value.cpp.o"), ("consumer/value.cpp.o",))
+        self.node(graph, "generated/producer.pkg.fake")
+        outputs = {path for node in graph["graph"] for path in node["outputs"]}
+        for output in self.paths("ignored/libanswer.a", "ignored/text.txt", "ignored/unused.cpp.o", "ignored/inactive.pyplugin",
+                                 "fake/libanswer.a", "fake/fake.pyplugin"):
+            self.assertNotIn(output, outputs)
+
+    def test_program_and_extraction_members_follow_output_order(self):
+        self.write("tool/ya.make", "PROGRAM(generator)\nNO_PLATFORM()\nSRCS(main.cpp)\nEND()\n")
+        self.write("tool/main.cpp", "int main() { return 0; }\n")
+        self.write("seed.tar", "archive input\n")
+        self.sources("value.cpp")
+        self.library(f"""SRCS(value.cpp)
+RUN_PROGRAM({PROJECT}/tool second.a first.pyplugin OUT first.pyplugin second.a OUT_NOAUTO unused.cpp last.pyplugin STDOUT_NOAUTO quiet.ld)
+FROM_ARCHIVE(seed.tar OUT unpacked.pyplugin OUT_NOAUTO unpacked.a)
+FROM_SANDBOX(123456 OUT fetched.pyplugin OUT_NOAUTO fetched.o)
+ARCHIVE(NAME wrapped.a seed.tar)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths(
+            "second.a", "first.pyplugin", "last.pyplugin", "quiet.ld", "unpacked.pyplugin", "unpacked.a",
+            "fetched.pyplugin", "fetched.o", "wrapped.a", "value.cpp.o"),
+            ("second.a", "unpacked.pyplugin", "fetched.pyplugin", "wrapped.a", "value.cpp.o"))
+
+    def test_global_outputs_use_global_extension_rules(self):
+        self.generator()
+        self.sources("registration.cpp", "value.cpp")
+        self.library("""SRCS(GLOBAL registration.cpp)
+RUN_PYTHON3(generate.py OUT ordinary.pyplugin ordinary.o OUT_GLOBAL metadata.pyplugin registration.o global.a generated.cpp)
+SRCS(value.cpp)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("ordinary.pyplugin", "ordinary.o", "value.cpp.o"),
+                            ("ordinary.pyplugin", "value.cpp.o"))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("registration.o", "registration.cpp.o", "generated.cpp.o"),
+                            ("ordinary.pyplugin", "registration.cpp.o", "generated.cpp.o"), self.paths("ordinary.pyplugin"))
+        self.assertNotIn(f"$(B)/{PROJECT}/OUT_GLOBAL", self.node(graph, "registration.o")["outputs"])
+
+    def test_retried_producer_contributes_members_when_it_is_ready(self):
+        self.generator()
+        self.sources("z.cpp", "a.cpp")
+        self.library("""SRCS(z.cpp)
+RUN_PYTHON3(generate.py IN ${BINDIR}/seed.txt OUT deferred.pyplugin)
+RUN_PYTHON3(generate.py OUT seed.txt ready.pyplugin)
+SRCS(a.cpp)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("ready.pyplugin", "z.cpp.o", "a.cpp.o", "deferred.pyplugin"),
+                            ("ready.pyplugin", "z.cpp.o", "a.cpp.o", "deferred.pyplugin"), self.paths("seed.txt"))
+        self.assertIn(self.node(graph, "seed.txt")["uid"], self.node(graph, "deferred.pyplugin")["deps"])
+
+    def test_module_definition_controls_direct_input_extensions(self):
+        conf = "build/ymake.core.conf"
+        declaration = "module LIBRARY: _LIBRARY {"
+        text = (self.root / conf).read_text()
+        self.assertIn(declaration, text)
+        self.write_tree(conf, text.replace(declaration, declaration + "\n    .EXTS=.o .record\n    .GLOBAL_EXTS=.o .record", 1))
+        self.generator()
+        self.sources("value.cpp", "registration.cpp")
+        self.library("""SRCS(value.cpp GLOBAL registration.cpp)
+RUN_PYTHON3(generate.py OUT value.record excluded.pyplugin OUT_GLOBAL registration.record)
+RUN_PYTHON3(generate.py OUT_NOAUTO other.record)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("value.record", "other.record", "value.cpp.o"),
+                            ("value.record", "other.record", "value.cpp.o"))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("registration.record", "registration.cpp.o"),
+                            ("value.record", "registration.cpp.o"), self.paths("value.record"))
