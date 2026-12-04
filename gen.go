@@ -1901,6 +1901,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genPrebuiltProgram()
 	}
 
+	// ymake interprets PY_SRCS before submitting this module's commands and
+	// before visiting its peers. Outputs from already interpreted modules,
+	// including earlier variants of this module, are visible to the plugin.
+	pyPluginOutputs := e.codegen.infoCount
+	e.pyPluginOutputs = pyPluginOutputs
+
 	if e.pythonResourcesNeedPeer() {
 		ensureResourcePeer(instance.Path.relString(), d)
 	}
@@ -2868,6 +2874,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	e = newEmitContextIn(frame, ctx, instance, d, &frame.peerCtx)
+	e.pyPluginOutputs = pyPluginOutputs
 
 	e.sprotoAdjustProtoEnv()
 

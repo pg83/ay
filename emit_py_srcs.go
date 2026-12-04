@@ -28,16 +28,17 @@ const (
 type PySourceKind uint8
 
 type PySourceMeta struct {
-	Module         STR
-	Yapyc          VFS
-	Scope          PyScope
-	Token          ANY
-	Argument       STR
-	Group          int
-	Kind           PySourceKind
-	Event          bool
-	Selective      bool
-	ExtendedSource VFS
+	Module     STR
+	Yapyc      VFS
+	Scope      PyScope
+	Token      ANY
+	Argument   STR
+	Group      int
+	Kind       PySourceKind
+	Event      bool
+	Selective  bool
+	Extended   bool
+	PluginPath VFS
 }
 
 func (e *EmitContext) addPyMeta(meta PySourceMeta) uint32 {
@@ -184,12 +185,20 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 
 		token, argument := src, decl.Argument
 		resolved := decl.Resolved
-		extendedSource := d.pyExtendedSource(decl)
-		external := d.pyExternalSource(extendedSource)
+		pluginPath := e.pyPluginPath(decl)
+		extended := d.pyExtendedSource(pluginPath)
+		external := d.pyExternalSource(extended)
 
-		if !external && resolved.GeneratedDirs > 1 {
-			resolved.Path = resolved.withGeneratedDirs(e.codegen, src.string(), d.srcDirs)
-			resolved.Existing = resolved.Existing && resolved.Path.isSource()
+		if !external && !resolved.Fixed {
+			if d.pyResfs.available {
+				if input := e.pyResolvedPath(src.str(), resolved, e.codegen.infoCount); input != 0 {
+					resolved.Path = input
+					resolved.Existing = input.isSource()
+				}
+			} else if resolved.GeneratedDirs > 1 {
+				resolved.Path = resolved.withGeneratedDirs(e.codegen, src.string(), d.srcDirs)
+				resolved.Existing = resolved.Existing && resolved.Path.isSource()
+			}
 		}
 
 		path := resolved.Path
@@ -202,7 +211,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 			if argument == 0 && (d.pyResfs.static || d.pyResfs.selectiveBytecode || d.pyResfs.assertRewrite && scope.TestModule) {
 				argument = internStr(pluginArgLiteral(src))
 			}
-		} else if !external && !resolved.Existing && !resolved.Fixed {
+		} else if !d.pyResfs.available && !external && !resolved.Existing && !resolved.Fixed {
 			rel := src.str()
 
 			if !pathIsClean(rel.string()) {
@@ -223,14 +232,15 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) (hasProto, rew
 		e.emitOneSource(SrcMeta{
 			Source: path.any(), Resolved: ResolvedSource{Path: path, Existing: resolved.Existing, Fixed: true}, Prio: stmtPrioDefault,
 			PyMeta: e.addPyMeta(PySourceMeta{
-				Module:         resourceKey,
-				Scope:          scope,
-				Token:          token,
-				Argument:       argument,
-				Group:          gi,
-				Kind:           kind,
-				Selective:      group.SelectiveInputs,
-				ExtendedSource: extendedSource,
+				Module:     resourceKey,
+				Scope:      scope,
+				Token:      token,
+				Argument:   argument,
+				Group:      gi,
+				Kind:       kind,
+				Selective:  group.SelectiveInputs,
+				Extended:   extended,
+				PluginPath: pluginPath,
 			}),
 		})
 	}
@@ -545,7 +555,7 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 		case e.d.pyResfs.available:
 			module := instance.Path.relString()
 
-			sourceName = renderResourceKvCmd(pyRootRelativeSourceName(module, ps.pythonArgument(), ps.Path), module)
+			sourceName = renderResourceKvCmd(pyRootRelativeSourceName(module, ps.pythonArgument(), ps.PluginPath), module)
 		case ps.Kind == pySourceGenerated || genInfo == nil:
 			sourceName = srcAbs.relString()
 		default:
@@ -627,7 +637,7 @@ func (e *EmitContext) emitPySrcGroupObjcopy(sources []PySrc, group PySrcGroup, n
 	}
 
 	for _, ps := range sources {
-		if ps.Kind != pySourcePlain || d.pyExternalSource(ps.ExtendedSource) {
+		if ps.Kind != pySourcePlain || d.pyExternalSource(ps.Extended) {
 			continue
 		}
 
@@ -746,7 +756,7 @@ func (e *EmitContext) emitPyNamespaceForGroup(sources []PySrc, group PySrcGroup)
 	nsKnown, nsTop := false, false
 
 	for _, ps := range sources {
-		if ps.ExtendedSource == 0 || ps.Scope.ModuleName != nil {
+		if !ps.Extended || ps.Scope.ModuleName != nil {
 			continue
 		}
 
@@ -761,7 +771,7 @@ func (e *EmitContext) emitPyNamespaceForGroup(sources []PySrc, group PySrcGroup)
 			}
 		}
 
-		root := pyResfsNamespaceRoot(ps.ExtendedSource.relString(), srcRel)
+		root := pyResfsNamespaceRoot(ps.PluginPath.relString(), srcRel)
 		entry := pyNamespaceEntry{root, nsValue}
 
 		if !slices.Contains(namespaces, entry) {
@@ -1052,9 +1062,10 @@ func (e *EmitContext) resolvePythonDeclaration(src ANY, sourceRoot bool) Resolve
 		return e.resolveDeclaredSource(src)
 	}
 
-	if e.d.pyResfs.static {
-		// The plugin resolves source-tree metadata before ymake binds pack inputs
-		// to generated outputs in SRCDIRs.
+	if e.d.pyResfs.available {
+		// Record the source match and the preceding build directories. The two
+		// lookups below can then check those directories with different views of
+		// the registry without having to search the source tree again.
 		return resolveSourceIDInDirs(e.ctx, e.instance, src.str(), e.d.srcDirs, true)
 	}
 
@@ -1077,6 +1088,63 @@ func (e *EmitContext) resolvePyGroupSource(decl *DeclaredSource, sourceRoot bool
 	}
 
 	return decl.Resolved
+}
+
+func (e *EmitContext) pyPluginPath(decl DeclaredSource) VFS {
+	resolved := decl.Resolved
+
+	if e.d.pyResfs.available && !resolved.Fixed {
+		return e.pyResolvedPath(decl.Token.str(), resolved, e.pyPluginOutputs)
+	}
+
+	if v := decl.Token.vfs(); resolved.Existing || v != 0 && v.isSource() {
+		return resolved.Path
+	}
+
+	arg := decl.Argument.string()
+	if arg == "" {
+		arg = decl.Token.string()
+	}
+
+	if strings.HasPrefix(arg, "${ARCADIA_ROOT}/") || strings.HasPrefix(arg, "${CURDIR}/") {
+		return resolved.Path
+	}
+
+	return 0
+}
+
+// Follow ResolveSourcePath's order: the module source directory, SRCDIRs,
+// the source root, the module build directory and finally the build root.
+func (e *EmitContext) pyResolvedPath(token STR, resolved ResolvedSource, generatedThrough uint32) VFS {
+	if resolved.Fixed {
+		return resolved.Path
+	}
+
+	if generatedThrough != 0 && resolved.GeneratedDirs > 1 {
+		for _, dir := range e.d.srcDirs[1:resolved.GeneratedDirs] {
+			if dir.isBuild() {
+				if info := e.codegen.lookupSplit(dir, token); info != nil && info.id <= generatedThrough {
+					return info.OutputPath
+				}
+			}
+		}
+	}
+
+	if resolved.Existing {
+		return resolved.Path
+	}
+
+	if generatedThrough != 0 {
+		if info := e.codegen.lookupSTR(resolved.Path.rel()); info != nil && info.id <= generatedThrough {
+			return info.OutputPath
+		}
+
+		if info := e.codegen.lookupSplit(bldRootDirVFS, token); info != nil && info.id <= generatedThrough {
+			return info.OutputPath
+		}
+	}
+
+	return 0
 }
 
 func (e *EmitContext) duplicatePySource(ps PySrc) bool {

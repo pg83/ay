@@ -91,7 +91,7 @@ func (e *EmitContext) pythonResourcesNeedPeer() bool {
 			}
 
 			e.resolvePyGroupSource(decl, group.SourceRoot)
-			if d.pyExtendedSource(*decl) != 0 {
+			if d.pyExtendedSource(e.pyPluginPath(*decl)) {
 				return true
 			}
 		}
@@ -138,24 +138,43 @@ func pyRootRelativeSourceName(module, arg string, path VFS) string {
 		return module + "/" + rel
 	}
 
-	if path.isSource() {
+	if path != 0 && path.isSource() {
 		return path.relString()
 	}
 
 	return arg
 }
 
-func newPyResfsItem(module, dest, arg string, path VFS) PyResfsItem {
-	name := pyRootRelativeSourceName(module, arg, path)
+func (e *EmitContext) pyResfsSourceName(arg string, pluginPath VFS) string {
+	module := e.instance.Path.relString()
+	name := pyRootRelativeSourceName(module, arg, pluginPath)
 
 	if rel, ok := strings.CutPrefix(name, "${BINDIR}/"); ok {
-		name = module + "/" + rel
-	} else if path.isSource() {
-		name = path.relString()
+		return module + "/" + rel
 	}
 
+	if name == arg {
+		if pluginPath != 0 {
+			return pluginPath.relString()
+		}
+
+		return name
+	}
+
+	// _root_relative resolves the name returned by rootrel_arc_src again.
+	token := internStr(name)
+	resolved := resolveSourceIDInDirs(e.ctx, e.instance, token, e.d.srcDirs, true)
+
+	if path := e.pyResolvedPath(token, resolved, e.pyPluginOutputs); path != 0 {
+		return path.relString()
+	}
+
+	return name
+}
+
+func (e *EmitContext) newPyResfsItem(dest, arg string, path, pluginPath VFS) PyResfsItem {
 	return PyResfsItem{
-		srcx: internV(name, "-"),
+		srcx: internV(e.pyResfsSourceName(arg, pluginPath), "-"),
 		dest: internStr(dest),
 		arg:  internStr(arg),
 		path: path,
@@ -186,36 +205,18 @@ func pyResfsDestination(arg, namespace string, scope PyScope) string {
 	return "py/" + strings.ReplaceAll(name, ".", "/") + ".py"
 }
 
-func (d *ModuleData) pyExtendedSource(decl DeclaredSource) VFS {
-	resolved := decl.Resolved
-
-	if d.pyNamespacePython2 || d.noExtendedPySearch || !resolved.Path.isSource() {
-		return 0
+func (d *ModuleData) pyExtendedSource(path VFS) bool {
+	if d.pyNamespacePython2 || d.noExtendedPySearch || path == 0 || !path.isSource() {
+		return false
 	}
 
-	path := resolved.Path.relString()
-	if strings.HasPrefix(path, "contrib/python") || strings.HasPrefix(path, "contrib/tools/python3") {
-		return 0
-	}
+	rel := path.relString()
 
-	if resolved.Existing || decl.Token.vfs() != 0 && decl.Token.vfs().isSource() {
-		return resolved.Path
-	}
-
-	arg := decl.Argument.string()
-	if arg == "" {
-		arg = decl.Token.string()
-	}
-
-	if strings.HasPrefix(arg, "${ARCADIA_ROOT}/") || strings.HasPrefix(arg, "${CURDIR}/") {
-		return resolved.Path
-	}
-
-	return 0
+	return !strings.HasPrefix(rel, "contrib/python") && !strings.HasPrefix(rel, "contrib/tools/python3")
 }
 
-func (d *ModuleData) pyExternalSource(extended VFS) bool {
-	return d.pyResfs.external && extended != 0
+func (d *ModuleData) pyExternalSource(extended bool) bool {
+	return d.pyResfs.external && extended
 }
 
 func pyResfsNamespaceRoot(rel, arg string) STR {
@@ -257,7 +258,7 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 		}
 
 		test := rewrite && ps.Scope.TestModule
-		external := d.pyExternalSource(ps.ExtendedSource)
+		external := d.pyExternalSource(ps.Extended)
 
 		if !pack && !test && !external {
 			continue
@@ -274,20 +275,20 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 		arg := ps.pythonArgument()
 		dest := pyResfsDestination(arg, namespace, scope)
 
-		if pack && ps.ExtendedSource != 0 && scope.ModuleName == nil {
+		if pack && ps.Extended && scope.ModuleName == nil {
 			value := namespace
 
 			if value == "" {
 				value = "."
 			}
 
-			root := pyResfsNamespaceRoot(pyRootRelativeSourceName(module, arg, ps.ExtendedSource), arg)
+			root := pyResfsNamespaceRoot(pyRootRelativeSourceName(module, arg, ps.PluginPath), arg)
 
 			namespaces = append(namespaces, pyNamespaceEntry{root, internStr(value)})
 		}
 
 		if external {
-			kv := "resfs/src/resfs/file/" + dest + "=" + pyRootRelativeSourceName(module, arg, ps.ExtendedSource)
+			kv := "resfs/src/resfs/file/" + dest + "=" + pyRootRelativeSourceName(module, arg, ps.PluginPath)
 
 			mocks = append(mocks, ResourceItem{Path: "-", Key: kv, Cmd: internStr(kv)})
 		} else {
@@ -298,7 +299,7 @@ func (e *EmitContext) emitPyResfsSources(sources []PySrc, group PySrcGroup) bool
 				})
 			}
 
-			item := newPyResfsItem(module, dest, arg, ps.Path)
+			item := e.newPyResfsItem(dest, arg, ps.Path, ps.PluginPath)
 
 			if pack {
 				items = append(items, item)
@@ -365,7 +366,6 @@ func pyResfsNamespaceRecords(entries []pyNamespaceEntry) []string {
 }
 
 func (e *EmitContext) emitPyResfsProtos(sources []PySrc, rewrite bool) {
-	module := e.instance.Path.relString()
 	items := pyResfsItemScratches.get()
 	var rewriteItems []PyResfsItem
 
@@ -386,7 +386,7 @@ func (e *EmitContext) emitPyResfsProtos(sources []PySrc, rewrite bool) {
 			}
 
 			dest := "py/" + strings.ReplaceAll(name, ".", "/") + ".py"
-			item := newPyResfsItem(module, dest, ps.pythonArgument(), ps.Path)
+			item := e.newPyResfsItem(dest, ps.pythonArgument(), ps.Path, ps.PluginPath)
 
 			if e.d.pyResfs.static {
 				items = append(items, item)

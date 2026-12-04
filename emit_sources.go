@@ -34,7 +34,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
 
-			if e.d.pyResfs.static || e.d.pyExternalSource(ps.ExtendedSource) {
+			if e.d.pyResfs.static || e.d.pyExternalSource(ps.Extended) {
 				e.collectPySource(ps)
 
 				return

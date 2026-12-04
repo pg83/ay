@@ -196,6 +196,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 
 		for gi, group := range e.d.pySrcGroups {
 			outputs, inputs = outputs[:0], inputs[:0]
+			searchPyInputs := false
 
 			for si := range group.Srcs {
 				decl := &group.Srcs[si]
@@ -207,12 +208,15 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 
 					outputs = append(outputs, outs...)
 					inputs = append(inputs, ins...)
+				} else if e.d.pyResfs.available && !resolved.Existing && !resolved.Fixed {
+					searchPyInputs = true
 				} else {
 					inputs = append(inputs, e.schedulingSourceANY(src, resolved))
 				}
 			}
 
-			positions = append(positions, ProducerPos{kind: prodPyGroup, index: gi, outs: na.vfsList(outputs...), ins: na.vfsList(inputs...)})
+			positions = append(positions, ProducerPos{kind: prodPyGroup, index: gi,
+				outs: na.vfsList(outputs...), ins: na.vfsList(inputs...), searchPyInputs: searchPyInputs})
 		}
 
 		vfsScratches.put(outputs)
@@ -238,6 +242,41 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	})
 
 	return positions
+}
+
+// Retry a Python input when an output in its search path is still pending.
+// The plugin has already chosen the source name by the time actions retry.
+func (e *EmitContext) pyInputsPending(group PySrcGroup, pi int) bool {
+	for _, decl := range group.Srcs {
+		resolved := decl.Resolved
+		if resolved.Existing || resolved.Fixed || srcExtClassOf(decl.Token) != srcExtPy {
+			continue
+		}
+
+		token := decl.Token.str()
+
+		if input := e.pyResolvedPath(token, resolved, e.codegen.infoCount); input != 0 {
+			if e.producerInputPending(input, pi) {
+				return true
+			}
+
+			continue
+		}
+
+		if resolved.GeneratedDirs > 1 {
+			for _, dir := range e.d.srcDirs[1:resolved.GeneratedDirs] {
+				if dir.isBuild() && e.producerInputPending(buildJoinClean(dir.relString(), token.string()), pi) {
+					return true
+				}
+			}
+		}
+
+		if e.producerInputPending(resolved.Path.rel().build(), pi) || e.producerInputPending(token.buildClean(), pi) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (e *EmitContext) producerPriority(pos ProducerPos) int {

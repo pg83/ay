@@ -31,6 +31,7 @@ type EmitContext struct {
 	frame              *ModuleFrame
 	scope              *CommandScope
 	serial             uint32
+	pyPluginOutputs    uint32
 	instance           ModuleInstance
 	d                  *ModuleData
 	peers              *PeerContext

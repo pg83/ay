@@ -107,7 +107,7 @@ func (e *EmitContext) emitSwigC() {
 		rewrite := d.pyResfs.assertRewrite && !e.producersOnly() && strings.HasPrefix(stmt.Module, pyTestModulePrefix)
 
 		if pack || rewrite {
-			item := newPyResfsItem(instance.Path.relString(), "py/"+key, pluginArgLiteral(pyOutVFS.any()), pyOutVFS)
+			item := e.newPyResfsItem("py/"+key, pluginArgLiteral(pyOutVFS.any()), pyOutVFS, 0)
 
 			if rewrite {
 				e.emitPyAssertRewrites([]PyResfsItem{item})

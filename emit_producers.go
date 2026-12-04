@@ -61,12 +61,13 @@ const (
 )
 
 type ProducerPos struct {
-	kind  int
-	index int
-	outs  []VFS
-	ins   []VFS
-	done  bool
-	end   int
+	kind           int
+	index          int
+	outs           []VFS
+	ins            []VFS
+	done           bool
+	searchPyInputs bool
+	end            int
 }
 
 func (e *EmitContext) submitOutput(output VFS) bool {
@@ -1130,6 +1131,16 @@ func (e *EmitContext) includesPendingOutput(info *GeneratedFileInfo, pi int) boo
 	return false
 }
 
+func (e *EmitContext) producerInputPending(input VFS, pi int) bool {
+	if info := e.codegen.lookup(input); info != nil {
+		return e.includesPendingOutput(info, pi)
+	}
+
+	from, declared := e.producerOutputs[input]
+
+	return declared && from >= 0 && from != pi && !e.prodPos[from].done
+}
+
 func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta) {
 	blocked := 0
 
@@ -1153,21 +1164,15 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		ready := true
 
 		for _, input := range pos.ins {
-			if info := e.codegen.lookup(input); info != nil {
-				if e.includesPendingOutput(info, pi) {
-					ready = false
-
-					break
-				}
-
-				continue
-			}
-
-			if from, declared := e.producerOutputs[input]; declared && from >= 0 && from != pi && !e.prodPos[from].done {
+			if e.producerInputPending(input, pi) {
 				ready = false
 
 				break
 			}
+		}
+
+		if ready && pos.searchPyInputs && e.pendingProducers > 0 {
+			ready = !e.pyInputsPending(e.d.pySrcGroups[pos.index], pi)
 		}
 
 		if !ready {
