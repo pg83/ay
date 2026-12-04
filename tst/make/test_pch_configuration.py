@@ -48,6 +48,61 @@ END()
         self.assertNotIn(f"$(B)/{PROJECT}/prefix/cache.pch", self.command(archive))
         self.assertIn(f"$(S)/{PROJECT}/prefix/detail.h", pch["inputs"])
 
+    def multiple_pch_library(self):
+        self.write("ya.make", f"""LIBRARY(prefix)
+ADDINCL(${{ARCADIA_BUILD_ROOT}}/{PROJECT})
+GEN_PCH_FILE({PROJECT}/first.h ${{ARCADIA_BUILD_ROOT}}/{PROJECT}/first.h.pch)
+GEN_PCH_FILE({PROJECT}/second.h ${{ARCADIA_BUILD_ROOT}}/{PROJECT}/second.h.pch)
+SRCS(anchor.cpp)
+END()
+""")
+        for header in ("first.h", "second.h"):
+            self.write(header, "#pragma once\n")
+        self.write("anchor.cpp", '#if 0\n#include "second.h.pch"\n#endif\nint anchor;\n')
+
+    def test_archive_has_a_direct_input_for_each_declared_pch(self):
+        self.multiple_pch_library()
+        graph = self.graph("--dist")
+        archive = self.node(graph, "libprefix.a")
+        obj = self.node(graph, "anchor.cpp.o")
+        first = self.node(graph, "first.h.pch")
+        second = self.node(graph, "second.h.pch")
+
+        project_nodes = {node["uid"] for node in graph["graph"]
+                         if any(path.startswith(f"$(B)/{PROJECT}/") for path in node["outputs"])}
+        self.assertCountEqual([uid for uid in archive["deps"] if uid in project_nodes],
+                              [obj["uid"], first["uid"], second["uid"]])
+        self.assertCountEqual(archive["inputs"], [
+            "$(S)/build/scripts/link_lib.py", obj["outputs"][0], first["outputs"][0], second["outputs"][0],
+        ])
+        args = self.command(archive)
+        self.assertEqual(args[args.index(archive["outputs"][0]) + 1:], obj["outputs"])
+        self.assertNotIn(first["uid"], obj["deps"])
+        self.assertIn(second["uid"], obj["deps"])
+
+    def test_older_recipe_without_archive_inputs_only_keeps_the_consumed_pch(self):
+        config = (self.root / PCH_CONF).read_text()
+        # Older GEN_PCH_FILE exports the compiler flag and declares the producer.
+        config = re.sub(
+            r"(?m)^[ \t]*(?:SET\(NEED_ADD_FAKE_SRC \$_SDC_PCH_ALLOW_FAKE_MODULE\)"
+            r"|SET_APPEND\(_SDC_PCH_INPUTS \$PCHFile\)"
+            r"|SET_APPEND\(_LD_LINK_LIB_EXTRA_INPUT .*_SDC_PCH_MODULE_INPUT\))\n",
+            "",
+            config,
+        )
+        self.write_tree(PCH_CONF, config)
+        self.multiple_pch_library()
+        graph = self.graph("--dist")
+        archive = self.node(graph, "libprefix.a")
+        obj = self.node(graph, "anchor.cpp.o")
+        second = self.node(graph, "second.h.pch")
+
+        self.assertIn(obj["uid"], archive["deps"])
+        self.assertNotIn(second["uid"], archive["deps"])
+        self.assertCountEqual(archive["inputs"], ["$(S)/build/scripts/link_lib.py", obj["outputs"][0]])
+        self.assertIn(second["uid"], obj["deps"])
+        self.assertFalse(any(f"$(B)/{PROJECT}/first.h.pch" in node["outputs"] for node in graph["graph"]))
+
     def test_pch_extra_input_follows_the_selected_archive_recipe(self):
         config = (self.root / LD_CONF).read_text()
         common_tail = "_LD_TAIL_LINK_LIB=$AUTO_INPUT $_LD_LINK_LIB_EXTRA_INPUT"
