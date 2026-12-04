@@ -54,6 +54,51 @@ END()
         for path in absent:
             self.assertNotIn("$(S)/" + path, node["inputs"])
 
+    def assert_vet_suite(self, graph, path, enabled):
+        output = f"$(B)/{path}/test-results/govet/meta.json"
+        self.assertEqual(any(output in node["outputs"] for node in graph["graph"]), enabled, output)
+
+    def test_vet_suite_uses_module_boolean_values(self):
+        cases = (
+            ("default", "", True),
+            ("on", "SET(_GO_VET_ADD_CHECK on)\n", True),
+            ("words", "SET(_GO_VET_ADD_CHECK no extra)\n", True),
+            ("no", "SET(_GO_VET_ADD_CHECK no)\n", False),
+            ("zero", "SET(_GO_VET_ADD_CHECK 0)\n", False),
+            ("net", "SET(_GO_VET_ADD_CHECK NeT)\n", False),
+            ("empty", "SET(_GO_VET_ADD_CHECK)\n", False),
+        )
+        self.write("ya.make", "RECURSE(" + " ".join(name for name, _, _ in cases) + ")\n")
+        for name, options, _ in cases:
+            self.library(f"{PROJECT}/{name}", options)
+
+        graph = self.graph("-t", "-DGO_VET=on")
+        for name, _, enabled in cases:
+            with self.subTest(name=name):
+                self.node(graph, f"{name}/test-results/gofmt/meta.json")
+                self.assert_vet_suite(graph, f"{PROJECT}/{name}", enabled)
+
+    def test_configured_vet_suite_respects_the_go_lint_filter(self):
+        self.foreign_libraries()
+        self.write("app/ya.make", "GO_PROGRAM(probe)\nLICENSE(MIT)\nSRCS(main.go)\nEND()\n")
+        self.write("app/main.go", "package main\nfunc main() {}\n")
+        config = (self.root / GO_CONF).read_text()
+        config, count = re.subn(r"(?m)^_GO_VET_ADD_CHECK[ \t]*=.*$", "_GO_VET_ADD_CHECK=checks-enabled", config)
+        self.assertEqual(count, 1)
+        self.write_tree(GO_CONF, config)
+
+        app = f"{PROJECT}/app"
+        flags = ("-DGO_VET=on", app, VENDOR, CONTRIB)
+        build = self.graph(*flags)
+        graph = self.graph("-t", *flags)
+        for path in (PROJECT, VENDOR, CONTRIB):
+            with self.subTest(path=path):
+                self.archive(build, path)
+                self.assert_vet_suite(graph, path, path == PROJECT)
+        with self.subTest(path=app):
+            self.node(build, "app/probe")
+            self.assert_vet_suite(graph, app, True)
+
     def test_autocheck_vet_configs_follow_the_go_source_hook(self):
         self.foreign_libraries()
         has_filter = "unit.set(['_GO_VET_LINT_CONFIGS', ''])" in (self.root / GO_PLUGIN).read_text()
