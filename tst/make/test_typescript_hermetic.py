@@ -126,6 +126,20 @@ class TypescriptHermeticTest(MakeTest):
         self.package("TS_LIBRARY")
         self.assert_hermetic_actions(AUTOCHECK, hermetic=True, build_hermetic=False, local_cli="no")
 
+    def test_legacy_conditional_default_applies_to_command_line(self):
+        if "TS_DISABLE_HERMETIC_NODE_MODULES=no" not in (self.root / TS_CONFIG).read_text():
+            self.skipTest("requires the legacy conditional hermetic setting")
+        self.package("TS_LIBRARY")
+        for flags, hermetic in (
+            (("-DTS_DISABLE_HERMETIC_NODE_MODULES=no",), False),
+            ((*AUTOCHECK, "-DTS_DISABLE_HERMETIC_NODE_MODULES=no"), True),
+            ((*AUTOCHECK, "-DTS_DISABLE_HERMETIC_NODE_MODULES=yes"), False),
+        ):
+            with self.subTest(flags=flags, graph="build"):
+                self.assert_hermetic_actions(flags, hermetic=hermetic, local_cli="no")
+            with self.subTest(flags=flags, graph="test"):
+                self.assert_hermetic_check(flags, hermetic=hermetic)
+
     def test_current_dist_defaults_and_overrides(self):
         conf = (self.root / TS_CONFIG).read_text()
         if '_TS_HERMETIC_NODE_MODULES_DEFAULT' not in conf or '$TS_HERMETIC == "yes"' not in conf:
