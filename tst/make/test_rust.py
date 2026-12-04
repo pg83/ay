@@ -175,6 +175,88 @@ CRATE_BUILD_TOOL(HELPER {self.project_name}/tool)
                 self.assertIn(leaf["uid"], node["deps"])
                 self.assert_leaf_inputs(node, *files)
 
+    def rust_peers_with_assets(self, copies):
+        project = self.project_name
+        self.crate("middle", "middle", f"PEERDIR({project}/leaf)")
+        self.crate("leaf", "leaf", f"PEERDIR({project}/assets)")
+        self.write("assets/ya.make", f"GEN_LIBRARY(assets)\n{copies}\nEND()\n")
+        self.write("assets/seed.in", "42\n")
+
+    def test_native_link_keeps_transitive_asset_producers(self):
+        self.consumer("middle")
+        self.rust_peers_with_assets("COPY_FILE(seed.in generated.in)")
+
+        graph = self.graph()
+        producer = self.node(graph, "assets/generated.in")
+        assets = self.node(graph, "assets/assets.pkg.fake")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        middle = self.node(graph, "middle/libmiddle.a")
+        link = self.node(graph, self.project_name.rsplit("/", 1)[-1])
+        seed = f"$(S)/{self.project_name}/assets/seed.in"
+
+        for node, expected in ((link, False), (middle, False), (leaf, True), (assets, True), (producer, True)):
+            with self.subTest(output=node["outputs"][0]):
+                self.assertEqual(seed in node["inputs"], expected, seed)
+        for node in (assets, leaf, middle, link):
+            self.assertIn(producer["uid"], node["deps"], node["outputs"][0])
+            self.assertIn(producer["outputs"][0], node["inputs"], node["outputs"][0])
+        for peer in (assets, leaf, middle):
+            self.assertIn(peer["uid"], link["deps"])
+            self.assertIn(peer["outputs"][0], link["inputs"])
+
+    def test_native_link_keeps_direct_asset_and_explicit_linker_inputs(self):
+        project = self.project_name
+        self.rust_peers_with_assets("""COPY_FILE(seed.in step.in)
+COPY_FILE(${BINDIR}/step.in generated.in)
+COPY_FILE(ordinary.txt ordinary.in)
+COPY_FILE(script.in link.ld)""")
+        self.write("assets/ordinary.txt", "42\n")
+        self.write("assets/script.in", "SECTIONS {}\n")
+        self.write("sibling/ya.make", "GEN_LIBRARY(sibling)\nCOPY_FILE(seed.in generated.in)\nEND()\n")
+        self.write("sibling/seed.in", "42\n")
+        self.write("ya.make", f"""PROGRAM(consumer)
+SRCS(main.cpp)
+PEERDIR({project}/middle {project}/sibling)
+LINKER_SCRIPT(${{ARCADIA_BUILD_ROOT}}/{project}/assets/link.ld)
+END()
+""")
+        self.write("main.cpp", "int main() { return 0; }\n")
+
+        graph = self.graph()
+        link = self.node(graph, "consumer")
+        for output in ("sibling/generated.in", "assets/link.ld", "assets/generated.in", "assets/step.in", "assets/ordinary.in"):
+            producer = self.node(graph, output)
+            self.assertIn(producer["uid"], link["deps"], output)
+            self.assertIn(producer["outputs"][0], link["inputs"], output)
+        prefix = f"$(S)/{project}/"
+        inputs = {path.removeprefix(prefix) for path in link["inputs"] if path.startswith(prefix)}
+        self.assertEqual(inputs, {"assets/script.in", "sibling/seed.in"})
+
+    def test_explicit_copies_of_a_generated_library_keep_template_inputs(self):
+        project = self.project_name
+        assets = f"${{ARCADIA_BUILD_ROOT}}/{project}/assets/assets.pkg.fake"
+        self.write("ya.make", f"""GEN_LIBRARY(consumer)
+PEERDIR({project}/assets)
+COPY_FILE({assets} copied.in)
+COPY_FILE_WITH_CONTEXT({assets} contextual.in)
+END()
+""")
+        self.write("assets/ya.make", "GEN_LIBRARY(assets)\nCOPY_FILE(seed.in generated.in)\nEND()\n")
+        self.write("assets/seed.in", "42\n")
+
+        graph = self.graph()
+        seed = f"$(S)/{project}/assets/seed.in"
+        producer = self.node(graph, "assets/generated.in")
+        consumer = self.node(graph, "consumer.pkg.fake")
+        self.assertIn(producer["uid"], consumer["deps"])
+        self.assertNotIn(seed, consumer["inputs"])
+        for output in ("copied.in", "contextual.in"):
+            with self.subTest(output=output):
+                copy = self.node(graph, output)
+                self.assertIn(seed, copy["inputs"])
+                self.assertIn(producer["uid"], copy["deps"])
+                self.assertIn(producer["outputs"][0], copy["inputs"])
+
     def test_python_peers_do_not_export_rust_template_inputs(self):
         self.crate_with_text_inputs()
         self.write("binding/ya.make", f"PY3_LIBRARY()\nPY_REGISTER(test_binding)\nPEERDIR({self.project_name}/leaf)\nEND()\n")
