@@ -4,6 +4,9 @@ import (
 	"github.com/zeebo/xxh3"
 )
 
+// Successful sandboxed actions cached with symlinked regular inputs must rerun.
+var sandboxSourceSalt = xxh3.HashString("sandbox-source-files-v1")
+
 func (c *CanonBuf) calcUID(n *Node, inputs InputChunks) UID {
 	c.buf = c.buf[:0]
 	c.writeNode(n, inputs)
@@ -29,15 +32,16 @@ type ChunkKey struct {
 }
 
 type CanonBuf struct {
-	buf       []byte
-	scratch   []uint64
-	eVals     []uint64
-	eSeen     []bool
-	chunkMemo map[ChunkKey]ChunkAccum
-	hash      func(VFS) uint64
-	fsHashes  *ContentHashes
-	futs      *PageVec[*NodeFuture]
-	fetchRefs *DenseMap[STR, NodeRef]
+	buf        []byte
+	scratch    []uint64
+	eVals      []uint64
+	eSeen      []bool
+	chunkMemo  map[ChunkKey]ChunkAccum
+	hash       func(VFS) uint64
+	sourceSalt uint64
+	fsHashes   *ContentHashes
+	futs       *PageVec[*NodeFuture]
+	fetchRefs  *DenseMap[STR, NodeRef]
 }
 
 func (c *CanonBuf) inputVal(v VFS) uint64 {
@@ -58,7 +62,7 @@ func (c *CanonBuf) inputVal(v VFS) uint64 {
 		e := internShared(id>>1).lo ^ uint64(id&1)
 
 		if v.isSource() {
-			e ^= c.sourceHash(v)
+			e ^= c.sourceHash(v) ^ c.sourceSalt
 		}
 
 		c.eVals[id] = e
