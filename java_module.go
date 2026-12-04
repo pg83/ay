@@ -318,6 +318,7 @@ type JavaData struct {
 	excludeTags            map[string]bool
 	onlyTags               bool
 	commonGoogleAPIs       bool
+	styleJDKVersion        STR
 	lintLevel              string
 	noLint                 string
 	rawVars                map[STR]javaRawVar
@@ -554,7 +555,7 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 	jm.result = result
 
 	ctx.memoPut(instance, result)
-	ctx.javaResolvePeersInOrder(jm)
+	ctx.javaResolvePeersInOrder(jm, env)
 
 	if unit.transparent {
 		jm.direct = make([]javaResolvedPeer, 0, len(jm.managedPeers))
@@ -667,7 +668,7 @@ func javaOwnGlobals(peers []javaForeignPeer) []ResourceDecl {
 	return out
 }
 
-func (ctx *GenCtx) javaResolvePeers(jm *JavaModule) {
+func (ctx *GenCtx) javaResolvePeers(jm *JavaModule, env Environment) {
 	if jm.unit.jni {
 		dll := genModule(ctx, ModuleInstance{Path: jm.path, Kind: KindLib, Language: LangCPP, Platform: jm.instance.Platform, Demand: demandLinked})
 
@@ -744,6 +745,14 @@ func (ctx *GenCtx) javaResolvePeers(jm *JavaModule) {
 	if !jm.unit.jni {
 		for _, p := range jm.data.peerStmts {
 			add(p.dir, p.explicit)
+		}
+	}
+
+	if jm.hasJavaStyle() {
+		jm.data.styleJDKVersion = env.str(envJdkLatestVersion)
+
+		if peer := env.lookupANY(envJdkLatestPeerdir); peer != strEmpty.any() {
+			add(peerdirModulePath(peer), false)
 		}
 	}
 
@@ -842,12 +851,12 @@ func (ctx *GenCtx) javaPeerResult(parent *JavaModule, dir STR, explicit bool) *M
 	return res
 }
 
-func (ctx *GenCtx) javaResolvePeersInOrder(jm *JavaModule) {
+func (ctx *GenCtx) javaResolvePeersInOrder(jm *JavaModule, env Environment) {
 	ctx.javaPeerStack = append(ctx.javaPeerStack, jm.dir)
 
 	defer func() { ctx.javaPeerStack = ctx.javaPeerStack[:len(ctx.javaPeerStack)-1] }()
 
-	ctx.javaResolvePeers(jm)
+	ctx.javaResolvePeers(jm, env)
 }
 
 func (ctx *GenCtx) javaPeerLoop(dir string) {
@@ -958,14 +967,16 @@ func (jm *JavaModule) setupIncDirs() {
 	jm.protoInclude = jm.incDirs.get()
 }
 
+func (jm *JavaModule) hasJavaStyle() bool {
+	d := jm.data
+
+	return jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0
+}
+
 func (jm *JavaModule) macroPeers() []string {
 	d := jm.data
 
 	var out []string
-
-	if jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0 {
-		out = append(out, "build/platform/java/jdk/jdk"+javaConfGlobals["JDK_LATEST_VERSION"])
-	}
 
 	for _, check := range d.styleChecks {
 		if !check.Python && check.Peer != "" {

@@ -21,7 +21,6 @@ var javaConfGlobals = map[string]string{
 	"JAVA_FLATBUFFERS_VERSION":    javaFlatbuffersVersion,
 	"JAVA_JUNIT6_VERSION":         "6.0.2",
 	"DETEKT_VERSION":              "1.23.7",
-	"JDK_LATEST_VERSION":          "26",
 	"JAVA_NETTY_NETTY_VERSION":    "4.1.79.Final",
 	"JDK_VERSION":                 "",
 	"KOTLIN_BOM_FILE":             "${ARCADIA_ROOT}/contrib/java/org/jetbrains/kotlin/kotlin-bom/" + javaKotlinVersion + "/ya.dependency_management.inc",

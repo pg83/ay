@@ -197,6 +197,8 @@ var (
 	envJavaProto                              = internEnv("JAVA_PROTO")
 	envJavaProtoArgs                          = internEnv("JAVA_PROTO_ARGS")
 	envJavaProtoCommonVersion                 = internEnv("JAVA_PROTO_COMMON_VERSION")
+	envJdkLatestPeerdir                       = internEnv("JDK_LATEST_PEERDIR")
+	envJdkLatestVersion                       = internEnv("JDK_LATEST_VERSION")
 	envJdkRealVersion                         = internEnv("JDK_REAL_VERSION")
 	envJdkResourcePeerdir                     = internEnv("JDK_RESOURCE_PEERDIR")
 	envJdkVersion                             = internEnv("JDK_VERSION")

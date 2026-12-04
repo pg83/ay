@@ -169,21 +169,69 @@ func (ctx *GenCtx) javaProducer(jm *JavaModule, out VFS) NodeRef {
 	return ctx.javaReg(jm).use(out).ProducerRef
 }
 
-func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
-	d := jm.data
-	dirs := ctx.javaSrcDirsTestData(jm)
+func (ctx *GenCtx) javaStyleExecutable(jm *JavaModule, globals []ResourceDecl) ANY {
+	if local, ok := jm.instance.Platform.Flags[envUSE_SYSTEM_JDK]; ok {
+		root := local.string()
 
-	if d.lintLevel == "none" || d.noLint == "none" || len(d.javaSrcs) == 0 {
+		if root != "" && !strings.HasSuffix(root, "/") {
+			root += "/"
+		}
+
+		return testArg(root + "bin/java")
+	}
+
+	version := jm.data.styleJDKVersion.string()
+	name := "JDK_DEFAULT"
+
+	if version != "" {
+		name = "JDK" + version
+	}
+
+	var root VFS
+
+	for _, decl := range globals {
+		resource := decl.Name.string()
+
+		if resource != name && (version == "" || !strings.HasPrefix(resource, name)) {
+			continue
+		}
+
+		if root != 0 {
+			javaReport(ctx, jm, "Found several jdk resources of the same version: "+name)
+
+			return 0
+		}
+
+		root = decl.Value
+	}
+
+	if root == 0 {
+		javaReport(ctx, jm, "Failed to resolve "+name+" for Java style")
+
+		return 0
+	}
+
+	return testArg(root.string() + "/bin/java")
+}
+
+func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
+	if !jm.hasJavaStyle() {
 		return nil
 	}
 
+	d := jm.data
 	srclst := build(jm.dir, "/lint-java.srclst")
 	s := ctx.javaSuiteBase(jm, strJavaStyle, strJavaStyle2, strStyle)
+	javaArg := ctx.javaStyleExecutable(jm, s.globals)
+
+	if javaArg == 0 {
+		return nil
+	}
 
 	s.timeout = 240
 	s.requirements = map[string]string{"ram": "16"}
 	s.supportsTestParameters = true
-	s.relatedPaths = append([]ANY{srcJavaStyleMigrations.any()}, sortedUniqueByText(dirs)...)
+	s.relatedPaths = append([]ANY{srcJavaStyleMigrations.any()}, sortedUniqueByText(ctx.javaSrcDirsTestData(jm))...)
 	s.runInputs = append(s.runInputs, srclst)
 	s.deps = []NodeRef{ctx.javaProducer(jm, srclst)}
 	s.env = append(slices.Clone(d.testEnv), javaStyleServerEnv)
@@ -192,9 +240,6 @@ func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
 		s.env = append(s.env, javaStyleServerEnv)
 	}
 
-	globals := ctx.javaGlobals(jm)
-	jdk := "JDK" + javaConfGlobals["JDK_LATEST_VERSION"]
-	javaArg := testArg(globals[interned(jdk)].string() + "/bin/java")
 	configArg := testArg(javaStyleConfigs[d.lintLevel])
 	srclstArg := testArg(srclst.string() + "::$(S)")
 

@@ -2538,6 +2538,12 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 		bindConfCommandVariable(key, env, platformEnv, &scratch.seen)
 	}
 
+	// The default style peer uses the platform's latest version. A module may
+	// set its own version without changing the inherited peer.
+	if peer := platformEnv.string(envJdkLatestPeerdir); strings.IndexByte(peer, '$') >= 0 {
+		platformEnv.setFromSTR(envJdkLatestPeerdir, platformEnv.expandVariableSTR(peer))
+	}
+
 	tables := pm.cache.conf.tablesFor(program)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
 
