@@ -186,7 +186,7 @@ END()
         self.write("Divide.srv", "int32 value\n---\nint32 result\n")
         result = self.make()
         if ros_supports_services(self.root):
-            node = self.node(self.read_graph(result), "Divide.h")
+            node = self.node(self.read_graph(result), "DivideRequest.cc")
             self.assertIn(f"$(S)/{self.project_name}/Divide.srv", node["inputs"])
         else:
             self.assertNotEqual(result.returncode, 0)
@@ -271,6 +271,65 @@ END()
         self.assertEqual({out.removeprefix(build) for out in node["inputs"] if out.startswith(build)}, outputs)
         producers = {self.node(graph, out)["uid"] for out in outputs}
         self.assertTrue(producers <= set(node["deps"]))
+
+    def test_typed_service_generation_and_header_inputs(self):
+        self.write("ya.make", """ROS_LIBRARY(sensor)
+ONLY_TAGS(CPP_ROS)
+ROS_SRCS(api/Query.srv Reading.msg Result.msg Unused.msg)
+SRCS(client.cpp)
+END()
+""")
+        self.write("api/Query.srv", "Reading reading\n---\nResult result\n")
+        for name in ("Reading", "Result", "Unused"):
+            self.write(name + ".msg", "int32 value\n")
+        self.write("client.cpp", f'#include "{self.project_name}/Query.h"\n')
+
+        if not ros_supports_services(self.root):
+            result = self.make()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unsupported ROS file: api/Query.srv", plain_stderr(result))
+            return
+
+        split_supported = self.require_services()
+        for split in (False, True) if split_supported else (False,):
+            with self.subTest(split=split):
+                self.assert_typed_service_graph(split)
+
+        if split_supported:
+            # The same output names can be passed directly to the configured commands.
+            self.replace_in_tree(
+                ROS_PLUGIN,
+                '_generate_cpp_message(unit, source, name + "Request", service=True)',
+                '_generate_file(unit, source, "cpp", name + "Request.h", "_ROS_HEADER_INCLUDES")\n'
+                '        _generate_file(unit, source, "cpp", name + "Request.cc", "_ROS_SOURCE_INCLUDES", '
+                '[name + "Request.h"])',
+            )
+            with self.subTest(split=True, explicit_output_names=True):
+                self.assert_typed_service_graph(split=True)
+
+    def assert_typed_service_graph(self, split):
+        graph = self.graph(f"-D_ROS_SPLIT_GENERATION={'yes' if split else 'no'}")
+        build = f"$(B)/{self.project_name}/"
+        source = f"$(S)/{self.project_name}/"
+        parts = ("QueryRequest", "QueryResponse")
+        service_outputs = ("Query.h", *(part + suffix for part in parts for suffix in (".h", ".cc")))
+        for output in service_outputs if split else ("Query.h",):
+            node = self.node(graph, output)
+            self.assertEqual({name.removeprefix(source) for name in node["inputs"] if name.startswith(source)},
+                             {"api/Query.srv", "Reading.msg", "Result.msg"})
+
+        # The ROS scanner collects types from both halves of the service.
+        message_inputs = {"Reading.h", "Result.h"}
+        if not split:
+            message_inputs.update(("Reading.cc", "Result.cc"))
+        wrapper_inputs = {"Query.h", *message_inputs}
+        if split:
+            wrapper_inputs.update(part + ".h" for part in parts)
+        self.assert_service_inputs(graph, self.node(graph, "client.cpp.o"), build, wrapper_inputs)
+        for part in parts:
+            header = part + ".h" if split else "Query.h"
+            self.assert_service_inputs(graph, self.node(graph, part + ".cc.o"), build,
+                                       {part + ".cc", header, *message_inputs})
 
     def test_service_rejects_zero_copy_and_converter_modifiers(self):
         split_supported = self.require_services()
