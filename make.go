@@ -149,7 +149,8 @@ func warnHandler(keepGoing, verbose bool, errs *ConfigureErrors, emit func(line 
 			throwFmt("%s: %s", w.Kind, w.text())
 		}
 
-		if !(fatalable || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc || w.Kind == WarnUnknownLocation || verbose) {
+		if !(fatalable || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc ||
+			w.Kind == WarnUnknownLocation || w.Kind == WarnUnbuildableTarget || verbose) {
 			return
 		}
 
@@ -211,8 +212,10 @@ func cmdMake(g GlobalFlags, args []string) int {
 		})
 	})
 
+	targets := selectMakeTargets(fs, mf.targets, onWarn)
+
 	if mf.outputs.context != "" {
-		g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+		g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 		events.sync()
 		writeGenerationOutputs(mf.outputs, g, !mf.sandboxing, errs, g.makeFiles)
@@ -222,12 +225,12 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	if mf.threads == 0 {
 		if mf.dumpGraph {
-			g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+			g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 			events.sync()
 			writeGraph(g, !mf.sandboxing)
 		} else {
-			genStream(fs, parsers, mf.targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+			genStream(fs, parsers, targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 			events.sync()
 		}
 
@@ -243,7 +246,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	ex.startGarbageCollector()
 
-	results := genStream(fs, parsers, mf.targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+	results := genStream(fs, parsers, targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 	ex.run(results)
 
@@ -418,7 +421,7 @@ func yaToolchainFlags(flags map[string]string, tc *Toolchain, tcFlags map[string
 	flags["YA"] = "yes"
 }
 
-func genStream(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
+func genStream(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
 	emitter := newStreamingEmitter(onNode)
 
 	emitter.addModulesToResults = addModulesToResults
@@ -597,8 +600,17 @@ func parseMakeFlags(args []string) *MakeFlags {
 		mf.buildType = *mf.targetBuildType
 	}
 
+	cwd := throw2(os.Getwd())
+
 	if mf.srcRoot == "" {
-		mf.srcRoot = findSourceRoot(throw2(os.Getwd()))
+		mf.srcRoot = findSourceRoot(cwd)
+		base := throw2(filepath.Rel(mf.srcRoot, cwd))
+
+		for i, target := range mf.targets {
+			if !filepath.IsAbs(target) {
+				mf.targets[i] = filepath.Join(base, target)
+			}
+		}
 	}
 
 	if mf.bldRoot == "" {
@@ -614,8 +626,6 @@ func parseMakeFlags(args []string) *MakeFlags {
 	}
 
 	if len(mf.targets) == 0 {
-		cwd := throw2(os.Getwd())
-
 		if rel, err := filepath.Rel(mf.srcRoot, cwd); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			mf.targets = []string{rel}
 		}

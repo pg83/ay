@@ -382,16 +382,16 @@ type genPass struct {
 	excluded map[VFS]bool
 }
 
-func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
+func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
 	ctx := newGenCtx(fs, parsers, hostP, targetP, emitter, onWarn, tests, keepGoing)
 
 	ctx.loops, ctx.excluded = pass.loops, pass.excluded
 
-	discovered := make([]DiscoveredTargets, len(targets))
-	all := make([]DiscoveredModule, 0, len(targets))
+	discovered := make([]DiscoveredTargets, len(targets.dirs))
+	all := make([]DiscoveredModule, 0, len(targets.dirs))
 
-	for i, t := range targets {
-		discovered[i] = discoverRecursedTargets(ctx, source(cleanDir(t)))
+	for i, dir := range targets.dirs {
+		discovered[i] = discoverRecursedTargets(ctx, dir)
 
 		if discovered[i].Root.Declaration != nil {
 			all = append(all, discovered[i].Root)
@@ -404,11 +404,11 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []
 
 	ctx.roots = make(map[ModuleInstance]bool, len(all))
 	ctx.rootPaths = make(map[VFS]bool, len(all))
-	ctx.targetDirs = make(map[STR]bool, len(targets))
+	ctx.targetDirs = make(map[STR]bool, len(targets.dirs))
 	ctx.rootDemand = rootDemand
 
-	for _, t := range targets {
-		ctx.targetDirs[internStr(cleanDir(t))] = true
+	for _, dir := range targets.dirs {
+		ctx.targetDirs[dir.rel()] = true
 	}
 
 	for _, target := range all {
@@ -444,6 +444,7 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []
 
 	ctx.emitDiscoveredModuleTests(suites)
 	ctx.scannerTarget.fixer.finish(ctx.emit)
+	ctx.selectFileTargets(targets.fileArgs)
 
 	if ctx.buckets.h1Mismatches > 0 {
 		onWarn(Warn{
@@ -1148,7 +1149,7 @@ func discoverRecursedTargets(ctx *GenCtx, targetDir VFS) DiscoveredTargets {
 	return targets
 }
 
-func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
+func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
 	newEmitter := func() *StreamingEmitter {
 		emitter := newStreamingEmitter(nil)
 
