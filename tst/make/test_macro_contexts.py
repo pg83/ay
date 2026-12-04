@@ -1,6 +1,6 @@
 import json
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, ya_tools_conf_supports_tools
 
 
 class MacroContextsTest(MakeTest):
@@ -40,10 +40,11 @@ class MacroContextsTest(MakeTest):
         self.write("conf/ya.conf.json", json.dumps({"bottles": {"e2e": {"formula": formula}}, "simple_tools": {}}))
         self.write("conf/formula.json", "{}\n")
         self.write("conf/tools/internal/tiers.json", "{}\n")
-        self.write("conf/tools/tools/e2e.ya_tool", json.dumps({"tool": {"type": "simple", "definition": {"formula": formula}}}))
-        self.write("conf/tools/toolchains/e2e.ya_toolchain", json.dumps({"bottles": {"e2e": {"formula": formula}}}))
+        self.write("conf/tools/tools/e2e.tool.json", json.dumps({"tool": {"type": "simple", "definition": {"formula": formula}}}))
+        self.write("conf/tools/toolchains/e2e.toolchain.json", json.dumps({"bottles": {"e2e": {"formula": formula}}}))
         inputs = {path for node in self.graph()["graph"] for path in node["inputs"]}
-        self.assertIn(f"$(S)/{PROJECT}/conf/ya.conf.json", inputs)
+        manifest = f"$(S)/{PROJECT}/conf/ya.conf.json"
+        self.assertEqual(manifest in inputs, not ya_tools_conf_supports_tools(self.root))
         self.assertIn(f"$(S)/{formula}", inputs)
 
     def test_lua_generator(self):

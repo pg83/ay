@@ -59,6 +59,11 @@ def plain_stderr(result):
     return re.sub(r"\x1b\[[0-9;]*m", "", result.stderr)
 
 
+def ya_tools_conf_supports_tools(root):
+    conf = (root / "build/ymake.core.conf").read_text()
+    return re.search(r"(?m)^[ \t]*macro YA_TOOLS_CONF\([^)]*\bTOOLS\s*\[\s*\]", conf) is not None
+
+
 class MakeTest(unittest.TestCase):
     project_name = PROJECT
     # Tests that drive the source-tree index themselves turn the suite-wide comparison off.

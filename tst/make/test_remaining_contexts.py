@@ -2,7 +2,7 @@ import json
 import os
 from unittest.mock import patch
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, ya_tools_conf_supports_tools
 
 
 class RemainingContextsTest(MakeTest):
@@ -45,6 +45,8 @@ class RemainingContextsTest(MakeTest):
         self.node(self.graph(), "generated.inc")
 
     def test_invalid_tools_configuration(self):
+        if ya_tools_conf_supports_tools(self.root):
+            self.skipTest("YA_TOOLS_CONF reads ya.conf.json only in the older configuration")
         self.write("ya.make", f"PY3_LIBRARY()\nYA_TOOLS_CONF({PROJECT}/conf)\nEND()\n")
         self.write("outside.json", "{}")
         for conf in (
