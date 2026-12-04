@@ -153,6 +153,125 @@ CPP_PROTO_PLUGIN0(alpha {PROJECT}/tools/alpha DEPS {PROJECT}/peers/alpha EXTRA_O
                 pb = self.check_compile(graph, name, includes, flags)
                 self.check_plugins(graph, pb, name, (("alpha", "alpha", "alpha=true"),))
 
+    def test_active_plugin_macro_controls_runtime_peers(self):
+        self.write_peers()
+        conf = (self.root / CONF).read_text()
+        original = "ENABLE(HAS_CPP_PROTOBUF_PEERS)\n    SET(CPP_PROTOBUF_PEERS $CPP_PROTOBUF_PEERS $DEPS)"
+        self.assertEqual(conf.count(original), 1)
+        self.write_tree(CONF, conf.replace(original, """\
+SET(HAS_CPP_PROTOBUF_PEERS $PLUGIN_PEERS_ENABLED)
+    SET(CPP_PROTOBUF_PEERS $CPP_PROTOBUF_PEERS $PLUGIN_RUNTIME_PEERS)""") + """
+PLUGIN_PEERS_ENABLED=no
+PLUGIN_RUNTIME_PEERS=
+""")
+        calls = f"""\
+PEERDIR({PROJECT}/peers/direct)
+CPP_PROTO_PLUGIN2(alpha {PROJECT}/tools/alpha .alpha.h .alpha.cc DEPS {PROJECT}/peers/alpha {PROJECT}/peers/shared {PROJECT}/peers/beta EXTRA_OUT_FLAG alpha=true)
+IF (HAS_CPP_PROTOBUF_PEERS == "yes")
+    CFLAGS(-DCONFIGURED_PLUGIN_PEERS)
+ENDIF()
+"""
+        targets = (
+            ("replaced", True, ("beta", "shared"), ("beta", "shared", "direct"), ("beta", "shared", "direct")),
+            ("omitted", True, (), ("direct", "shared"), ("shared", "direct")),
+            ("disabled", False, ("beta",), ("direct", "shared"), ("shared", "direct")),
+        )
+        for name, enabled, configured, _, _ in targets:
+            peers = " ".join(f"{PROJECT}/peers/{peer}" for peer in configured)
+            self.proto(name, f"SET(PLUGIN_PEERS_ENABLED {'yes' if enabled else 'no'})\n"
+                       f"SET(PLUGIN_RUNTIME_PEERS {peers})\n" + calls, "LIBRARY()")
+        self.write("ya.make", "RECURSE(" + " ".join(name for name, *_ in targets) + ")\n")
+        graph = self.graph()
+        for name, enabled, _, includes, flags in targets:
+            with self.subTest(name=name):
+                pb = self.check_compile(graph, name, includes, flags, ("answer.alpha.cc",))
+                self.check_plugins(graph, pb, name, (("alpha", "alpha", "alpha=true"),))
+                self.assertEqual("-DCONFIGURED_PLUGIN_PEERS" in self.args(self.node(graph, f"{name}/use.cpp.o")), enabled)
+
+    def test_grpc_uses_configured_wrapper_and_module_alias(self):
+        self.write_peers()
+        conf = (self.root / CONF).read_text()
+        conf, count = re.subn(r"(?m)^macro GRPC\(\) \{\n[^}]+\}", f"""macro GRPC() {{
+    CPP_PROTO_PLUGIN2(custom {PROJECT}/tools/alpha .custom.h .custom.cc DEPS {PROJECT}/peers/alpha EXTRA_OUT_FLAG mode=custom)
+}}""", conf)
+        self.assertEqual(count, 1)
+        declaration = "module CPP_PROTO: _CPP_PROTO {"
+        self.assertIn(declaration, conf)
+        conf = conf.replace(declaration, declaration + "\n        .ALIASES=GRPC=_E2E_ALT_GRPC", 1)
+        self.write_tree(CONF, conf + f"""
+macro _E2E_ALT_GRPC() {{
+    CPP_PROTO_PLUGIN2(custom {PROJECT}/tools/beta .alias.h .alias.cc DEPS {PROJECT}/peers/beta EXTRA_OUT_FLAG mode=alias)
+}}
+""")
+        calls = f"PEERDIR({PROJECT}/peers/direct)\nGRPC()"
+        self.proto("configured", calls, "LIBRARY()")
+        self.proto("aliased", calls)
+        self.write("ya.make", "RECURSE(configured aliased)\n")
+        graph = self.graph()
+        for name, suffix, tool, includes, flags in (
+            ("configured", "custom", "alpha", ("alpha", "leaf", "shared", "direct"), ("leaf", "shared", "alpha", "direct")),
+            ("aliased", "alias", "beta", ("beta", "direct", "shared"), ("beta", "shared", "direct")),
+        ):
+            with self.subTest(name=name):
+                pb = self.node(graph, f"{name}/answer.{suffix}.h")
+                self.assertFalse(any(arg.startswith(("--plugin=protoc-gen-grpc_cpp=", "--grpc_cpp_")) for arg in self.args(pb)))
+                self.assertFalse(any(path.endswith((".grpc.pb.h", ".grpc.pb.cc")) for path in pb["outputs"]))
+                self.check_plugins(graph, pb, name, (("custom", tool, f"mode={suffix}"),))
+                self.check_compile(graph, name, includes, flags, (f"answer.{suffix}.cc",))
+
+    def test_grpc_and_gmock_follow_plugin_declaration_order(self):
+        self.write_peers()
+        self.write("ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO)
+CPP_PROTO_PLUGIN0(alpha {PROJECT}/tools/alpha)
+GRPC_WITH_GMOCK()
+CPP_PROTO_PLUGIN0(beta {PROJECT}/tools/beta)
+SRCS(answer.proto)
+END()
+""")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {} service Answers { rpc Get(Answer) returns (Answer); }\n')
+        graph = self.graph()
+        pb = self.node(graph, "answer.grpc.pb.cc")
+        self.assertIn(f"$(B)/{PROJECT}/answer.grpc.pb.h", pb["outputs"])
+        self.assertIn(f"$(B)/{PROJECT}/answer_mock.grpc.pb.h", pb["outputs"])
+        self.assertEqual(
+            [arg.removeprefix("--plugin=protoc-gen-").partition("=")[0] for arg in self.args(pb) if arg.startswith(
+                ("--plugin=protoc-gen-alpha=", "--plugin=protoc-gen-grpc_cpp=", "--plugin=protoc-gen-beta="),
+            )], ["alpha", "grpc_cpp", "beta"],
+        )
+        self.assertEqual(
+            [arg for arg in self.args(pb) if arg.startswith(("--alpha_", "--grpc_cpp_", "--beta_"))],
+            ["--alpha_out=$(B)/", "--grpc_cpp_out=$(B)/", "--grpc_cpp_opt=generate_mock_code=true", "--beta_out=$(B)/"],
+        )
+        self.assertIn(pb["uid"], self.node(graph, "answer.grpc.pb.cc.o")["deps"])
+
+    def test_project_proto_wrapper_uses_active_declaration(self):
+        self.write_peers()
+        path = "build/internal/conf/project_specific/alice.conf"
+        conf = (self.root / path).read_text()
+        conf, count = re.subn(r"(?m)^macro ALICE_CAPABILITY\(\) \{\n[^}]+\}", """macro ALICE_CAPABILITY() {
+    _E2E_CAPABILITY(configured $CAPABILITY_TOOL $CAPABILITY_PEER)
+}""", conf)
+        self.assertEqual(count, 1)
+        self.write_tree(path, conf + f"""
+CAPABILITY_TOOL={PROJECT}/tools/alpha
+CAPABILITY_PEER={PROJECT}/peers/alpha
+
+macro _E2E_CAPABILITY(Mode, Tool, Peer) {{
+}}
+
+macro _E2E_CAPABILITY("configured", Tool, Peer) {{
+    CPP_PROTO_PLUGIN(capability $Tool .configured.h DEPS $Peer EXTRA_OUT_FLAG mode=configured)
+}}
+""")
+        self.proto("capability", f"PEERDIR({PROJECT}/peers/direct)\nALICE_CAPABILITY()")
+        self.write("ya.make", "RECURSE(capability)\n")
+        graph = self.graph()
+        pb = self.node(graph, "capability/answer.configured.h")
+        self.check_plugins(graph, pb, "capability", (("capability", "alpha", "mode=configured"),))
+        self.check_compile(graph, "capability", ("alpha", "leaf", "shared", "direct"), ("leaf", "shared", "alpha", "direct"))
+
     def test_cpp_evlog_uses_configured_wrapper_and_module_alias(self):
         self.write_peers()
         conf = (self.root / CONF).read_text()
