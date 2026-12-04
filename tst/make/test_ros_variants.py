@@ -1,4 +1,4 @@
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, ros_supports_services
 
 
 class RosVariantsTest(MakeTest):
@@ -85,12 +85,17 @@ class RosVariantsTest(MakeTest):
 
     def test_languages_and_services(self):
         self.write("Answer.msg", "int32 value\n")
-        self.write("Get.srv", "int32 question\n---\nint32 answer\n")
+        services = ros_supports_services(self.root)
+        if services:
+            self.write("Get.srv", "int32 question\n---\nint32 answer\n")
+        sources = "Answer.msg Get.srv" if services else "Answer.msg"
         for tag in ("CPP_ROS", "CPP_ROS PY3_CPP_ROS", "CPP_ROS PY3_CPP_ROS PY3_ROS", "GO_ROS"):
             with self.subTest(tag=tag):
-                self.write("ya.make", f"ROS_LIBRARY(e2e)\nONLY_TAGS({tag})\nROS_SRCS(Answer.msg Get.srv)\nEND()\n")
+                self.write("ya.make", f"ROS_LIBRARY(e2e)\nONLY_TAGS({tag})\nROS_SRCS({sources})\nEND()\n")
                 graph = self.graph()
                 self.assertTrue(any(f"$(S)/{PROJECT}/Answer.msg" in node["inputs"] for node in graph["graph"]))
+                if services and "CPP_ROS" in tag:
+                    self.assertIn(f"$(S)/{PROJECT}/Get.srv", self.node(graph, "GetRequest.cc")["inputs"])
 
     def test_zero_copy(self):
         self.write("ya.make", "ROS_LIBRARY(e2e)\nONLY_TAGS(CPP_ROS)\nROS_SRCS(ZERO_COPY Answer.msg)\nEND()\n")
@@ -104,8 +109,13 @@ class RosVariantsTest(MakeTest):
         self.graph()
 
     def test_pure_python(self):
-        self.write("ya.make", "ROS_LIBRARY(e2e)\nONLY_TAGS(PY3_ROS)\nENABLE(ROS_PURE_PY)\nROS_SRCS(Answer.msg Get.srv)\nEND()\n")
         self.write("Answer.msg", "int32 value\n")
-        self.write("Get.srv", "int32 question\n---\nint32 answer\n")
+        services = ros_supports_services(self.root)
+        if services:
+            self.write("Get.srv", "int32 question\n---\nint32 answer\n")
+        sources = "Answer.msg Get.srv" if services else "Answer.msg"
+        self.write("ya.make", f"ROS_LIBRARY(e2e)\nONLY_TAGS(PY3_ROS)\nENABLE(ROS_PURE_PY)\nROS_SRCS({sources})\nEND()\n")
         graph = self.graph()
-        self.assertTrue(any(path.endswith("msg/__init__.py") for node in graph["graph"] for path in node["outputs"]))
+        self.node(graph, "msg/__init__.py")
+        if services:
+            self.assertIn(f"$(S)/{PROJECT}/Get.srv", self.node(graph, "srv/_Get.py")["inputs"])

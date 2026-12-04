@@ -16,6 +16,7 @@ from tst.make import autocheck
 PROJECT = "__ay_e2e__"
 CANONDATA = Path(__file__).parent / "canondata"
 TS_CONFIG = "build/conf/ts/ts.conf"
+ROS_CONFIG = "build/internal/conf/project_specific/sdc/ros.conf"
 TS_CONFIG_IMPORT = re.compile(r'^[ \t]*@import[ \t]+"\$\{CONF_ROOT\}/conf/ts/([^"\n]+)"', re.MULTILINE)
 LEGACY_TS_IMPORTS = {
     "TS_TSC": "ts_tsc.conf",
@@ -62,6 +63,11 @@ def plain_stderr(result):
 def ya_tools_conf_supports_tools(root):
     conf = (root / "build/ymake.core.conf").read_text()
     return re.search(r"(?m)^[ \t]*macro YA_TOOLS_CONF\([^)]*\bTOOLS\s*\[\s*\]", conf) is not None
+
+
+def ros_supports_services(root):
+    conf = root / ROS_CONFIG
+    return conf.is_file() and re.search(r"(?m)^\s*macro ROS_SRV_CMD\(", conf.read_text()) is not None
 
 
 class MakeTest(unittest.TestCase):

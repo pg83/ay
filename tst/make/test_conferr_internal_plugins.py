@@ -1,4 +1,4 @@
-from tst.make.lib import MakeTest
+from tst.make.lib import MakeTest, ros_supports_services
 
 OFFERS = "api/proto/yandex/market/b2b/offers_catalog"
 
@@ -15,6 +15,8 @@ class InternalPluginConfigureErrorsTest(MakeTest):
         self.assertConfigureLikeYa()
 
     def test_ros_srcs_zero_copy_service(self):
+        if not ros_supports_services(self.root):
+            self.skipTest("the configured ROS macros do not support services")
         self.library("ROS_SRCS(ZERO_COPY value.srv)")
         self.write("value.srv", "int32 value\n---\n")
         self.assertConfigureLikeYa()
