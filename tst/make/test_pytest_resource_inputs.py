@@ -16,7 +16,6 @@ RESCOMPILER = "$(B)/tools/rescompiler/rescompiler"
 RESCOMPRESSOR = "$(B)/tools/rescompressor/rescompressor"
 OBJCOPY = "$(S)/build/scripts/objcopy.py"
 PY3CC = "$(B)/tools/py3cc/py3cc"
-SLOW_PY3CC = "$(B)/tools/py3cc/slow/slow"
 REWRITTEN = ".yapyc3ar"
 BYTECODE = ".yapyc3"
 
@@ -295,14 +294,23 @@ END()
         self.assertEqual(*resource_outputs)
 
     def assert_bytecode_resources(self, graph):
+        # The source link and the prebuilt copy are both module link edges.
+        slow_dir = "$(B)/tools/py3cc/slow"
+        slow_links = [node for node in graph["graph"] if node.get("kv", {}).get("p") in ("LD", "ld")
+                      and any(path.rpartition("/")[0] == slow_dir for path in node["outputs"])]
+        self.assertEqual(len(slow_links), 1, f"expected one link edge for {slow_dir}")
+        slow_link, = slow_links
+        slow_py3cc, = slow_link["outputs"]
+
         for source, raw in ((CONFTEST, True), (TEST_SOURCE, False)):
             with self.subTest(source=source):
                 output = self.archive(source, BYTECODE)
                 producer = self.node(graph, output.removeprefix(BUILD))
-                self.assertEqual(self.args(producer), [PY3CC, "--slow-py3cc", SLOW_PY3CC,
+                self.assertEqual(self.args(producer), [PY3CC, "--slow-py3cc", slow_py3cc,
                                                        f"{PROJECT}/{source}-", SOURCE + source, output])
-                self.assertCountEqual(producer["inputs"], [PY3CC, SLOW_PY3CC, SOURCE + source])
-                self.assert_deps(graph, producer, PY3CC, SLOW_PY3CC)
+                self.assertCountEqual(producer["inputs"], [PY3CC, slow_py3cc, SOURCE + source])
+                self.assert_deps(graph, producer, PY3CC, slow_py3cc)
+                self.assertIn(slow_link["uid"], producer["deps"])
                 self.assert_resource(graph, source, BYTECODE, producer, raw=raw)
 
     def test_dynamic_resources_keep_compiled_and_rewritten_bytecode_separate(self):
