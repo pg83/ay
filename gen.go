@@ -159,7 +159,7 @@ type ModuleEmitResult struct {
 	SbomComponentPath               *VFS
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
-	InducedDeps                     ParsedIncludeSet
+	InducedDeps                     []TypedInclude
 	ModuleStmtName                  TOK
 	persisted                       bool
 	DescClosure                     []DescProtoPeer
@@ -218,7 +218,6 @@ type GenCtx struct {
 	argSlices           *SliceCache[ANY]
 	declSlices          *SliceCache[ResourceDecl]
 	results             *BumpAllocator[ModuleEmitResult]
-	dirSlices           *SliceCache[IncludeDirective]
 	descSlices          *SliceCache[DescProtoPeer]
 	tcMemo              map[ToolchainKey]ModuleToolchain
 	javaRules           *IntMap[[]*javaDMRules]
@@ -491,7 +490,6 @@ func newGenCtx(fs *Tree, parsers *IncludeParserManager, hostP, targetP *Platform
 		declSlices:  newSliceCache[ResourceDecl](1 << 3),
 		results:     newBumpAllocator[ModuleEmitResult](),
 		peerLists:   newBumpAllocator[*ModuleEmitResult](),
-		dirSlices:   newSliceCache[IncludeDirective](1 << 6),
 		descSlices:  newSliceCache[DescProtoPeer](1 << 3),
 		tcMemo:      map[ToolchainKey]ModuleToolchain{},
 		javaRules:   newIntMap[[]*javaDMRules](0),
@@ -1932,11 +1930,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	var preResolved []ResolvedPeer
 
 	confSelf := e.confSelfPeers()
-	frontSet := make(map[ANY]struct{}, len(d.protoCmdPeers))
-
-	for _, p := range d.protoCmdPeers {
-		frontSet[p] = struct{}{}
-	}
 
 	dedupers.with(func(deduper *DeDuper) {
 		peerSeen := func(p STR) bool {
@@ -1952,9 +1945,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			peerKinds = append(peerKinds, peerKindUserPeer)
 		}
 
-		appendUserPeer := func(p ANY) {
+		for _, p := range d.peerdirs {
 			if !deduper.add(p.strID()) {
-				return
+				continue
 			}
 
 			peer := p.str()
@@ -1966,22 +1959,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 			allPeers = append(allPeers, peer)
 			peerKinds = append(peerKinds, kind)
-		}
-
-		for _, p := range d.peerdirs[:d.startPeers] {
-			appendUserPeer(p)
-		}
-
-		for _, p := range d.peerdirs[d.startPeers:] {
-			if _, isFront := frontSet[p]; isFront {
-				appendUserPeer(p)
-			}
-		}
-
-		for _, p := range d.peerdirs[d.startPeers:] {
-			if _, isFront := frontSet[p]; !isFront {
-				appendUserPeer(p)
-			}
 		}
 	})
 

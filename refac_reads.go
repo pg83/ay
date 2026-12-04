@@ -10,23 +10,21 @@ import (
 )
 
 var rawReadFuncs = map[string]bool{
-	"buildScriptTable":        true,
-	"confFile":                true,
-	"confProtoHeaderEpilogue": true,
-	"confProtoPlugin":         true,
-	"confRoot":                true,
-	"loadAutoincludeIndex":    true,
-	"loadBlacklist":           true,
-	"loadIsolatedProjects":    true,
-	"loadLicenseConf":         true,
-	"mergeToolchainFiles":     true,
-	"peerPolicies":            true,
-	"readLocalYmake":          true,
-	"readYaConf":              true,
-	"readYaConfToolchains":    true,
-	"sysinclRecords":          true,
-	"toolchainFormulaValue":   true,
-	"treePluginMacro":         true,
+	"buildScriptTable":      true,
+	"confFile":              true,
+	"confRoot":              true,
+	"loadAutoincludeIndex":  true,
+	"loadBlacklist":         true,
+	"loadIsolatedProjects":  true,
+	"loadLicenseConf":       true,
+	"mergeToolchainFiles":   true,
+	"peerPolicies":          true,
+	"readLocalYmake":        true,
+	"readYaConf":            true,
+	"readYaConfToolchains":  true,
+	"sysinclRecords":        true,
+	"toolchainFormulaValue": true,
+	"treePluginMacro":       true,
 }
 
 var rawReadMethods = map[string]string{"read": "fs", "readPath": "fs", "readFile": "backend", "testPathReadError": "backend"}

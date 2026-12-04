@@ -113,6 +113,7 @@ type macroRef struct {
 	join       string
 	ext        string
 	skipExt    string
+	induced    string
 }
 
 func (ref *macroRef) setMod(name, value string) {
@@ -133,6 +134,8 @@ func (ref *macroRef) setMod(name, value string) {
 		ref.ext = value
 	case modSkipByExt:
 		ref.skipExt = value
+	case modInducedDeps:
+		ref.induced = value
 	case modToUpper:
 		if ref.flags&modToLower != 0 {
 			return

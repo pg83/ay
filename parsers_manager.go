@@ -19,12 +19,6 @@ type ParsedInclude = IncludeDirective
 
 type ParsedIncludeSet [parsedIncludeBucketCount][]IncludeDirective
 
-func appendParsedDirectives(set ParsedIncludeSet, bucket ParsedIncludeBucket, directives ...IncludeDirective) ParsedIncludeSet {
-	set[bucket] = append(set[bucket], directives...)
-
-	return set
-}
-
 func (set ParsedIncludeSet) bucket(bucket ParsedIncludeBucket) []IncludeDirective {
 	return set[bucket]
 }

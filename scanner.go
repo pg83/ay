@@ -241,8 +241,10 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	if bucket != parsedIncludesLocal {
 		for _, ref := range info.GeneratorRefs {
 			if tool, _ := s.moduleByRef.get(ref); tool != nil {
-				for _, directive := range tool.InducedDeps.bucket(bucket) {
-					appendDirective(directive)
+				for _, include := range tool.InducedDeps {
+					if usesCppInducedType(bucket, include.Type) {
+						appendDirective(include.Include)
+					}
 				}
 			}
 		}
@@ -560,14 +562,12 @@ func (s *IncludeScanner) parsedIncludes(vfsPath VFS, ctxParser IncludeDirectiveP
 
 		set := info.parsedIncludes()
 
-		if _, ok := parser.(CIncludeDirectiveParser); ok {
-			inducedBucket = parsedIncludesCpp
+		if cpp, ok := parser.(CIncludeDirectiveParser); ok {
+			inducedBucket = cpp.inducedBucket
 
-			if isHeaderSource(vfsPath.relString()) {
-				inducedBucket = parsedIncludesHeader
+			if inducedBucket != parsedIncludesLocal {
+				compileExtra = set.bucket(inducedBucket)
 			}
-
-			compileExtra = set.bucket(inducedBucket)
 		}
 
 		return set.bucket(parsedIncludesLocal), compileExtra, info, inducedBucket
@@ -705,8 +705,10 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 			continue
 		}
 
-		for _, entry := range tool.InducedDeps.bucket(bucket) {
-			out = sc.resolve(out, vfsPath, incDir, entry)
+		for _, include := range tool.InducedDeps {
+			if usesCppInducedType(bucket, include.Type) {
+				out = sc.resolve(out, vfsPath, incDir, include.Include)
+			}
 		}
 	}
 

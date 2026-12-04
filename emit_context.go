@@ -81,8 +81,8 @@ type EmitContext struct {
 	prodSeqs           []int
 	protoPaths         []protoPathEntry
 	protoPathPos       int
-	pbEmission         [3]PbModuleEmission
-	pbEmissionOk       [3]bool
+	pbEmission         [3]*protoPBCommon
+	protoOutputPlans   [2]protoOutputPlan
 	pyPBEmission       [2]PyPBModuleEmission
 	pyPBOk             [2]bool
 	objcopyCtx         ObjcopyEmitCtx

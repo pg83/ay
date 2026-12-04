@@ -71,7 +71,8 @@ type ConfState struct {
 	expansions *BumpAllocator[confMacroExpansion]
 	calls      *BumpAllocator[confMacroCallExpansion]
 
-	structuredTemplates map[structuredTemplateKey]structuredCommand
+	structuredTemplates  map[structuredTemplateKey]structuredCommand
+	protoOutputTemplates map[STR][]protoOutputTemplate
 }
 
 func newConfState() *ConfState {
@@ -2505,6 +2506,10 @@ func (c *Conf) statementKey(name STR) confStatementKey {
 }
 
 func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
+	if cppProtoPluginDeclaration(name) {
+		return confStatementKey{name: name}, false
+	}
+
 	if pluginMacroNames[name] {
 		return confStatementKey{name: name, multi: true}, true
 	}

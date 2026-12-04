@@ -300,21 +300,8 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 				e.prodVFS = append(e.prodVFS, build(base, "__int", protoPythonVersion(d), "___pb2.pyi"))
 			}
 		} else {
-			e.prodVFS = append(e.prodVFS, build(base, ".pb.h"), build(base, ".pb.cc"))
-
-			if !protoTransitiveHeadersEnabled(d) {
-				e.prodVFS = append(e.prodVFS, build(base, ".deps.pb.h"))
-			}
-
-			if d.grpc {
-				e.prodVFS = append(e.prodVFS, build(base, ".grpc.pb.cc"), build(base, ".grpc.pb.h"))
-			}
-
-			for _, plugin := range d.cppProtoPlugins {
-				for _, suffix := range plugin.OutputSuffixes {
-					e.prodVFS = append(e.prodVFS, build(base, suffix))
-				}
-			}
+			autoOutputs = e.stageProtoOutputs(protoRelID, envCppProtoOuts)
+			auto = false
 		}
 	case srcExtEv:
 		if pyProto {
@@ -322,7 +309,8 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 
 			e.prodVFS = append(e.prodVFS, build(base, "__int", protoPythonVersion(d), "___ev_pb2.py"))
 		} else {
-			e.prodVFS = append(e.prodVFS, build(protoRel, ".pb.h"), build(protoRel, ".pb.cc"))
+			autoOutputs = e.stageProtoOutputs(protoRelID, envCppEvOuts)
+			auto = false
 		}
 	case srcExtCfgProto:
 		e.prodVFS = append(e.prodVFS, build(protoRel, ".pb.h"), build(protoRel, ".pb.cc"))
@@ -351,6 +339,28 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 	}
 
 	return outs, e.prodVFSTake(insMark), autoOutputs
+}
+
+func (e *EmitContext) stageProtoOutputs(rel STR, variable ENV) int32 {
+	var scratch [8]protoOutput
+	outputs := e.protoOutputs(scratch[:0], rel, variable)
+	first := len(e.prodVFS)
+
+	for _, output := range outputs {
+		if output.flags&modNoAuto == 0 {
+			e.prodVFS = append(e.prodVFS, output.path)
+		}
+	}
+
+	auto := int32(len(e.prodVFS) - first)
+
+	for _, output := range outputs {
+		if output.flags&modNoAuto != 0 {
+			e.prodVFS = append(e.prodVFS, output.path)
+		}
+	}
+
+	return auto
 }
 
 func (e *EmitContext) srcInsCandidate(tok ANY) []VFS {

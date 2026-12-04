@@ -318,13 +318,15 @@ type commandBindings struct {
 	// Nested call arguments still need values to bind the selected command.
 	planning    bool
 	discardArgs bool
+	legacyCalls bool
 }
 
 type commandEffects struct {
-	attribute  func(flags macroFlags, operand, value ANY) ANY
-	endCommand func()
-	bindings   *BumpAllocator[confMacroBinding]
-	argCache   *commandArgCache
+	attribute      func(flags macroFlags, operand, value ANY) ANY
+	inducedInclude func(kind STR, value ANY)
+	endCommand     func()
+	bindings       *BumpAllocator[confMacroBinding]
+	argCache       *commandArgCache
 }
 
 // Some configured commands repeat a long, immutable list of search paths.
@@ -534,6 +536,25 @@ func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 	argScope := b.nested()
 	argScope.discardArgs = false
 	args := argScope.appendArgs(scratch[:0], call.args)
+	var legacyArgs [8]ANY
+	if b.legacyCalls {
+		// Legacy macros split the expanded arguments on commas and spaces.
+		parts := legacyArgs[:0]
+		for _, arg := range args {
+			value := arg.string()
+			if !strings.ContainsAny(value, ", ") {
+				if value != "" {
+					parts = append(parts, arg)
+				}
+				continue
+			}
+			for part := range strings.FieldsFuncSeq(value, func(r rune) bool { return r == ',' || r == ' ' }) {
+				parts = append(parts, internAny(part))
+			}
+		}
+		args = parts
+	}
+
 	name := internStr(call.name)
 	command := program.commands[call.name]
 
@@ -596,8 +617,12 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, arg
 func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	flags := ref.flags
 	attributes := b.effects != nil && b.effects.attribute != nil
+	induced := !b.planning && flags&modInducedDeps != 0 && b.effects != nil && b.effects.inducedInclude != nil
 	expandValue := b.conf != nil && !ref.raw && flags&^modHide == 0
-	if b.discardArgs && flags != 0 && !expandValue && flags&modOutput == 0 && (b.resolve == nil || flags&modInput == 0) {
+	tracksInput := b.resolve != nil && (flags&modInput != 0 || !b.planning && flags&modTool != 0)
+	tracksAttribute := attributes && (flags&modOutput != 0 ||
+		!b.planning && flags&(modCwd|modOutputInclude|modEnv|modKeyValue|modRequirements) != 0)
+	if b.discardArgs && flags != 0 && !expandValue && !tracksInput && !tracksAttribute && !induced {
 		return out
 	}
 	if flags&(modEnv|modKeyValue|modRequirements) != 0 {
@@ -612,7 +637,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		return out
 	}
 
-	if flags&modHide != 0 && !expandValue && flags&(modInput|modTool) == 0 && (!attributes || flags&(modCwd|modOutput|modOutputInclude) == 0) {
+	if flags&modHide != 0 && !expandValue && flags&(modInput|modTool) == 0 && !tracksAttribute && !induced {
 		return out
 	}
 
@@ -644,7 +669,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	} else {
 		values = b.lookup(ref)
 
-		if b.conf != nil && ref.raw && flags&(modInput|modTool|modCwd|modOutput|modOutputInclude) != 0 {
+		if b.conf != nil && ref.raw && (induced || flags&(modInput|modTool|modCwd|modOutput|modOutputInclude) != 0) {
 			values.single = substMacroDeeply(values.single, b.locals, b.env, nil, substCommand)
 		}
 	}
@@ -659,7 +684,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			len(values.list) > 0 && len(values.list) == len(cache.values) && &values.list[0] == &cache.values[0] {
 			if cache.args == nil {
 				mark := len(out)
-				out = b.appendRefValues(out, ref, values, attributes)
+				out = b.appendRefValues(out, ref, values, attributes, induced)
 				cache.args, cache.prefix = cache.arena.list(out[mark:]...), ref.prefix
 				return out
 			}
@@ -668,12 +693,16 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			}
 		}
 	}
-	return b.appendRefValues(out, ref, values, attributes)
+	return b.appendRefValues(out, ref, values, attributes, induced)
 }
 
-func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes bool) []ANY {
+func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes, induced bool) []ANY {
 	flags := ref.flags
 	prefix, suffix := ref.affixes(b.locals, b.env, nil, substCommand)
+	var inducedKind STR
+	if induced {
+		inducedKind = internStr(substMacroDeeply(ref.induced, b.locals, b.env, nil, substCommand))
+	}
 	head, separate := strings.CutSuffix(prefix, " ")
 
 	if separate {
@@ -703,6 +732,9 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 		}
 		if attributes && (flags&modOutput != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
 			value = b.effects.attribute(flags, operand, value)
+		}
+		if induced && value != strEmpty.any() {
+			b.effects.inducedInclude(inducedKind, value)
 		}
 		if b.discardArgs || flags&(modHide|modCwd) != 0 {
 			continue

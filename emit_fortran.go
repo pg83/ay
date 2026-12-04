@@ -2,38 +2,6 @@ package main
 
 var fortranKV = KV{P: pkFL, PC: pcLightGreen}
 
-func hasGeneratedSourceClass(d *ModuleData, class SrcExtClass) bool {
-	hasOutput := func(outputs []ANY, stdout *ANY, noAuto bool) bool {
-		for _, out := range outputs {
-			if srcExtClassOf(out) == class {
-				return true
-			}
-		}
-
-		return stdout != nil && !noAuto && srcExtClassOf(*stdout) == class
-	}
-
-	for _, stmt := range d.runPrograms {
-		if hasOutput(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
-			return true
-		}
-	}
-
-	for _, stmt := range d.runPython {
-		if hasOutput(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto) || hasOutput(stmt.OUTGlobalFiles, nil, false) {
-			return true
-		}
-	}
-
-	for _, stmt := range d.fromArchives {
-		if hasOutput(stmt.OUTFiles, nil, true) {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (e *EmitContext) prepareFortran() {
 	cc := &e.d.cc
 

@@ -294,9 +294,13 @@ func (e *EmitContext) splitCodegenSrcs(stmt *RunPythonStmt) []VFS {
 		sources = append(sources, v)
 	}
 
-	addInducedSources := func(deps []IncludeDirective) {
-		for _, d := range deps {
-			if v := d.target.vfs(); v != 0 {
+	addInducedSources := func(deps []TypedInclude) {
+		for _, dep := range deps {
+			if dep.Type == strH {
+				continue
+			}
+
+			if v := dep.Include.target.vfs(); v != 0 {
 				if v.isSource() && ctx.fs.isFileVFS(v) {
 					addSource(v)
 				}
@@ -312,7 +316,7 @@ func (e *EmitContext) splitCodegenSrcs(stmt *RunPythonStmt) []VFS {
 		if info := reg.use(vfs); info != nil {
 			for _, gref := range info.GeneratorRefs {
 				if tool, ok := ctx.moduleByRef.get(gref); ok {
-					addInducedSources(tool.InducedDeps.bucket(parsedIncludesCpp))
+					addInducedSources(tool.InducedDeps)
 				}
 			}
 		}

@@ -143,7 +143,12 @@ func gztConverterInducedProtos(ctx *GenCtx) []VFS {
 
 	seen := make(map[VFS]struct{}, 2)
 
-	for _, dir := range res.InducedDeps.bucket(parsedIncludesCpp) {
+	for _, dep := range res.InducedDeps {
+		if dep.Type == strH {
+			continue
+		}
+
+		dir := dep.Include
 		var v VFS
 
 		if tv := dir.target.vfs(); tv != 0 {

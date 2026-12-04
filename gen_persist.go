@@ -1,15 +1,5 @@
 package main
 
-func persistParsedIncludeSet(ctx *GenCtx, set ParsedIncludeSet) ParsedIncludeSet {
-	out := set
-
-	for i, bucket := range set {
-		out[i] = ctx.dirSlices.internCopy(bucket)
-	}
-
-	return out
-}
-
 func persistResult(ctx *GenCtx, instance ModuleInstance, r *ModuleEmitResult) {
 	ctx.publishModuleOutputs(instance, r)
 	r.GlobalSources = ctx.vfsSlices.internCopy(r.GlobalSources)
@@ -45,7 +35,6 @@ func persistResult(ctx *GenCtx, instance ModuleInstance, r *ModuleEmitResult) {
 	r.PeerDynamicClosurePaths = ctx.vfsSlices.internCopy(r.PeerDynamicClosurePaths)
 	r.PeerSbomClosureRefs = ctx.refSlices.internCopy(r.PeerSbomClosureRefs)
 	r.PeerSbomClosurePaths = ctx.vfsSlices.internCopy(r.PeerSbomClosurePaths)
-	r.InducedDeps = persistParsedIncludeSet(ctx, r.InducedDeps)
 	r.DescClosure = ctx.descSlices.internCopy(r.DescClosure)
 	r.ResourceGlobalClosure = ctx.declSlices.internCopy(r.ResourceGlobalClosure)
 	r.privateResourceGlobals = ctx.declSlices.internCopy(r.privateResourceGlobals)

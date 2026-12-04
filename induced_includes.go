@@ -2,36 +2,44 @@ package main
 
 import "strings"
 
+var (
+	inducedHeaderAndCpp = internStr("h+cpp")
+	inducedXsCpp        = internStr("xscpp")
+)
+
+const preparedInducedDepsCall = "$_FMT_INDUCED_DEPS("
+
 type TypedInclude struct {
 	Type    STR
 	Include IncludeDirective
 }
 
 func preparedInducedIncludes(args []ANY) []TypedInclude {
-	includes, _ := splitInducedDeps(args)
+	includes, _ := splitInducedDeps(strings.Join(anyStrs(args), " "), false)
 
 	return includes
 }
 
 func inducedDepsArgs(args []ANY) []ANY {
-	_, plain := splitInducedDeps(args)
+	_, plain := splitInducedDeps(strings.Join(anyStrs(args), " "), true)
 
 	return plain
 }
 
-func splitInducedDeps(args []ANY) ([]TypedInclude, []ANY) {
+func splitInducedDeps(text string, keepPlain bool) ([]TypedInclude, []ANY) {
 	var includes []TypedInclude
 	var plain []ANY
 
-	text := strings.Join(anyStrs(args), " ")
-
 	for text = strings.TrimSpace(text); text != ""; text = strings.TrimSpace(text) {
-		body, ok := strings.CutPrefix(text, "$_FMT_INDUCED_DEPS(")
+		body, ok := strings.CutPrefix(text, preparedInducedDepsCall)
 
 		if !ok {
 			word, rest, _ := strings.Cut(text, " ")
 
-			plain = append(plain, internAny(word))
+			if keepPlain {
+				plain = append(plain, internAny(word))
+			}
+
 			text = rest
 
 			continue
@@ -61,17 +69,24 @@ func splitInducedDeps(args []ANY) ([]TypedInclude, []ANY) {
 	return includes, plain
 }
 
+func usesCppInducedType(bucket ParsedIncludeBucket, kind STR) bool {
+	switch bucket {
+	case parsedIncludesHeader:
+		return kind == strH || kind == inducedHeaderAndCpp
+	case parsedIncludesCpp:
+		return kind == strCpp2 || kind == inducedHeaderAndCpp || kind == inducedXsCpp
+	}
+
+	return false
+}
+
 func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
 	parser, _ := s.parsers.registry.registeredParserFor(file.relString())
 	name := kind.string()
 
-	switch parser.(type) {
+	switch parser := parser.(type) {
 	case CIncludeDirectiveParser:
-		if isHeaderSource(file.relString()) {
-			return name == "h" || name == "h+cpp"
-		}
-
-		return name == "cpp" || name == "h+cpp" || name == "xscpp"
+		return usesCppInducedType(parser.inducedBucket, kind)
 	case CythonIncludeDirectiveParser:
 		return name == "pyx"
 	case ProtoIncludeDirectiveParser, CfgProtoIncludeDirectiveParser:
@@ -84,6 +99,10 @@ func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
 }
 
 func (s *IncludeScanner) inheritInducedIncludes(output VFS, own []TypedInclude, inputs []VFS) {
+	s.codegen.setInducedIncludes(output, s.inheritedInducedIncludes(own, inputs))
+}
+
+func (s *IncludeScanner) inheritedInducedIncludes(own []TypedInclude, inputs []VFS) []TypedInclude {
 	var inherited []TypedInclude
 
 	for _, input := range inputs {
@@ -94,19 +113,21 @@ func (s *IncludeScanner) inheritInducedIncludes(output VFS, own []TypedInclude, 
 		}
 	}
 
-	includes := own
-
 	if len(inherited) > 0 {
-		includes = append(inherited, own...)
+		return append(inherited, own...)
 	}
 
+	return own
+}
+
+func (r *CodegenRegistry) setInducedIncludes(output VFS, includes []TypedInclude) {
 	if len(includes) == 0 {
 		return
 	}
 
-	if s.codegen.inducedIncludes == nil {
-		s.codegen.inducedIncludes = make(map[VFS][]TypedInclude)
+	if r.inducedIncludes == nil {
+		r.inducedIncludes = make(map[VFS][]TypedInclude)
 	}
 
-	s.codegen.inducedIncludes[output] = includes
+	r.inducedIncludes[output] = includes
 }
