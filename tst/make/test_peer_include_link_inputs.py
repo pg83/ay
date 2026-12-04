@@ -185,3 +185,40 @@ END()
         self.assert_input_edge(archive, compiled, "driver.cpp.pic.o")
         self.assert_search_inputs(compiled, unpack, False)
         self.assert_search_inputs(archive, unpack, True)
+
+    def test_udf_build_from_uses_the_peer_proto_producer(self):
+        self.write("ya.make", f"""\
+YQL_UDF(driver)
+YQL_ABI_VERSION(2 38 0)
+PEERDIR({PROJECT}/sdk)
+SRCS(driver.cpp)
+END()
+""")
+        self.write("driver.cpp", 'extern "C" int driver() { return 0; }\n')
+        self.write("types/ya.make", "PROTO_LIBRARY()\nSRCS(token.proto)\nEND()\n")
+        self.write("types/token.proto", 'syntax = "proto3";\nmessage Token {}\n')
+        self.write("sdk/sdk.cpp", '#include "sdk.hpp"\nint sdk;\n')
+        self.write("sdk/sdk.hpp", f"#include <{PROJECT}/types/token.pb.h>\n")
+
+        header = f"$(B)/{PROJECT}/types/token.pb.h"
+        source = f"$(B)/{PROJECT}/types/token.pb.cc"
+        for declared in (False, True):
+            with self.subTest(declared=declared):
+                sdk_header = " sdk.hpp" if declared else ""
+                self.write("sdk/ya.make", f"""\
+LIBRARY()
+PEERDIR({PROJECT}/types)
+SRCS(sdk.cpp{sdk_header})
+END()
+""")
+                graph = self.graph("--target-platform=default-linux-x86_64")
+                compiled = self.node(graph, "sdk/sdk.cpp.pic.o")
+                self.assertIn(header, compiled["inputs"])
+                producers = {node["uid"] for node in graph["graph"] if header in node["outputs"]}
+                selected = producers.intersection(compiled["deps"])
+                self.assertEqual(len(selected), 1)
+
+                link = self.node(graph, "libdriver.so")
+                self.assertEqual(header in link["inputs"], declared)
+                self.assertEqual(producers.intersection(link["deps"]), selected if declared else set())
+                self.assertNotIn(source, link["inputs"])
