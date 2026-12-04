@@ -20,7 +20,6 @@ class ToolsConfigurationTest(MakeTest):
         }))
         definitions = {
             "tools/internal/tiers.json": {},
-            "tools/internal/ya-tool-registry.json": {},
             "tools/tools/explicit.tool.json": {"tool": {"type": "simple", "definition": {"formula": formula}}},
             "tools/tools/ay_e2e_default.tool.json": {"tool": {"type": "simple", "definition": {}}},
             "tools/tools/nested/inline.tool.json": {"tool": {"type": "simple", "definition": {"formula": {}}}},
@@ -32,7 +31,6 @@ class ToolsConfigurationTest(MakeTest):
             self.write("conf/" + name, json.dumps(value))
         alias = "build/external_resources/ay_e2e_alias/resources.json"
         default = "build/external_resources/ay_e2e_default/resources.json"
-        registry = f"{PROJECT}/conf/tools/internal/ya-tool-registry.json"
         manifest = f"{PROJECT}/conf/ya.conf.json"
         for name in (alias, default):
             self.write_tree(name, "{}\n")
@@ -44,8 +42,6 @@ class ToolsConfigurationTest(MakeTest):
             absent.update((alias, manifest))
         else:
             expected.update((alias, manifest))
-            expected.remove(registry)
-            absent.add(registry)
         for name in sorted(expected):
             with self.subTest(input=name):
                 self.assertIn("$(S)/" + name, inputs)
