@@ -90,6 +90,12 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 		if moduleInputs := info.moduleInputs(); moduleInputs != nil {
 			inputs = append(inputs, moduleInputs.Includes...)
+			if search := moduleInputs.SearchIncludes; len(search) > 0 {
+				e.peers.SearchIncludes = append(e.peers.SearchIncludes, search)
+				if buildFromPeers && peerOutput.isBuild() {
+					inputs = append(inputs, search...)
+				}
+			}
 		}
 
 		if d.resourcePassPeers {

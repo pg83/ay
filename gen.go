@@ -2814,7 +2814,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
 	var modulePeers []VFS
-	var peerBuildInputs InputChunks
+	var peerBuildInputs, peerSearchIncludes InputChunks
 	var sourcePeers []VFS
 	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
@@ -2828,9 +2828,18 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		if info == nil {
 			continue
 		}
-		modulePeers = e.appendModulePeer(modulePeers, output, info.moduleInputs(), len(resolved))
+		moduleInputs := info.moduleInputs()
+		modulePeers = e.appendModulePeer(modulePeers, output, moduleInputs, len(resolved))
 
-		if buildFromPeers && output.isBuild() && !info.InputsOnly {
+		buildFrom := buildFromPeers && output.isBuild()
+		if moduleInputs != nil && len(moduleInputs.SearchIncludes) > 0 {
+			peerSearchIncludes = append(peerSearchIncludes, moduleInputs.SearchIncludes)
+			if buildFrom {
+				peerBuildInputs = append(peerBuildInputs, moduleInputs.SearchIncludes)
+			}
+		}
+
+		if buildFrom && !info.InputsOnly {
 			if deps := info.buildFromDeps(); deps != nil {
 				if len(deps.Inputs) > 0 {
 					peerBuildInputs = append(peerBuildInputs, deps.Inputs)
@@ -2848,6 +2857,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	frame.peerCtx = PeerContext{
 		Modules:           modulePeers,
+		SearchIncludes:    peerSearchIncludes,
 		BuildFromInputs:   peerBuildInputs,
 		BuildFromPeers:    sourcePeers,
 		GlobalSources:     globalSources,

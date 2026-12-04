@@ -7,6 +7,7 @@ import (
 
 type PeerContext struct {
 	Modules           []VFS
+	SearchIncludes    InputChunks
 	BuildFromInputs   InputChunks
 	BuildFromPeers    []VFS
 	GlobalSources     []VFS

@@ -390,6 +390,10 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 		passPeers = stringIsTruthy(value.string())
 	}
 
+	// An Include peer contributes to the include closure. A BuildFrom peer
+	// contributes to the module command, and PassPeers also exports its closure.
+	searchIncludes := e.moduleSearchIncludes(result.SearchScope, passPeers || !e.d.confModule.has(moduleBuildFromPeers))
+
 	if passPeers && e.peers != nil {
 		count := len(e.peers.Modules)
 
@@ -420,7 +424,7 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 
 	cythonIncludes := e.ctx.na.dedupClosure(e.d.cythonAddInclGlobal, cythonPeers)
 
-	if len(e.moduleIncludeRoots) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 {
+	if len(e.moduleIncludeRoots) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 && len(searchIncludes) == 0 {
 		return
 	}
 
@@ -436,12 +440,12 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 
 	ownIncludes = ownIncludes[:len(ownIncludes):len(ownIncludes)]
 
-	if len(ownIncludes) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 {
+	if len(ownIncludes) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 && len(searchIncludes) == 0 {
 		return
 	}
 
 	includes := e.ctx.na.dedupClosure(ownIncludes, peerInputs)
-	inputs := ModuleInputInfo{Includes: includes, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+	inputs := ModuleInputInfo{Includes: includes, SearchIncludes: searchIncludes, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
 
 	if len(globals) > 0 {
 		inputs.Globals = e.ctx.na.moduleGlobals.one()
@@ -449,6 +453,34 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	}
 
 	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, inputs)
+}
+
+func (e *EmitContext) moduleSearchIncludes(scope *CommandScope, passPeerIncludes bool) []VFS {
+	if e.instance.Platform.Flags[envSANDBOXING] != strYes {
+		return nil
+	}
+
+	var peers InputChunks
+
+	if passPeerIncludes && e.peers != nil {
+		peers = e.peers.SearchIncludes
+	}
+
+	// TJSONVisitor visits source Search edges in full-input mode. Their
+	// generated inputs travel as IncludedDeps until a BuildFrom consumes them.
+	if scope == nil {
+		if len(peers) == 1 {
+			return peers[0]
+		}
+
+		return e.ctx.na.dedupClosure(nil, peers)
+	}
+
+	inputs := e.scanner.collectSearchIncludes(scope.headers, e.d.scanCtx, vfsScratches.get())
+	result := e.ctx.na.dedupClosure(inputs, peers)
+	vfsScratches.put(inputs)
+
+	return result
 }
 
 func (e *EmitContext) linkerPluginPaths() (plugins []VFS) {
