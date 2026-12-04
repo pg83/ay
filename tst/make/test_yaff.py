@@ -59,8 +59,8 @@ message {stem.title()} {{ google.protobuf.Timestamp value = 1; }}
 
     def check_plugin(self, graph, node, plugin, tool, output, options):
         args = self.args(node)
-        self.assertIn(f"--plugin=protoc-gen-{plugin}=$(B)/{tool}", args)
-        self.assertIn(f"--{plugin}_out={output}", args)
+        self.assertEqual(args.count(f"--plugin=protoc-gen-{plugin}=$(B)/{tool}"), 1)
+        self.assertEqual(args.count(f"--{plugin}_out={output}"), 1)
         self.assertEqual([arg for arg in args if arg.startswith(f"--{plugin}_opt=")],
                          [f"--{plugin}_opt={option}" for option in options])
         self.assertIn(f"$(B)/{tool}", node["inputs"])
@@ -181,7 +181,9 @@ message {stem.title()} {{ google.protobuf.Timestamp value = 1; }}
         self.assertIn(self.output(graph, descriptors)["uid"], generator["deps"])
         self.assertIn(self.output(graph, JAVA_TOOL)["uid"], generator["deps"])
         jar = self.output(graph, JAVA_WKT_JAR.replace("-interface.jar", ".jar"))
-        self.assertIn(f"$(B)/{java}", jar["inputs"])
+        sources = {out for out in generator["outputs"] if out.endswith(".java")}
+        self.assertEqual(len(sources), 26)
+        self.assertTrue(sources <= set(jar["inputs"]), sources - set(jar["inputs"]))
         self.assertIn(generator["uid"], jar["deps"])
 
     def test_edited_specialization_selects_configured_outputs_tools_and_peers(self):
