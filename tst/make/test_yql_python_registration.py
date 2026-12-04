@@ -10,6 +10,8 @@ REGISTRATION_HEADERS = {
 
 
 class YqlPythonRegistrationTest(MakeTest):
+    maxDiff = None
+
     def assert_registration(self, graph, directory, name, flavor, resource, obj_suffix):
         source = f"{directory}{name}.yql_python_udf.cpp"
         producer = self.node(graph, source)
@@ -133,16 +135,25 @@ END()
 
     def test_registering_grants_the_configured_runtime_peer(self):
         peer = "library/python/runtime_py3"
-        allowed, denied = (f"{self.project_name}/{directory}" for directory in ("allowed", "denied"))
-        for directory, registration in (("allowed", "REGISTER_YQL_PYTHON_UDF(NAME Python3)\n"), ("denied", "")):
-            self.write(f"{directory}/ya.make", f"PY3_LIBRARY()\nPEERDIR({peer})\n{registration}END()\n")
-        errors = {}
+        cases = ("implicit", "allowed", "denied")
+        for directory in cases:
+            explicit = f"PEERDIR({peer})\n" if directory != "implicit" else ""
+            registration = "REGISTER_YQL_PYTHON_UDF(NAME Python3)\n" if directory != "denied" else ""
+            self.write(f"{directory}/ya.make", f"PY3_LIBRARY()\n{explicit}{registration}END()\n")
+        targets = {directory: f"{self.project_name}/{directory}" for directory in cases}
         if (self.root / peer / "peerdir_policy.inc").is_file():
-            errors[denied] = [[
-                f"[[alt1]]PEERDIR[[rst]] from [[imp]]$S/{denied}[[rst]] to [[imp]]$S/{peer}[[rst]] is prohibited by peerdir policy.",
-                0, 0,
-            ]]
-        self.assertEqual(self.autocheck_configure(allowed, denied), {
-            "configure_errors": errors,
-            "make_files": {f"$S/{allowed}": None, f"$S/{denied}": None},
+            rejected = ("denied",)
+            suffix = "."
+        else:
+            rejected = ("allowed", "denied")
+            suffix = " and skipped.\nSee https://docs.yandex-team.ru/ya-make/manual/common/peerdir_rules#policy for details"
+        self.assertEqual(self.autocheck_configure(*targets.values()), {
+            "configure_errors": {
+                targets[directory]: [[
+                    f"[[alt1]]PEERDIR[[rst]] from [[imp]]$S/{targets[directory]}[[rst]] to "
+                    f"[[imp]]$S/{peer}[[rst]] is prohibited by peerdir policy{suffix}", 0, 0,
+                ]]
+                for directory in rejected
+            },
+            "make_files": {f"$S/{target}": None for target in targets.values()},
         })
