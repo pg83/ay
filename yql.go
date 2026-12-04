@@ -130,6 +130,11 @@ func (d *ModuleData) yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind
 
 	d.yqlConfigEpilogue = 0
 	d.callYqlConfig(ctx, modulePath, kind, language, epilogue, nil, 0, env, onWarn, platform)
+
+	if d.yqlConfigEpilogue != 0 {
+		return
+	}
+
 	d.yqlPythonRegistrations = nil
 
 	command := platform.conf.moduleProperty(d.confModule, moduleCommand).string()
@@ -167,7 +172,16 @@ func (d *ModuleData) callYqlConfig(ctx *GenCtx, modulePath string, kind ModuleKi
 	run = func(name STR, args []ANY) {
 		switch name {
 		case strYqlPrebuiltFinalize:
-			// The plug-in consumes the selection made by the configured epilogue.
+			python := env.is(envYqlPrebuiltKind, strYqlPrebuiltPythonKind)
+
+			if python && !interpreting {
+				// Configure the selected body before applying PEERDIR variables.
+				// The plugin runs after the Python registration statements.
+				d.yqlConfigEpilogue = name
+
+				return
+			}
+
 			program := env.string(envYqlPrebuiltKind) == "PROGRAM"
 
 			if resource := env.str(envYqlPrebuiltResourceID); resource != strEmpty && resource != strNone {
@@ -187,8 +201,6 @@ func (d *ModuleData) callYqlConfig(ctx *GenCtx, modulePath string, kind ModuleKi
 
 				return
 			}
-
-			python := env.is(envYqlPrebuiltKind, strYqlPrebuiltPythonKind)
 
 			if python {
 				run(strYqlPythonSourceFinalize, nil)

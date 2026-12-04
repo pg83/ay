@@ -1524,7 +1524,7 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
-	if !d.yqlPythonUdf {
+	if d.yqlConfigEpilogue != 0 {
 		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	}
 
@@ -2059,8 +2059,7 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 
 	d.pending = d.pending[:0]
 
-	if d.yqlPythonUdf {
-		// The Python plugin collects registrations before the prebuilt epilogue selects sources.
+	if d.yqlConfigEpilogue != 0 {
 		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	}
 
@@ -2658,25 +2657,21 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				env.setStringID(envMODULE_TAG, configuredTag)
 			}
 
-			moduleLang := sbomComponentLang(d.moduleStmt.Name)
+			// Use the configured language for Python UDFs. A prebuilt wrapper
+			// can change it in the source fallback after the autoinclude.
+			if configured == nil && moduleAssignsLang(d.moduleStmt.Name) &&
+				(d.confModule == nil || !d.yqlPythonUdf && platform.conf.setsModuleLang(d.confModule)) {
+				moduleLang := sbomComponentLang(d.moduleStmt.Name)
 
-			if d.moduleStmt.Name == tokProtoLibrary && env.bool(envPY3_PROTO) {
-				moduleLang = moduleLangTokenPy3
-			}
+				switch {
+				case d.usePython2:
+					moduleLang = moduleLangTokenPy2
+				case d.moduleStmt.Name == tokProtoLibrary && language == LangDescProto:
+					moduleLang = strEmpty
+				case d.yqlPythonUdf, d.moduleStmt.Name == tokProtoLibrary && env.bool(envPY3_PROTO):
+					moduleLang = moduleLangTokenPy3
+				}
 
-			if d.moduleStmt.Name == tokProtoLibrary && language == LangDescProto {
-				moduleLang = strEmpty
-			}
-
-			if d.usePython2 {
-				moduleLang = moduleLangTokenPy2
-			}
-
-			if d.yqlPythonUdf && !d.usePython2 {
-				moduleLang = moduleLangTokenPy3
-			}
-
-			if configured == nil && moduleAssignsLang(d.moduleStmt.Name) && (d.confModule == nil || platform.conf.setsModuleLang(d.confModule)) {
 				env.setStringID(envMODULE_LANG, moduleLang)
 			}
 
