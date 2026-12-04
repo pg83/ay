@@ -77,6 +77,31 @@ message Model {{ Peer value = 1; }}
         for output in ("answer.pb.cc.o", "answer.pb.h_serialized.cpp.o", "shared.h_serialized.cpp.o"):
             self.assert_warnings(graph, output, "-Wfloat-conversion", "-Wimplicit-fallthrough")
 
+    def test_proto_plugin_compile_keeps_its_producing_variant(self):
+        config = self.root / "build/internal/conf/project_specific/apphost.conf"
+        cow = config.is_file() and "module CPP_COW_PROTO:" in config.read_text()
+        self.warning_autoinclude()
+        self.write("ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO{" CPP_COW_PROTO" if cow else ""})
+CLANG_WARNINGS(-Wfloat-conversion)
+YAFF()
+SRCS(answer.proto)
+GENERATE_ENUM_SERIALIZATION(answer.pb.h)
+END()
+""")
+        self.write("answer.proto", 'syntax = "proto3"; package fixture; enum Answer { UNKNOWN = 0; }\n')
+        graph = self.graph()
+        producer = self.node(graph, "answer.pb.h")
+        for src in ("answer.pb.cc", "answer.yaff.cpp", "answer.pb.h_serialized.cpp"):
+            with self.subTest(source=src):
+                compile_node = self.node(graph, src + ".o")
+                generated = self.node(graph, src)
+                self.assertIn(generated["uid"], compile_node["deps"])
+                self.assertIn(producer["uid"], compile_node["deps"])
+                warning = "-Wcomma" if cow and src == "answer.pb.h_serialized.cpp" else "-Wimplicit-fallthrough"
+                self.assert_warnings(graph, src + ".o", "-Wfloat-conversion", warning)
+
     def test_shared_run_python_output_uses_the_later_variant(self):
         self.require_cow_variant()
         self.warning_autoinclude()

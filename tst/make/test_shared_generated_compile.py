@@ -256,3 +256,55 @@ END()
         for node, expected in ((shared, "-DTEMPLATE_OWNER"), (self.node(graph, "answer.pb.cc.o"), "-DNATIVE_OWNER")):
             flags = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg in {"-DNATIVE_OWNER", "-DTEMPLATE_OWNER"}]
             self.assertEqual(flags, [expected], node["outputs"])
+
+    def test_configured_source_command_controls_automatic_compilation(self):
+        config = "build/internal/conf/project_specific/apphost.conf"
+        self.write_tree(config, (self.root / config).read_text() + """\
+
+macro _COPY_PROTO_AS_TEXT(File) {
+    .CMD=$COPY_CMD ${input=TEXT:File} ${noauto;norel;output;suf=.view.cpp;nopath;noext:File}
+}
+
+_COPY_PROTO_AS_TEXT_CMD=$_COPY_PROTO_AS_TEXT($SRC)
+multimodule PROTO_LIBRARY {
+    module ZZZ_VIEW_PROTO: _CPP_PROTO {
+        .PEERDIRSELF=CPP_PROTO
+        SET(MODULE_LANG)
+        MODULE_SUFFIX=.view$_CPP_PROTO_MODULE_SUFFIX
+        DISABLE(START_TARGET)
+    }
+}
+""")
+        self.write("ya.make", "RECURSE(text automatic)\n")
+        self.write("tool/ya.make", "PROGRAM()\nSRCS(main.cpp)\nEND()\n")
+        self.write("tool/main.cpp", "int main() { return 0; }\n")
+        for directory in ("text", "automatic"):
+            command = "    SET(_PROTO_CMDLINE $_COPY_PROTO_AS_TEXT_CMD)" if directory == "text" else ""
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO ZZZ_VIEW_PROTO)
+CPP_PROTO_PLUGIN(view {PROJECT}/tool .view.cpp)
+SRCS(answer.proto)
+COPY_FILE(copy.tmpl shared.cpp AUTO)
+IF (MODULE_TAG == CPP_PROTO)
+    CLANG_WARNINGS(-Wimplicit-fallthrough)
+ENDIF()
+IF (MODULE_TAG == ZZZ_VIEW_PROTO)
+    CLANG_WARNINGS(-Wcomma)
+{command}
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+            self.write(f"{directory}/copy.tmpl", "int shared() { return 0; }\n")
+
+        graph = self.graph()
+        for directory, expected in (("text", "-Wimplicit-fallthrough"), ("automatic", "-Wcomma")):
+            for source, warning in (("answer.view.cpp", expected), ("shared.cpp", "-Wcomma")):
+                with self.subTest(directory=directory, source=source):
+                    producer = self.node(graph, f"{directory}/{source}")
+                    compiled = self.node(graph, f"{directory}/{source}.o")
+                    self.assertIn(producer["uid"], compiled["deps"])
+                    flags = [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+                             if arg in {"-Wimplicit-fallthrough", "-Wcomma"}]
+                    self.assertEqual(flags, [warning])
