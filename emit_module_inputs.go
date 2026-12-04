@@ -217,8 +217,11 @@ func (e confInputExts) accepts(input VFS) bool {
 
 func (e *EmitContext) collectExplicitArchiveInput(meta SrcMeta) bool {
 	// Direct SRCS inputs are resolved before ymake runs the action queue.
-	if !e.archiveInputExts.accepts(meta.Resolved.Path) {
+	if meta.ByExtension || !e.archiveInputExts.accepts(meta.Resolved.Path) {
 		return false
+	}
+	if e.frame.entry.compileVariant != nil {
+		return true
 	}
 
 	input := e.sourceForEmission(meta)

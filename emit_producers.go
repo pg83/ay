@@ -84,19 +84,71 @@ func variantSourceOutputs(source ANY) bool {
 	return false
 }
 
-func (e *EmitContext) submitOutput(output VFS) bool {
-	owner, claimed := e.producerOutputs[output]
-	info := e.codegen.lookup(output)
-
-	if claimed && owner == submittedProducer || info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial == e.frame.serial {
-		e.ctx.onWarn(Warn{Kind: WarnDupSrc, Message: fmt.Sprintf("%s: %s was already added in this project. Skip command", e.instance.Path.relString(), output.string()), Where: makeFileWhere(e.instance.Path.relString()), Error: ymakeVFS(output) + " was already added in this project. Skip command: 0"})
-
-		return false
+func (e *EmitContext) ownsOutput(output VFS) bool {
+	if info := e.codegen.lookup(output); info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial == e.serial {
+		return true
 	}
 
-	e.producerOutputs[output] = submittedProducer
+	return e.producerOutputs[output] == submittedProducer
+}
 
-	return true
+func (e *EmitContext) warnActionSkip(kind WarnKind, command, reason string) {
+	message := reason + ". Skip command: "
+	// The configure graph uses ymake's normalized command index.
+	e.ctx.onWarn(Warn{Kind: kind, Where: makeFileWhere(e.instance.Path.relString()),
+		Message: message + command, Error: message + "0"})
+}
+
+func (e *EmitContext) checkOutputOwner(command string, output VFS) bool {
+	if !e.ownsOutput(output) {
+		return true
+	}
+
+	e.warnActionSkip(WarnDupSrc, command, ymakeVFS(output)+" was already added in this project")
+	return false
+}
+
+func (e *EmitContext) checkActionOutputs(command string, outputs []VFS, hasRealOutput bool) bool {
+	var module VFS
+	if len(outputs) != 0 {
+		module = e.moduleMainOutput()
+	}
+
+	// Check the whole action before publishing a producer for any of its outputs.
+	for _, output := range outputs {
+		if !e.checkOutputOwner(command, output) {
+			return false
+		}
+
+		if output == module {
+			e.warnActionSkip(WarnMisconfiguration, command, "The name of intermediate output "+ymakeVFS(output)+" matches the module name")
+			return false
+		}
+	}
+
+	if !hasRealOutput {
+		const suffix = " resulted in no outputs, can't add to graph"
+		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()),
+			Message: "macro " + command + suffix, Error: "macro 0" + suffix})
+	}
+	return hasRealOutput
+}
+
+func (e *EmitContext) recordSubmittedOutput(output VFS) {
+	// Some accepted actions are deferred compiles or reuse a producer from a
+	// sibling. The scheduler records those until they have an entry of their own.
+	if e.producerOutputs == nil {
+		e.producerOutputs = make(map[VFS]int)
+	}
+	e.producerOutputs[output] = submittedProducer
+}
+
+func (e *EmitContext) registerActionOutput(spec GeneratedFileSpec) *GeneratedFileInfo {
+	info := e.register(spec)
+	if e.codegen.lookup(spec.OutputPath) != info {
+		e.recordSubmittedOutput(spec.OutputPath)
+	}
+	return info
 }
 
 func runInputBuildCandidate(modulePath, rel string) VFS {
@@ -694,15 +746,12 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	}
 
 	for i, rp := range d.runPrograms {
+		outputs := e.prepareRunProgramOutputs(rp)
+		e.prOutputs = append(e.prOutputs, outputs)
+
 		start := len(backing)
-
-		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, nil, rp.StdoutFile, rp.StdoutNoAuto)
-
-		outEnd := len(backing)
-
 		runIns(rp.INFiles)
-		push(prodRunProgram, i, start, outEnd)
-		positions[len(positions)-1].autoOutputs = auto
+		positions = append(positions, ProducerPos{kind: prodRunProgram, index: i, outs: outputs.paths, ins: backing[start:]})
 	}
 
 	for i, rp := range d.runJavaPrograms {
@@ -728,16 +777,13 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	}
 
 	for i, rp := range d.runPython {
+		outputs := e.prepareRunPythonOutputs(rp)
+		e.pyRunOutputs = append(e.pyRunOutputs, outputs)
+
 		start := len(backing)
-
-		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.OUTGlobalFiles, rp.StdoutFile, rp.StdoutNoAuto)
-
-		outEnd := len(backing)
-
 		runIns(rp.INFiles)
 		backing = append(backing, e.sourceInputForScheduling(rp.ScriptPath.string()))
-		push(prodRunPython, i, start, outEnd)
-		positions[len(positions)-1].autoOutputs = auto
+		positions = append(positions, ProducerPos{kind: prodRunPython, index: i, outs: outputs.paths, ins: backing[start:]})
 	}
 
 	for i, archive := range d.archiveAsm {
@@ -1174,7 +1220,9 @@ func (e *EmitContext) queueSource(index int) {
 	}
 
 	for _, output := range outs {
-		e.producerOutputs[output] = len(e.prodPos)
+		if e.producerOutputs[output] != submittedProducer {
+			e.producerOutputs[output] = len(e.prodPos)
+		}
 	}
 
 	e.prodOrder = append(e.prodOrder, len(e.prodPos))
@@ -1356,11 +1404,13 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		case prodBaseCodegen:
 			e.emitBaseCodegen(e.d.baseCodegens[pos.index])
 		case prodRunProgram:
-			e.emitRunProgramStmt(e.d.runPrograms[pos.index])
+			e.emitRunProgramStmt(e.d.runPrograms[pos.index], e.prOutputs[pos.index])
+			e.prOutputs[pos.index] = runOutputPlan{}
 		case prodRunJava:
 			e.emitNativeJavaProgram(e.d.runJavaPrograms[pos.index])
 		case prodRunPython:
-			e.emitRunPythonStmt(e.d.runPython[pos.index])
+			e.emitRunPythonStmt(e.d.runPython[pos.index], e.pyRunOutputs[pos.index])
+			e.pyRunOutputs[pos.index] = runPythonOutputs{}
 		case prodArchiveAsm:
 			e.emitArchiveAsmForAR(e.d.archiveAsm[pos.index])
 		case prodSrc:

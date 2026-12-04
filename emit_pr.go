@@ -25,7 +25,8 @@ type RunProgramNodeSpec struct {
 	inSources     []VFS
 	inBuilds      []VFS
 	outVFSByToken map[ANY]VFS
-	stdoutVFS     *VFS
+	stdoutVFS     VFS
+	outputs       []VFS
 	command       *runProgramCommand
 	closureSource []VFS
 	closureBuild  []VFS
@@ -47,83 +48,52 @@ func (spec *RunProgramNodeSpec) isOutput(v VFS) bool {
 	return false
 }
 
-func (e *EmitContext) emitRunProgramStmt(rp *RunProgramStmt) {
-	if !e.emitRunProgram(rp) {
+func (e *EmitContext) emitRunProgramStmt(stmt *RunProgramStmt, plan runOutputPlan) {
+	if !e.emitRunProgram(stmt, plan) {
 		return
 	}
 
-	if !e.archiveInputExts.declared() {
-		e.collectRunProgramObjects(rp)
-	}
-
-	outs := make([]string, 0, len(rp.OUTFiles)+1)
-
-	outs = append(outs, anyStrs(rp.OUTFiles)...)
-
-	if isGoModuleType(e.d.unit.Type) {
-		for _, out := range rp.OUTNoAutoFiles {
-			if srcExtClassOf(out) == srcExtGo {
-				outs = append(outs, out.string())
-			}
+	goModule := isGoModuleType(e.d.unit.Type)
+	for i, output := range plan.paths {
+		flags := plan.flags[i]
+		if !flags.queued() {
+			continue
 		}
-	}
 
-	if rp.StdoutFile != nil && (!rp.StdoutNoAuto || isGoModuleType(e.d.unit.Type) && srcExtClassOf(*rp.StdoutFile) == srcExtGo) {
-		outs = append(outs, rp.StdoutFile.string())
-	}
+		meta := SrcMeta{Prio: stmtPrioDefault, Seq: stmt.DeclSeq, Global: flags&outputGlobal != 0}
+		ext := filepath.Ext(output.relString())
+		if !e.archiveInputExts.declared() && (ext == ".o" || ext == ".obj" || ext == ".a" || ext == ".lib" && !goModule) {
+			e.collectObj(e.codegen.mustInfo(output).ProducerRef, output, meta)
+		}
 
-	for _, out := range outs {
-		if isGoModuleType(e.d.unit.Type) && strings.HasSuffix(out, ".go") {
-			v := copyFileOutputVFS(e.instance.Path.relString(), out)
-
-			e.codegen.use(v)
-			e.collectGoAutoSource(v, rp.DeclSeq)
+		if goModule && strings.HasSuffix(output.relString(), ".go") {
+			e.codegen.use(output)
+			e.collectGoAutoSource(output, stmt.DeclSeq)
 
 			continue
 		}
 
-		if !generatedOutputAutoCompiles(out) {
-			continue
+		if flags&outputNoAuto == 0 && generatedOutputAutoCompiles(output.relString()) {
+			meta.Source = output.any()
+			e.enqueueSrc(meta)
 		}
-
-		path := copyFileOutputVFS(e.instance.Path.relString(), out)
-
-		e.enqueueSrc(SrcMeta{
-			Source: path.any(),
-			Prio:   stmtPrioDefault,
-			Seq:    rp.DeclSeq,
-		})
 	}
 }
 
-func (e *EmitContext) collectRunProgramObjects(rp *RunProgramStmt) {
-	collect := func(out ANY) {
-		ext := filepath.Ext(out.string())
-
-		if ext != ".o" && ext != ".obj" && ext != ".a" && (ext != ".lib" || isGoModuleType(e.d.unit.Type)) {
-			return
-		}
-
-		path := copyFileOutputVFS(e.instance.Path.relString(), out.string())
-
-		e.collectObj(e.codegen.mustInfo(path).ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq})
+func (e *EmitContext) prepareRunProgramOutputs(stmt *RunProgramStmt) runOutputPlan {
+	locals := [...]confMacroBinding{
+		nativeCommandLocal("Args", stmt.Args),
+		nativeCommandLocal("Tool", []ANY{stmt.ToolPath}),
 	}
-
-	for _, out := range rp.OUTFiles {
-		collect(out)
+	operands := runOutputOperands{
+		out: stmt.OUTFiles, noAuto: stmt.OUTNoAutoFiles,
+		stdout: stmt.StdoutFile, stdoutNoAuto: stmt.StdoutNoAuto,
 	}
-
-	for _, out := range rp.OUTNoAutoFiles {
-		collect(out)
-	}
-
-	if rp.StdoutFile != nil {
-		collect(*rp.StdoutFile)
-	}
+	return e.planRunOutputs("RUN_PROGRAM", operands, nil, locals[:])
 }
 
-func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
-	ctx, instance := e.ctx, e.instance
+func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt, plan runOutputPlan) bool {
+	ctx := e.ctx
 	inVFSs := make([]VFS, 0, len(stmt.INFiles))
 	inSources := make([]VFS, 0, len(stmt.INFiles))
 	inBuilds := make([]VFS, 0, len(stmt.INFiles))
@@ -146,51 +116,11 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 
 	e.collectSCInputs(inVFSs[:len(inVFSs)-stmt.INNoParse])
 
-	outVFSByToken := make(map[ANY]VFS, len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles)+1)
-
-	for _, f := range stmt.OUTFiles {
-		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
-	}
-
-	for _, f := range stmt.OUTNoAutoFiles {
-		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
-	}
-
-	var stdoutVFS *VFS
-
-	if stmt.StdoutFile != nil {
-		vfs := copyFileOutputVFS(instance.Path.relString(), stmt.StdoutFile.string())
-
-		stdoutVFS = &vfs
-		outVFSByToken[*stmt.StdoutFile] = vfs
-	}
-
-	commandOutputs := make([]VFS, 0, len(outVFSByToken))
-
-	for _, list := range [][]ANY{stmt.OUTFiles, stmt.OUTNoAutoFiles} {
-		for _, f := range list {
-			commandOutputs = append(commandOutputs, outVFSByToken[f])
-		}
-	}
-
-	if stdoutVFS != nil {
-		commandOutputs = append(commandOutputs, *stdoutVFS)
-	}
-
-	if e.skipCommandOutputs(commandOutputs) {
+	if !e.checkActionOutputs("RUN_PROGRAM", plan.paths, slices.ContainsFunc(plan.flags, actionOutputFlags.queued)) {
 		return false
 	}
-
-	var mainOutputVFS VFS
-
-	switch {
-	case len(stmt.OUTFiles) > 0:
-		mainOutputVFS = outVFSByToken[stmt.OUTFiles[0]]
-	case len(stmt.OUTNoAutoFiles) > 0:
-		mainOutputVFS = outVFSByToken[stmt.OUTNoAutoFiles[0]]
-	case stdoutVFS != nil:
-		mainOutputVFS = *stdoutVFS
-	}
+	commandOutputs := ctx.na.vfsList(plan.paths...)
+	mainOutputVFS := commandOutputs[0]
 
 	protoImportPbH := prProtoImportPbH(ctx.parsers, inVFSs, e.dirScratch[:0])
 
@@ -221,8 +151,6 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 
 	e.collectCPPStyleInputs(inVFSs...)
 
-	registeredPROut := map[VFS]bool{}
-
 	snap := &prSnap{
 		ctx:       ctx,
 		scanner:   e.scanner,
@@ -240,8 +168,9 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 		inVFSs:        snap.inVFSs,
 		inSources:     snap.inSources,
 		inBuilds:      snap.inBuilds,
-		outVFSByToken: outVFSByToken,
-		stdoutVFS:     stdoutVFS,
+		outVFSByToken: plan.byToken,
+		stdoutVFS:     plan.stdout,
+		outputs:       commandOutputs,
 	}
 
 	if e.archiveInputExts.declared() && slices.ContainsFunc(commandOutputs, e.archiveInputExts.accepts) {
@@ -258,7 +187,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 		inputInduced := prInputInducedIncludes(ctx, e.codegen, snap.scanner, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		if len(inputInduced[parsedIncludesAll])+len(inputInduced[parsedIncludesHeader])+len(inputInduced[parsedIncludesCpp]) > 0 {
-			for _, output := range outVFSByToken {
+			for _, output := range commandOutputs {
 				e.codegen.inheritParsedIncludes(output, prRef, inputInduced)
 			}
 		}
@@ -271,21 +200,14 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for _, out := range commandOutputs {
-		if registeredPROut[out] {
-			continue
-		}
-
-		registeredPROut[out] = true
+	for i, out := range commandOutputs {
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		parsed := prOutputParsedIncludes(ctx.na, out.any(), stmt, protoImportPbH)
-		var flags actionOutputFlags
-		if stmt.StdoutNoAuto && stdoutVFS != nil && out == *stdoutVFS ||
-			slices.ContainsFunc(stmt.OUTNoAutoFiles, func(token ANY) bool { return outVFSByToken[token] == out }) {
-			flags = outputNoAuto
+		if spec.command != nil {
+			i = slices.Index(plan.paths, out)
 		}
-		e.register(GeneratedFileSpec{
+		e.registerActionOutput(GeneratedFileSpec{
 			OutputPath:      out,
 			BuildInputs:     snap.inVFSs,
 			ProducerRef:     prRef,
@@ -293,7 +215,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) bool {
 			GeneratorRefs:   generatorRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, parsed),
 			OnUse:           pending,
-			OutputFlags:     flags,
+			OutputFlags:     plan.flags[i],
 		})
 	}
 
@@ -599,7 +521,7 @@ func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) r
 
 	fileTokens := prBareFileTokens(stmt, spec.inVFSs, spec.outVFSByToken)
 	auxToolTokens := prAuxToolTokens(spec.auxTools)
-	outputs := na.vfs.alloc(1 + len(stmt.OUTFiles) + len(stmt.OUTNoAutoFiles))[:0]
+	outputs := na.vfs.alloc(len(spec.outputs))[:0]
 	emittedOut := map[VFS]bool{}
 
 	appendOutput := func(v VFS) {
@@ -634,16 +556,8 @@ func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) r
 	cmdArgs = append(cmdArgs, induced...)
 	na.anys.commit(len(cmdArgs))
 
-	for _, f := range stmt.OUTFiles {
-		appendOutput(spec.outVFSByToken[f])
-	}
-
-	for _, f := range stmt.OUTNoAutoFiles {
-		appendOutput(spec.outVFSByToken[f])
-	}
-
-	if spec.stdoutVFS != nil {
-		appendOutput(*spec.stdoutVFS)
+	for _, output := range spec.outputs {
+		appendOutput(output)
 	}
 
 	na.vfs.commit(len(outputs))
@@ -758,9 +672,7 @@ func (e *EmitContext) emitPR(spec RunProgramNodeSpec, id NodeRef) {
 		Env:     env, Resources: resourceUses,
 	}
 
-	if spec.stdoutVFS != nil {
-		cmd.Stdout = *spec.stdoutVFS
-	}
+	cmd.Stdout = spec.stdoutVFS
 
 	if stmt.CWD != nil {
 		cmd.Cwd = cwdANY(expandToken((*stmt.CWD).string(), dirs, tokenExpandFinal))
@@ -799,7 +711,7 @@ func prBareFileTokens(stmt *RunProgramStmt, inVFSs []VFS, outVFSByToken map[ANY]
 	toks := make([]PrFileToken, 0, len(stmt.INFiles)+len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles))
 
 	add := func(tok ANY, vfs VFS) {
-		if tok.vfs() != 0 {
+		if vfs == 0 || tok.vfs() != 0 {
 			return
 		}
 
@@ -860,43 +772,4 @@ func isBareTokenBoundary(c byte) bool {
 	}
 
 	return true
-}
-
-func (e *EmitContext) skipCommandOutputs(outputs []VFS) bool {
-	where := makeFileWhere(e.instance.Path.relString())
-	module := moduleNodeName(e.instance, &ModuleEmitResult{}, e.d.moduleStmt)
-
-	if t := e.d.unit.Type; isLinkingModuleType(t) || isProgramModuleType(t) {
-		module = "$B/" + dirPrefix(e.instance.Path) + programBinaryName(e.instance, e.d.moduleStmt)
-	}
-
-	for _, out := range outputs {
-		if e.commandOutputs[out] {
-			e.ctx.onWarn(Warn{Kind: WarnDupSrc, Where: where, Error: ymakeVFS(out) + " was already added in this project. Skip command: 0"})
-
-			return true
-		}
-
-		if ymakeVFS(out) == module {
-			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "The name of intermediate output " + module + " matches the module name. Skip command: 0"})
-
-			return true
-		}
-	}
-
-	if len(outputs) == 0 {
-		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "macro 0 resulted in no outputs, can't add to graph"})
-
-		return true
-	}
-
-	if e.commandOutputs == nil {
-		e.commandOutputs = map[VFS]bool{}
-	}
-
-	for _, out := range outputs {
-		e.commandOutputs[out] = true
-	}
-
-	return false
 }

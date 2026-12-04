@@ -355,19 +355,20 @@ type CompileSpec struct {
 }
 
 type SrcMeta struct {
-	Resolved   ResolvedSource
-	Source     ANY
-	RosOptions STR
-	Prio       int
-	Seq        int
-	Stmt       int
-	Global     bool
-	RosFlags   rosSourceFlags
-	Auto       bool
-	RosCommand TOK
-	Compile    CompileSpec
-	CompileRef NodeRef
-	PyMeta     uint32
+	Resolved    ResolvedSource
+	Source      ANY
+	RosOptions  STR
+	Prio        int
+	Seq         int
+	Stmt        int
+	Global      bool
+	RosFlags    rosSourceFlags
+	Auto        bool
+	ByExtension bool // SRC and its wrappers already select an extension command.
+	RosCommand  TOK
+	Compile     CompileSpec
+	CompileRef  NodeRef
+	PyMeta      uint32
 }
 
 func (d *ModuleData) nextDeclSeq() int {
@@ -4587,7 +4588,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			}
 		}
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{
 			CFlags:          extras,
 			FlatOutput:      true,
 			PyRegisterLimit: len(d.pyRegister) + 1,
@@ -4600,7 +4601,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 		filename := v.Args[0]
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{FlatOutput: true, PyRegisterLimit: len(d.pyRegister) + 1}})
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{FlatOutput: true, PyRegisterLimit: len(d.pyRegister) + 1}})
 	case tokSrcCAvx, tokSrcCAvx2, tokSrcCAvx512, tokSrcCAmx, tokSrcCSse2, tokSrcCSse3, tokSrcCSsse3,
 		tokSrcCSse4, tokSrcCSse41, tokSrcCXop:
 
@@ -4613,7 +4614,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		filename := v.Args[0]
 		flags := concat(variant.CFlags, v.Args[1:])
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{
 			CFlags:          flags,
 			FlatOutput:      true,
 			Variant:         variant.Suffix,

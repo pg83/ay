@@ -87,11 +87,12 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 
 		compressArgs = append(compressArgs, args...)
 
-		e.emitRunProgram(&RunProgramStmt{
+		compress := &RunProgramStmt{
 			ToolPath: strToolsRescompressor.any(), Args: compressArgs, INFiles: append(inputs, opaque...), INNoParse: len(opaque),
 			OUTNoAutoFiles: append([]ANY{internStr(asm).any()}, outputs...),
 			EnvPairs:       envPairs,
-		})
+		}
+		e.emitRunProgram(compress, e.prepareRunProgramOutputs(compress))
 
 		srcgen = append(srcgen, internStr(cpp).any())
 
@@ -99,10 +100,11 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 			srcgen = append(srcgen, internStr(entry).any())
 		}
 
-		e.emitRunProgram(&RunProgramStmt{
+		generate := &RunProgramStmt{
 			ToolPath: strToolsRorescompiler.any(), Args: srcgen,
 			OUTNoAutoFiles: []ANY{internStr(cpp).any()},
-		})
+		}
+		e.emitRunProgram(generate, e.prepareRunProgramOutputs(generate))
 
 		asmFiles = append(asmFiles, asm)
 		cppFiles = append(cppFiles, cpp)

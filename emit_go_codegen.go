@@ -207,11 +207,12 @@ func (e *EmitContext) emitGoCodegenStmt(st GoCodegenStmt) {
 	if st.kind == goCodegenResource {
 		out := internStr(st.out).any()
 
-		e.emitRunProgramStmt(&RunProgramStmt{
+		stmt := &RunProgramStmt{
 			ToolPath: strLibraryGoCoreResourceCc.any(),
 			Args:     append([]ANY{strMockgenPkg.any(), internStr(goPackageName(instance.Path.relString(), d)).any(), strO.any(), out}, st.args...),
 			INFiles:  st.files, OUTFiles: []ANY{out}, DeclSeq: st.seq,
-		})
+		}
+		e.emitRunProgramStmt(stmt, e.prepareRunProgramOutputs(stmt))
 
 		return
 	}

@@ -43,7 +43,7 @@ func (e *EmitContext) emitProtoDoc(src VFS) {
 	rel := src.relString()
 	out := protoDocsOutput(rel)
 
-	if !e.submitOutput(out) {
+	if !e.checkActionOutputs("_SRC:proto", []VFS{out}, true) {
 		return
 	}
 
@@ -81,5 +81,5 @@ func (e *EmitContext) emitProtoDoc(src VFS) {
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(src, wrapper, template, protoc, docTool), inputs...), Outputs: na.vfsList(out), KV: &protoDocsKV, ForeignDepRefs: na.refList(protocRef, docRef), Resources: usesPython3}, input: InputSpec{roots: na.rootInputList(na.vfsList(src, wrapper, template), inputs...)},
 	})
 
-	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref})
+	e.registerActionOutput(GeneratedFileSpec{OutputPath: out, ProducerRef: ref})
 }

@@ -65,6 +65,9 @@ type EmitContext struct {
 	prodPos            []ProducerPos
 	prodBacking        []VFS
 	prodSrcs           []SrcMeta
+	prOutputs          []runOutputPlan
+	pyRunOutputs       []runPythonOutputs
+	runOutputFlags     []actionOutputFlags
 	scInputs           []VFS
 	objScratch         []ResourceItem
 	rawScratch         []ResourceItem
@@ -89,7 +92,6 @@ type EmitContext struct {
 	pyccEmission       PyccTool
 	pyccOk             bool
 	protoResVal        ProtoSrcsResult
-	commandOutputs     map[VFS]bool
 
 	archiveInputExts    confInputExts
 	archiveGlobalExts   confInputExts
@@ -187,6 +189,9 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		prodPos:           scrub(prev.prodPos),
 		prodBacking:       prev.prodBacking[:0],
 		prodSrcs:          prev.prodSrcs[:0],
+		prOutputs:         scrub(prev.prOutputs),
+		pyRunOutputs:      scrub(prev.pyRunOutputs),
+		runOutputFlags:    prev.runOutputFlags[:0],
 		scInputs:          prev.scInputs[:0],
 		objScratch:        scrub(prev.objScratch),
 		rawScratch:        scrub(prev.rawScratch),
@@ -202,7 +207,6 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		prodSeqs:          prev.prodSeqs[:0],
 		producerOutputs:   clearedMap(prev.producerOutputs),
 		protoPaths:        prev.protoPaths[:0],
-		commandOutputs:    clearedMap(prev.commandOutputs),
 
 		actionArchiveInputs: scrub(prev.actionArchiveInputs),
 	}
@@ -708,7 +712,7 @@ func (e *EmitContext) producersOnly() bool {
 func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 	info.OwnerModule = e.instance.Path
 	info.OwnerChain = e.frame.owned
-	info.OwnerSerial = e.frame.serial
+	info.OwnerSerial = e.serial
 	info.OutputFlags |= e.sourceOutputFlags
 
 	if info.OutputFlags.queued() {

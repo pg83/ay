@@ -912,3 +912,21 @@ func (e *EmitContext) resourceSource(token string, resolved ResolvedSource) VFS 
 
 	return resolved.withGenerated(e.codegen, token, e.d.srcDirs)
 }
+
+func (e *EmitContext) resourceSourceLastTry(token string) VFS {
+	resolved := resolveSource(e.ctx, e.instance, token, e.d.srcDirs)
+	input := e.resourceSource(token, resolved)
+	if resolved.Existing || e.codegen.lookup(input) != nil {
+		return input
+	}
+
+	if resolved.Fixed {
+		token = ymakeVFS(resolved.Path)
+	}
+	module := e.instance.Path.relString()
+	unresolved := "$U/" + token
+	e.ctx.onWarn(Warn{Kind: WarnUnknownLocation, Message: "File location still unknown: " + unresolved})
+	e.ctx.onWarn(Warn{Kind: WarnUnknownLocation, Message: unresolved + ": resolve this input file in current source dir $S/" + module + ". Be ready for build problems."})
+	// Resource node input checks report the missing source using this path.
+	return sourceJoinClean(module, token)
+}

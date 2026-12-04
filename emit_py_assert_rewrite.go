@@ -40,31 +40,49 @@ func (e *EmitContext) emitPyAssertRewrites(items []PyResfsItem) {
 	ref, tool := e.tool(argToolsPy3AssertRewrite)
 	toolRefs := e.ctx.na.refList(ref)
 	resources := e.resItems[:0]
+	checkInputs := false
 
 	for group := range pyResfsGroups(items, size) {
-		resources = e.emitPyAssertRewriteGroup(group, tool, toolRefs, resources)
+		var checkGroupInputs bool
+		resources, checkGroupInputs = e.emitPyAssertRewriteGroup(group, tool, toolRefs, resources)
+		checkInputs = checkInputs || checkGroupInputs
 	}
 
 	// Match the plugin's RESOURCE_FILES batches, with a path record for each file.
 	for batch := range slices.Chunk(resources, 2*1024) {
-		e.packResources(ResourcePack{Tag: e.d.unit.HashTag, DontCompress: true, Items: batch})
+		batch = e.uniquePyRewriteResources(batch)
+
+		if !checkInputs || !e.deferPyRewriteResources(batch) {
+			e.packResources(ResourcePack{Tag: e.d.unit.HashTag, DontCompress: true, Items: batch})
+		}
 	}
 
 	e.resItems = retainMaxLen(e.resItems, resources)
 }
 
-func (e *EmitContext) emitPyAssertRewriteGroup(group []PyResfsItem, tool VFS, toolRefs []NodeRef, resources []ResourceItem) []ResourceItem {
+func (e *EmitContext) emitPyAssertRewriteGroup(group []PyResfsItem, tool VFS, toolRefs []NodeRef, resources []ResourceItem) ([]ResourceItem, bool) {
 	na := e.ctx.na
 	module := e.instance.Path.relString()
-	args := na.anys.alloc(3 + 3*len(group))[:0]
-	inputs, outputs := vfsScratches.get(), vfsScratches.get()
+	count := len(group)
+	argCount := 3 + 3*count
+	args := na.anys.alloc(argCount)[:argCount:argCount]
+	committed := false
+	defer func() {
+		if !committed {
+			na.anys.commit(0)
+		}
+	}()
+	names := args[2 : 2+count]
+	sources := args[2+count : 2+2*count]
+	archives := args[2+2*count : argCount-1]
+	outputs := vfsScratches.get()
+	defer func() { vfsScratches.put(outputs) }()
 	buf := e.resStrBuf
+	checkInputs := false
 
-	args = append(args, tool.any(), argYaStartCommandFile.any())
-	inputs = append(inputs, tool)
-
+	// The macro renders every operand. Its graph file lists keep the first occurrence of each path.
 	dedupers.with(func(seen *DeDuper) {
-		for _, item := range group {
+		for i, item := range group {
 			arg := item.arg.string()
 			if strings.Contains(arg, "/") {
 				if e.d.pyYapycSuffix == "" {
@@ -75,47 +93,54 @@ func (e *EmitContext) emitPyAssertRewriteGroup(group []PyResfsItem, tool VFS, to
 			}
 
 			token := arg + pyAssertRewriteExt
-			output := copyFileOutputVFS(module, token)
+			input, rooted := moduleRootedVFS(module, token)
+			if !rooted {
+				input = buildJoinClean(module, token)
+			}
+			output := input.rel().build()
 			key := "resfs/file/" + item.dest.string() + pyAssertRewriteExt
 
-			resources, buf = appendPyResfsFile(resources, buf, key, token, output)
+			resources, buf = appendPyResfsFile(resources, buf, key, token, input)
+			checkInputs = checkInputs || input.isSource()
+			names[i], archives[i] = item.srcx.any(), output.any()
 
-			if !seen.addStable(output.strID()) || e.codegen.lookup(output) != nil {
-				continue
+			if seen.add(output.strID()) {
+				outputs = append(outputs, output)
 			}
-
-			args = append(args, item.srcx.any())
-			inputs = append(inputs, item.path)
-			outputs = append(outputs, output)
 		}
 	})
 
 	e.resStrBuf = buf
 
-	if len(outputs) == 0 {
-		na.anys.commit(0)
-		vfsScratches.put(inputs)
-		vfsScratches.put(outputs)
-
-		return resources
+	if !e.checkActionOutputs(pyAssertRewriteMacro, outputs, true) {
+		return resources, true
 	}
 
-	for _, path := range inputs[1:] {
-		args = append(args, path.any())
-	}
+	args[0], args[1], args[len(args)-1] = tool.any(), argYaStartCommandFile.any(), argYaEndCommandFile.any()
 
-	for _, output := range outputs {
-		args = append(args, output.any())
-	}
+	inputs := na.vfs.alloc(1 + count)[:0]
+	inputs = append(inputs, tool)
+	dedupers.with(func(seen *DeDuper) {
+		seen.addStable(tool.strID())
 
-	args = append(args, argYaEndCommandFile.any())
+		for i, item := range group {
+			sources[i] = item.path.any()
+
+			if seen.addStable(item.path.strID()) {
+				inputs = append(inputs, item.path)
+			}
+		}
+	})
+
 	na.anys.commit(len(args))
-	args = args[:len(args):len(args)]
+	committed = true
+	na.vfs.commit(len(inputs))
+	inputs = inputs[:len(inputs):len(inputs)]
 
 	env := envVarsVCSPyHash
 	node := NodeSpec{Node: Node{Platform: e.instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(args), Env: env}), Env: env,
-		Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...),
+		Inputs: na.rootInputList(inputs), Outputs: na.vfsList(outputs...),
 		ForeignDepRefs: toolRefs, KV: &pyAssertRewriteKV,
 	}}
 
@@ -124,16 +149,85 @@ func (e *EmitContext) emitPyAssertRewriteGroup(group []PyResfsItem, tool VFS, to
 	ref := e.ctx.emit.emitNodePtr(&node.Node)
 
 	for _, output := range outputs {
-		e.register(GeneratedFileSpec{
+		info := e.registerActionOutput(GeneratedFileSpec{
 			OutputPath:      output,
 			ProducerRef:     ref,
 			ProducerMainOut: outputs[0],
 			GeneratorRefs:   toolRefs,
+			OutputFlags:     outputNoAuto,
 		})
+		if !e.commandQueueActive && e.archiveInputExts.accepts(output) {
+			e.collectStandaloneActionOutput(info)
+		}
 	}
 
-	vfsScratches.put(inputs)
-	vfsScratches.put(outputs)
+	return resources, checkInputs
+}
 
-	return resources
+func (e *EmitContext) uniquePyRewriteResources(batch []ResourceItem) []ResourceItem {
+	// The rewrite groups already sorted the destinations. RESOURCE_FILES keeps its first entry per key.
+	kept := 2
+
+	for i := 2; i < len(batch); i += 2 {
+		file := &batch[i+1]
+
+		if file.Key == batch[kept-1].Key {
+			e.ctx.onWarn(Warn{Kind: WarnPlugin, Message: "Duplicated resource file " + file.Path + " in RESOURCE_FILES() macro. Skipped it."})
+
+			continue
+		}
+
+		if kept != i {
+			copy(batch[kept:kept+2], batch[i:i+2])
+		}
+
+		kept += 2
+	}
+
+	clear(batch[kept:])
+	return batch[:kept]
+}
+
+func (e *EmitContext) deferPyRewriteResources(batch []ResourceItem) bool {
+	for i := 1; i < len(batch); i += 2 {
+		if !e.pyRewriteResourceReady(&batch[i]) {
+			// RESOURCE_FILES is submitted independently and can find an archive from a later command.
+			items := slices.Clone(batch)
+			e.filePending = append(e.filePending, func() {
+				e.resolvePyRewriteResources(items)
+				e.archiveAction = e.archiveInputExts.declared()
+				e.packResources(ResourcePack{Tag: e.d.unit.HashTag, DontCompress: true, Items: items})
+				e.collectActionArchiveInputs()
+				e.archiveAction = false
+			})
+
+			return true
+		}
+	}
+
+	return false
+}
+
+func (e *EmitContext) pyRewriteResourceReady(item *ResourceItem) bool {
+	if item.BuildInput != 0 {
+		return e.codegen.lookup(item.BuildInput) != nil
+	}
+	return e.ctx.fs.isFileVFS(item.SourceInput)
+}
+
+func (e *EmitContext) resolvePyRewriteResources(items []ResourceItem) {
+	for i := 1; i < len(items); i += 2 {
+		file, record := &items[i], &items[i-1]
+
+		if e.pyRewriteResourceReady(file) {
+			continue
+		}
+
+		input := e.resourceSourceLastTry(file.Path)
+		file.BuildInput, record.BuildInput = 0, 0
+		file.SourceInput, record.SourceInput = 0, 0
+		file.setInput(input)
+		record.setInput(input)
+		record.Cmd = internV("resfs/src/", file.Key, "=", input.relString())
+	}
 }

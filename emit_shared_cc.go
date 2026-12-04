@@ -213,6 +213,7 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 	var local *ModuleCompileEnv
 
 	sibling.deferCC = true
+	sibling.archiveInputExts, _ = sibling.instance.Platform.conf.moduleInputExts(variant.module)
 	cythonPlans := sibling.planCythonCpp(true)
 	positions, sources := sibling.producerPositions(cythonPlans)
 	positions = sibling.orderedProducerPositions(positions, cythonPlans)
@@ -271,6 +272,9 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 
 	var considerAuto func(VFS, CompileSpec)
 	considerAuto = func(output VFS, compile CompileSpec) {
+		if sibling.archiveInputExts.accepts(output) {
+			return
+		}
 		if srcExtClassOf(output.any()) == srcExtCSource {
 			consider(output, compile)
 
@@ -292,6 +296,21 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 
 	for _, i := range sibling.prodOrder {
 		pos := positions[i]
+		if pos.kind == prodRunPython || pos.kind == prodRunProgram {
+			var outputs runOutputPlan
+			if pos.kind == prodRunPython {
+				outputs = sibling.pyRunOutputs[pos.index].runOutputPlan
+			} else {
+				outputs = sibling.prOutputs[pos.index]
+			}
+			for i, output := range outputs.paths {
+				if flags := outputs.flags[i]; flags.queued() && flags&outputNoAuto == 0 {
+					considerAuto(output, CompileSpec{})
+				}
+			}
+			continue
+		}
+
 		var compile CompileSpec
 
 		if pos.kind == prodSrc {
@@ -302,7 +321,6 @@ func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates
 				consider(sibling.sourceForEmission(meta), compile)
 			}
 		}
-
 		for _, out := range pos.outs[:pos.autoOutputs] {
 			considerAuto(out, compile)
 		}

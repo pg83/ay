@@ -31,7 +31,7 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
 	}
 
 	dst := plan.outs[0]
-	if !e.submitOutput(dst) {
+	if !e.checkActionOutputs("COPY_FILE", []VFS{dst}, true) {
 		return
 	}
 
@@ -79,6 +79,7 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 	}
 
 	if existing := reg.lookup(dstVFS); existing != nil && existing.SourcePath == srcVFS {
+		e.recordSubmittedOutput(dstVFS)
 		e.collectScriptOutput(dstVFS)
 
 		return CopyEmitState{srcVFS: srcVFS, dstVFS: dstVFS, ref: existing.ProducerRef}, nil

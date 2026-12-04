@@ -164,13 +164,14 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 	}
 
 	if e.deferCC {
-		if !e.submitOutput(out) {
+		if !e.checkOutputOwner("CXX", out) {
 			return 0, out, false
 		}
 
 		if srcVFS.isBuild() && e.d.confModule != nil && e.d.confModule.sharesCompile {
 			if info := e.codegen.lookup(out); info != nil && info.SharedCompile &&
 				info.OwnerModule == e.instance.Path && info.SourcePath == srcVFS {
+				e.recordSubmittedOutput(out)
 				return info.ProducerRef, out, true
 			}
 		}
@@ -180,6 +181,7 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		}
 
 		e.ccPending = append(e.ccPending, CCPending{src: srcVFS, out: out, inputs: in, ref: reserved})
+		e.recordSubmittedOutput(out)
 
 		return reserved, out, true
 	}

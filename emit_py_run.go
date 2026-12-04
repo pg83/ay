@@ -11,20 +11,9 @@ var (
 	debVersionKV = KV{P: pkCL, PC: pcYellow}
 )
 
-func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
-	var resourceUses []STR
-
-	if e.peers != nil {
-		value := resourceGlobalTokenValue(rp.Args, e.peers.ResourceGlobals)
-
-		rp.Args, resourceUses = value.Args, value.Resources
-		value = resourceGlobalTokenValue(rp.EnvPairs, e.peers.ResourceGlobals)
-		rp.EnvPairs = value.Args
-		resourceUses = resourceKeyUnion(resourceUses, value.Resources)
-	}
-
+func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt, plan runPythonOutputs) {
 	var registered [8]*GeneratedFileInfo
-	for _, info := range e.emitRunPython(rp, resourceUses, registered[:0]) {
+	for _, info := range e.emitRunPython(rp, plan, registered[:0]) {
 		path := info.OutputPath
 		out := path.relString()
 		flags := info.OutputFlags
@@ -52,9 +41,42 @@ func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
 	}
 }
 
-func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR, registered []*GeneratedFileInfo) []*GeneratedFileInfo {
+type runPythonOutputs struct {
+	runOutputPlan
+	resources []STR
+}
+
+func (stmt *RunPythonStmt) commandName() string {
+	if stmt.Lua {
+		return "RUN_LUA"
+	}
+	return "RUN_PYTHON3"
+}
+
+func (e *EmitContext) prepareRunPythonOutputs(stmt *RunPythonStmt) runPythonOutputs {
+	var resourceUses []STR
+	if e.peers != nil {
+		value := resourceGlobalTokenValue(stmt.Args, e.peers.ResourceGlobals)
+		stmt.Args, resourceUses = value.Args, value.Resources
+		value = resourceGlobalTokenValue(stmt.EnvPairs, e.peers.ResourceGlobals)
+		stmt.EnvPairs = value.Args
+		resourceUses = resourceKeyUnion(resourceUses, value.Resources)
+	}
+
+	locals := [...]confMacroBinding{
+		nativeCommandLocal("Args", stmt.Args),
+		nativeCommandLocal("ScriptPath", []ANY{stmt.ScriptPath}),
+	}
+	operands := runOutputOperands{
+		out: stmt.OUTFiles, noAuto: stmt.OUTNoAutoFiles, global: stmt.OUTGlobalFiles,
+		stdout: stmt.StdoutFile, stdoutNoAuto: stmt.StdoutNoAuto,
+	}
+	plan := e.planRunOutputs(stmt.commandName(), operands, stmt.Args, locals[:])
+	return runPythonOutputs{runOutputPlan: plan, resources: resourceUses}
+}
+
+func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, registered []*GeneratedFileInfo) []*GeneratedFileInfo {
 	ctx, instance, d := e.ctx, e.instance, e.d
-	auxTools := resolveRunProgramAuxTools(ctx, anyStrs(stmt.ToolPaths))
 	scriptVFS := copyFileInputVFSOf(ctx.fs, instance.Path, stmt.ScriptPath)
 	inVFSByToken := make(map[ANY]VFS, len(stmt.INFiles))
 	inVFSs := make([]VFS, 0, len(stmt.INFiles))
@@ -74,78 +96,19 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR, reg
 		}
 	}
 
-	if e.skipDirectoryInput("RUN_PYTHON3", "", inSources) {
+	if e.skipDirectoryInput(stmt.commandName(), "", inSources) {
 		return nil
 	}
 
 	e.collectSCInputs(inVFSs[:len(inVFSs)-stmt.INNoParse])
 
-	outVFSByToken := make(map[ANY]VFS, len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles)+len(stmt.OUTGlobalFiles)+1)
-	declaredOutputs := [...][]ANY{stmt.OUTFiles, stmt.OUTNoAutoFiles, stmt.OUTGlobalFiles}
-
-	for _, group := range declaredOutputs {
-		for _, f := range group {
-			outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
-		}
-	}
-
-	var stdoutVFS *VFS
-
-	if stmt.StdoutFile != nil {
-		vfs := copyFileOutputVFS(instance.Path.relString(), stmt.StdoutFile.string())
-
-		stdoutVFS = &vfs
-		outVFSByToken[*stmt.StdoutFile] = vfs
-	}
-
-	outputTokens := make([]ANY, 0, len(outVFSByToken))
-
-	addOutput := func(token ANY) {
-		if !slices.Contains(outputTokens, token) {
-			outputTokens = append(outputTokens, token)
-		}
-	}
-
-	for _, arg := range stmt.Args {
-		if _, ok := outVFSByToken[arg]; ok {
-			addOutput(arg)
-		}
-	}
-
-	for _, list := range declaredOutputs {
-		for _, token := range list {
-			addOutput(token)
-		}
-	}
-
-	if stmt.StdoutFile != nil {
-		addOutput(*stmt.StdoutFile)
-	}
-
-	outputs := ctx.na.vfs.alloc(len(outputTokens))[:0]
-
-	for _, token := range outputTokens {
-		outputs = append(outputs, outVFSByToken[token])
-	}
-
-	ctx.na.vfs.commit(len(outputs))
-	outputs = outputs[:len(outputs):len(outputs)]
-
-	var outputFlagsBuf [8]actionOutputFlags
-	outputFlags := outputFlagsBuf[:0]
-	if len(outputs) > cap(outputFlags) {
-		outputFlags = make([]actionOutputFlags, len(outputs))
-	} else {
-		outputFlags = outputFlags[:len(outputs)]
-	}
-	e.runPythonOutputFlags(stmt, outputTokens, outputs, outputFlags)
-	if !slices.ContainsFunc(outputFlags, actionOutputFlags.queued) {
-		e.skipCommandOutputs(nil)
+	outputFlags := plan.flags
+	if !e.checkActionOutputs(stmt.commandName(), plan.paths, slices.ContainsFunc(outputFlags, actionOutputFlags.queued)) {
 		return nil
 	}
-	if e.skipCommandOutputs(outputs) {
-		return nil
-	}
+	outputs := ctx.na.vfsList(plan.paths...)
+	outVFSByToken, stdoutVFS, resourceUses := plan.byToken, plan.stdout, plan.resources
+	auxTools := resolveRunProgramAuxTools(ctx, anyStrs(stmt.ToolPaths))
 
 	hasCCShard, _ := splitCodegenDetect(stmt)
 
@@ -243,13 +206,12 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR, reg
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for i, token := range outputTokens {
-		out := outputs[i]
-		parsed := e.pyEmitsIncludes(stmt, token.string(), splitSrcs, hasCCShard)
+	for i, out := range outputs {
+		parsed := e.pyEmitsIncludes(stmt, out.relString(), splitSrcs, hasCCShard)
 
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
-		info := e.register(GeneratedFileSpec{
+		info := e.registerActionOutput(GeneratedFileSpec{
 			OutputPath:      out,
 			ProducerRef:     pyRef,
 			ProducerMainOut: outputs[0],
@@ -264,50 +226,6 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR, reg
 	}
 
 	return registered
-}
-
-func (e *EmitContext) runPythonOutputFlags(stmt *RunPythonStmt, tokens []ANY, outputs []VFS, flags []actionOutputFlags) {
-	var stdout, stdoutNoAuto []ANY
-	if stmt.StdoutFile != nil {
-		if stmt.StdoutNoAuto {
-			stdoutNoAuto = []ANY{*stmt.StdoutFile}
-		} else {
-			stdout = []ANY{*stmt.StdoutFile}
-		}
-	}
-
-	name := "RUN_PYTHON3"
-	if stmt.Lua {
-		name = "RUN_LUA"
-	}
-	locals := [...]confMacroBinding{
-		nativeCommandLocal("OUT", stmt.OUTFiles),
-		nativeCommandLocal("OUT_NOAUTO", stmt.OUTNoAutoFiles),
-		nativeCommandLocal("OUT_GLOBAL", stmt.OUTGlobalFiles),
-		nativeCommandLocal("STDOUT", stdout),
-		nativeCommandLocal("STDOUT_NOAUTO", stdoutNoAuto),
-		nativeCommandLocal("Args", stmt.Args),
-		nativeCommandLocal("ScriptPath", []ANY{stmt.ScriptPath}),
-	}
-	for i := range flags {
-		flags[i] = outputUndeclared
-	}
-	if e.visitConfiguredOutputs(name, locals[:], func(out VFS, declared actionOutputFlags) {
-		if i := slices.Index(outputs, out); i >= 0 {
-			flags[i] = flags[i]&^outputUndeclared | declared
-		}
-	}) {
-		return
-	}
-	for i, token := range tokens {
-		flags[i] = 0
-		if slices.Contains(stmt.OUTGlobalFiles, token) {
-			flags[i] |= outputGlobal
-		}
-		if slices.Contains(stmt.OUTNoAutoFiles, token) || stmt.StdoutNoAuto && stmt.StdoutFile != nil && token == *stmt.StdoutFile {
-			flags[i] |= outputNoAuto
-		}
-	}
 }
 
 type pyRunSnap struct {
@@ -443,7 +361,7 @@ func (e *EmitContext) emitPYRun(
 	scriptVFS VFS,
 	inVFSByToken map[ANY]VFS,
 	outVFSByToken map[ANY]VFS,
-	stdoutVFS *VFS,
+	stdoutVFS VFS,
 	outputs []VFS,
 	directSources []VFS,
 	directBuilds []VFS,
@@ -539,17 +457,7 @@ func (e *EmitContext) emitPYRun(
 
 	inputChunks := InputChunks(inputs[:len(inputs):len(inputs)])
 
-	var stdoutPath VFS
-
-	if stdoutVFS != nil {
-		stdoutPath = *stdoutVFS
-	}
-
-	cmd := Cmd{CmdArgs: na.chunkList(cmdArgs), Env: env}
-
-	if stdoutPath != 0 {
-		cmd.Stdout = stdoutPath
-	}
+	cmd := Cmd{CmdArgs: na.chunkList(cmdArgs), Env: env, Stdout: stdoutVFS}
 
 	if stmt.CWD != nil {
 		cmd.Cwd = cwdANY((*stmt.CWD).string())
