@@ -256,8 +256,7 @@ type CythonStmtPlan struct {
 	generatedVFS      VFS
 	headerVFS         []VFS
 	cyRef             NodeRef
-	toolInputs        []VFS
-	toolRefs          []NodeRef
+	scriptInputs      []VFS
 	emittedInputs     []VFS
 	infos             []*GeneratedFileInfo
 }
@@ -329,16 +328,10 @@ func (e *EmitContext) planCythonCpp(outputsOnly bool) []CythonStmtPlan {
 			continue
 		}
 
-		var toolInputs, emittedInputs []VFS
-		var toolRefs []NodeRef
+		var scriptInputs, emittedInputs []VFS
 
-		if stmt.Tool != nil {
-			ref, bin := e.tool(stmt.Tool.dir)
-
-			toolInputs = ctx.na.vfsList(bin)
-			toolRefs = ctx.na.refList(ref)
-		} else {
-			toolInputs, emittedInputs = cythonCppInducedInputs(stmt.CMode, stmt.usesPython2(d))
+		if stmt.Tool == nil {
+			scriptInputs, emittedInputs = cythonCppInducedInputs(stmt.CMode, stmt.usesPython2(d))
 		}
 
 		cyRef := ctx.emit.reserve()
@@ -360,7 +353,6 @@ func (e *EmitContext) planCythonCpp(outputsOnly bool) []CythonStmtPlan {
 				infos = append(infos, e.register(GeneratedFileSpec{
 					OutputPath:      h,
 					ProducerRef:     cyRef,
-					GeneratorRefs:   toolRefs,
 					ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: headerParsed},
 					ProducerMainOut: generatedVFS,
 				}))
@@ -368,7 +360,7 @@ func (e *EmitContext) planCythonCpp(outputsOnly bool) []CythonStmtPlan {
 		}
 
 		plan := &plans[len(plans)-1]
-		plan.cyRef, plan.toolInputs, plan.toolRefs = cyRef, toolInputs, toolRefs
+		plan.cyRef, plan.scriptInputs = cyRef, scriptInputs
 		plan.emittedInputs, plan.infos = emittedInputs, infos
 	}
 
@@ -451,7 +443,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 				cmdArgs = append(cmdArgs, argSContribToolsCythonCythonPy.any())
 			}
 		} else {
-			cmdArgs = append(cmdArgs, p.toolInputs[0].any())
+			cmdArgs = append(cmdArgs, 0) // The tool output is bound when this producer is used.
 		}
 
 		cmdArgs = append(cmdArgs, options...)
@@ -482,8 +474,11 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 		cmdArgs = cmdArgs[:len(cmdArgs):len(cmdArgs)]
 
 		outputs := na.vfsList(append([]VFS{generatedVFS}, headerVFS...)...)
-		toolInputs := p.toolInputs
-		buildInputs := cythonToolInputs(na, toolInputs, sourceInputs)
+		buildInputs := sourceInputs
+
+		if legacyTool {
+			buildInputs = na.dedupClosure(p.scriptInputs, [][]VFS{sourceInputs})
+		}
 
 		if pxdOK {
 			buildInputs = na.dedupClosure(buildInputs, [][]VFS{pxdInputs})
@@ -493,22 +488,42 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 		var resources []STR
 
 		if legacyTool {
-			textInputs = e.textInputSources(concat(sourceInputs, pxdInputs, toolInputs), len(sourceInputs)+len(pxdInputs))
+			textInputs = e.textInputSources(concat(sourceInputs, pxdInputs, p.scriptInputs), len(sourceInputs)+len(pxdInputs))
 			resources = usesPython3
 		}
 
+		var generated *GeneratedFileInfo
+
 		pe := func() {
 			var inputs, roots InputChunks
+			var toolRefs []NodeRef
 
-			if len(p.toolRefs) == 0 {
+			if legacyTool {
 				inputs = na.rootInputList(buildInputs)
 			} else {
+				// The target tool supplies the induced includes and output name.
+				// Graph binding provides the host executable for selected commands.
+				tool := e.foreignToolResult(stmt.Tool.dir)
+
+				if tool.LDPath == nil {
+					throwFmt("gen: tool %s has no linkable output", stmt.Tool.dir.string())
+				}
+
+				bin := *tool.LDPath
+				cmdArgs[0] = bin.any()
+				toolRefs = na.refList(tool.LDRef)
+				generated.GeneratorRefs = toolRefs
+
+				for _, info := range p.infos {
+					info.GeneratorRefs = toolRefs
+				}
+
 				// A direct tool dependency contributes its executable. Only the
 				// source inputs carry the included dependencies of their producers.
-				files := buildInputs[len(p.toolInputs):]
-				chunks := na.inputs.alloc(1 + len(files))
-				chunks[0] = p.toolInputs
-				inputs = appendRootInputRuns(chunks[:1], files)
+				toolInput := na.srcChunk(bin)
+				chunks := na.inputs.alloc(1 + len(buildInputs))
+				chunks[0] = toolInput
+				inputs = appendRootInputRuns(chunks[:1], buildInputs)
 				na.inputs.commit(len(inputs))
 				inputs = inputs[:len(inputs):len(inputs)]
 				roots = inputs[1:]
@@ -520,7 +535,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 				Env: env, Inputs: inputs, Outputs: outputs,
 				KV:             &cythonCppKV,
 				Resources:      resources,
-				ForeignDepRefs: p.toolRefs}, input: InputSpec{roots: roots, text: textInputs},
+				ForeignDepRefs: toolRefs}, input: InputSpec{roots: roots, text: textInputs},
 			}, cyRef)
 		}
 
@@ -530,11 +545,10 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			e.scanner.inheritInducedIncludes(output, nil, sourceInputs)
 		}
 
-		e.register(GeneratedFileSpec{
+		generated = e.register(GeneratedFileSpec{
 			OutputPath:     generatedVFS,
 			BuildInputs:    buildInputs,
 			ProducerRef:    cyRef,
-			GeneratorRefs:  p.toolRefs,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 			OnUse:          pending,
 		})
@@ -646,10 +660,6 @@ func btoi(b bool) int {
 	}
 
 	return 0
-}
-
-func cythonToolInputs(na *NodeArenas, inputs, sourceInputs []VFS) []VFS {
-	return na.dedupClosure(inputs, [][]VFS{sourceInputs})
 }
 
 func resolveCythonPxd(ctx *GenCtx, instance ModuleInstance, pxdRel string) (VFS, bool) {
