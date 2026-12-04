@@ -1,11 +1,14 @@
 import base64
 import hashlib
+import json
+import re
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, plain_stderr
 
 
 CONFTEST = "tests/conftest.py"
 TEST_SOURCE = "tests/test_value.py"
+SHARED = "tests/shared.py"
 SOURCE = f"$(S)/{PROJECT}/"
 BUILD = f"$(B)/{PROJECT}/"
 REWRITER = "$(B)/tools/py3_assert_rewrite/py3_assert_rewrite"
@@ -19,15 +22,22 @@ BYTECODE = ".yapyc3"
 
 
 class PytestResourceInputsTest(MakeTest):
+    def write_source_groups(self, *groups):
+        calls = "".join(f"TEST_SRCS({' '.join(group)})\n" for group in groups)
+        self.write("ya.make", f"PY3TEST()\n{calls}END()\n")
+        for src in dict.fromkeys(entry.split("=", 1)[0] for group in groups for entry in group):
+            self.write(src, "def test_value():\n    assert 20 + 22 == 42\n")
+
     def python_graph(self, *sources, flags):
-        self.write("ya.make", f"PY3TEST()\nTEST_SRCS({' '.join(sources)})\nEND()\n")
-        for source in sources:
-            self.write(source, "def test_value():\n    assert 20 + 22 == 42\n")
+        self.write_source_groups(sources)
         return self.graph("--target-platform=default-linux-x86_64", *flags)
 
-    def rewrite_graph(self, *sources, group=1024, static="yes"):
+    def require_rewrite(self):
         if "macro _PY3_ASSERT_REWRITE(" not in (self.root / "build/ymake.core.conf").read_text():
             self.skipTest("the build configuration predates build-time pytest assertion rewriting")
+
+    def rewrite_graph(self, *sources, group=1024, static="yes"):
+        self.require_rewrite()
         return self.python_graph(*sources, flags=(f"-DPY3_RESFS_STATIC={static}", f"-DPY3_RESFS_PACK_GROUP={group}"))
 
     def archive(self, source, extension):
@@ -48,11 +58,11 @@ class PytestResourceInputsTest(MakeTest):
         outputs = [self.archive(source, REWRITTEN) for source in sources]
         inputs = [SOURCE + source for source in sources]
         producer = self.node(graph, outputs[0].removeprefix(BUILD))
-        self.assertEqual(producer["outputs"], outputs)
+        self.assertEqual(producer["outputs"], list(dict.fromkeys(outputs)))
         self.assertEqual(self.args(producer), [REWRITER, "--ya-start-command-file",
                                                *(f"{PROJECT}/{source}-" for source in sources),
                                                *inputs, *outputs, "--ya-end-command-file"])
-        self.assertCountEqual(producer["inputs"], [REWRITER, *inputs])
+        self.assertCountEqual(producer["inputs"], [REWRITER, *dict.fromkeys(inputs)])
         self.assert_deps(graph, producer, REWRITER)
         return producer
 
@@ -91,9 +101,31 @@ class PytestResourceInputsTest(MakeTest):
             self.assert_deps(graph, consumer, RESCOMPILER, RESCOMPRESSOR, *producer["outputs"])
             obj = consumer
 
+        self.assert_linked_resource(graph, obj)
+
+    def assert_linked_resource(self, graph, obj):
         link = self.node(graph, PROJECT)
         self.assertIn(obj["outputs"][0], link["inputs"])
         self.assertIn(obj["uid"], link["deps"])
+
+    def assert_objcopy_payload(self, graph, producer, payload, *, companion=()):
+        paths = [path for path, _ in payload]
+        keys = [f"resfs/file/py/__tests__/{module}.py{REWRITTEN}" for _, module in payload]
+        records = [f"resfs/src/{key}={path.split('/', 1)[1]}" for path, key in zip(paths, keys)]
+        consumers = []
+        for node in graph["graph"]:
+            if any(output.startswith(BUILD) for output in node["outputs"]) and len(node["cmds"]) == 1:
+                args = self.args(node)
+                if OBJCOPY in args and records[-1] in args:
+                    consumers.append((node, args))
+        self.assertEqual(len(consumers), 1, records[-1])
+        consumer, args = consumers[0]
+        encoded = [base64.b64encode(key.encode()).decode() for key in keys]
+        self.assertEqual(args[args.index("--inputs"):], ["--inputs", *paths, "--keys", *encoded, "--kvs", *records])
+        self.assertCountEqual(consumer["inputs"], [RESCOMPILER, RESCOMPRESSOR, OBJCOPY,
+                                                   *dict.fromkeys(paths), *companion])
+        self.assert_deps(graph, consumer, RESCOMPILER, RESCOMPRESSOR, *producer["outputs"])
+        self.assert_linked_resource(graph, consumer)
 
     def test_objcopy_stages_the_first_output_of_the_rewrite_group(self):
         graph = self.rewrite_graph(TEST_SOURCE, CONFTEST)
@@ -114,6 +146,54 @@ class PytestResourceInputsTest(MakeTest):
         objcopy = self.assert_rewrite(graph, TEST_SOURCE)
         self.assert_resource(graph, CONFTEST, REWRITTEN, raw, raw=True)
         self.assert_resource(graph, TEST_SOURCE, REWRITTEN, objcopy, raw=False)
+
+    def test_aliases_repeat_operands_in_resource_order(self):
+        graph = self.rewrite_graph(CONFTEST, f"{SHARED}=__tests__.z_alias", f"{SHARED}=__tests__.a_first")
+        producer = self.assert_rewrite(graph, SHARED, CONFTEST, SHARED)
+        main, _ = producer["outputs"]
+        self.assert_resource(graph, CONFTEST, REWRITTEN, producer, raw=True, companion=[main])
+        self.assert_objcopy_payload(graph, producer, [(main, "a_first"), (main, "z_alias")])
+
+    def test_a_collision_rejects_all_outputs_of_the_later_action(self):
+        self.require_rewrite()
+        shared = self.archive(SHARED, REWRITTEN)
+        missing = self.archive(TEST_SOURCE, REWRITTEN).removeprefix(BUILD)
+        duplicate = f"$B/{shared.removeprefix('$(B)/')} was already added in this project. Skip command"
+        flags = ["--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024"]
+        if self.backend == "ya":
+            flags.append("--output-style=jsonl")
+
+        for alias in ("aaa", "zzz"):
+            self.write_source_groups((f"{SHARED}=__tests__.old", f"{CONFTEST}=__tests__.anchor"),
+                                     (f"{SHARED}=__tests__.{alias}", TEST_SOURCE))
+            for keep in (False, True):
+                with self.subTest(alias=alias, keep_going=keep):
+                    result = self.make(*flags, *(["-k"] if keep else []))
+                    stderr = plain_stderr(result)
+                    self.assertEqual(result.returncode, 0 if keep else 1, stderr)
+                    self.assertIn(duplicate, stderr)
+                    if self.backend == "ya":
+                        events = [json.loads(line) for line in stderr.splitlines() if line.startswith("{")]
+                        errors = [event for event in events if event["type"] == "fail" and event["stage"] == "configure"]
+                        dup, = [event for event in errors if event["details"].get("sub") == "-WDupSrc"]
+                        self.assertRegex(dup["text"], rf"^{re.escape(duplicate)}: \d+$")
+                        finished, = [event for event in events if event["type"] == "finished"]
+                        self.assertEqual(finished["category"], "configure_error")
+                        self.assertEqual(finished["exit_code"], result.returncode)
+                    if keep or self.backend == "ya":
+                        self.assertIn(f"cannot find source file: {missing}", stderr)
+                    if not keep:
+                        self.assertEqual(result.stdout, "")
+                        continue
+
+                    self.assertIn(f"File location still unknown: $U/{missing}", stderr)
+                    graph = self.read_graph(result)
+                    producer = self.assert_rewrite(graph, CONFTEST, SHARED)
+                    self.assertFalse(any(BUILD + missing in node["outputs"] for node in graph["graph"]))
+                    payload = [(shared, alias), (SOURCE + missing, "tests/test_value")]
+                    if alias == "zzz":
+                        payload.reverse()
+                    self.assert_objcopy_payload(graph, producer, payload, companion=producer["outputs"][:1])
 
     def assert_bytecode_resources(self, graph):
         for source, raw in ((CONFTEST, True), (TEST_SOURCE, False)):
