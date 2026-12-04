@@ -132,23 +132,33 @@ class JavaDependenciesTest(MakeTest):
             return {f"$(B)/{COMMONS}/{versions[suite]}/commons-lang3-{versions[suite]}{suffix}.jar"
                     for suite in suites for suffix in ("", "-sources")}
 
+        def commons_jars(nodes):
+            return {output for node in nodes for output in node["outputs"]
+                    if output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")}
+
+        flags = ("-t", "-k", "--dist", "--cache-tests", "--output-only-tests",
+                 "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64")
         for suites in (("modern",), ("modern", "legacy"), ("legacy", "modern")):
             with self.subTest(suites=suites):
-                graph = self.graph("-t", "-k", "--dist", "--cache-tests", "--output-only-tests", "--add-modules-to-results",
-                                   "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64",
-                                   *(f"{PROJECT}/{suite}" for suite in suites))
+                graph = self.graph(*flags, "--add-modules-to-results", *(f"{PROJECT}/{suite}" for suite in suites))
                 by_uid = {node["uid"]: node for node in graph["graph"]}
-
-                def commons_jars(uids):
-                    return {output for uid in uids for output in by_uid[uid]["outputs"]
-                            if output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")}
-
                 for suite in suites:
                     with self.subTest(suite=suite):
                         test = self.node(graph, f"{suite}/test-results/py3test/meta.json")
-                        self.assertEqual(commons_jars(test["deps"]), jars((suite,)))
-                self.assertEqual(commons_jars(by_uid), jars(suites))
-                self.assertEqual(commons_jars(graph["result"]), jars(suites))
+                        self.assertEqual(commons_jars(by_uid[uid] for uid in test["deps"]), jars((suite,)))
+                self.assertEqual(commons_jars(graph["graph"]), jars(suites))
+                self.assertEqual(commons_jars(by_uid[uid] for uid in graph["result"]), jars(suites))
+
+        self.write("filtered/ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nSIZE(MEDIUM)\nDEPENDS({PROJECT}/modern_app)\nEND()\n")
+        self.write("smoke/ya.make", "PY3TEST()\nTEST_SRCS(test_answer.py)\nEND()\n")
+        for suite in ("filtered", "smoke"):
+            self.write(f"{suite}/test_answer.py", "def test_answer(): assert True\n")
+
+        for options in ((), ("--add-modules-to-results",)):
+            with self.subTest(options=options):
+                graph = self.graph(*flags, "--test-size", "small", *options, f"{PROJECT}/filtered", f"{PROJECT}/smoke")
+                self.node(graph, "smoke/test-results/py3test/meta.json")
+                self.assertEqual(commons_jars(graph["graph"]), set())
 
     def test_java_depends_keeps_native_peers_of_selected_libraries(self):
         self.write("ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nDEPENDS({PROJECT}/root)\nEND()\n")
