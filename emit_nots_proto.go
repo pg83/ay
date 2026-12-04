@@ -145,9 +145,9 @@ func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, config 
 
 	if strings.HasPrefix(version, "0.") {
 		var missing []string
-		for _, entry := range lock.entries {
+		for entry := range lock.entries {
 			if entry.requiresBuild && !entry.hasAddons {
-				missing = append(missing, entry.name)
+				missing = append(missing, entry.name.string())
 			}
 		}
 		if len(missing) == 0 {
@@ -167,11 +167,11 @@ func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, config 
 
 	var messages []string
 
-	for _, entry := range lock.entries {
+	for entry := range lock.entries {
 		if !entry.requiresBuild {
 			continue
 		}
-		key := entry.name
+		key := entry.name.string()
 		if _, ok := flags[key]; !ok && !strings.HasPrefix(key, "@yandex-prebuild/") {
 			if len(messages) == 0 {
 				messages = append(messages, "These packages possibly have addons but are not checked yet:")

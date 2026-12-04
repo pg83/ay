@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"iter"
 	"maps"
 	"net/url"
@@ -9,8 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/goccy/go-yaml"
 )
 
 type NotsPackage struct {
@@ -211,15 +208,15 @@ func notsSelectVersion(resource map[string]any, tool, constraint string) (string
 }
 
 type notsLockEntry struct {
-	name, typ, tarball, integrity string
-	requiresBuild, hasAddons      bool
+	name, tarball, integrity            STR
+	directory, requiresBuild, hasAddons bool
 }
 
 func (pm *IncludeParserManager) notsLockfile(rel string) LockDoc {
 	doc := fact(pm.fs, lockFact, internStr(rel))
 
 	if doc.err != "" {
-		throwFmt("%s", doc.err)
+		throwFmt("%s: %s", rel, doc.err)
 	}
 
 	return doc
@@ -227,32 +224,37 @@ func (pm *IncludeParserManager) notsLockfile(rel string) LockDoc {
 
 func (pm *IncludeParserManager) notsTarballs(rel string, policy VFS, platform notsTarballPlatform, supported any) iter.Seq[NotsPackage] {
 	return func(yield func(NotsPackage) bool) {
-		header := pm.notsLockfileHeader(rel)
 		doc := pm.notsLockfile(rel)
-		if len(doc.entries) == 0 {
+		pm.validateNotsLockfileVersion(rel, doc.header)
+		if doc.packageCount == 0 {
 			return
 		}
 		registryOnly := pm.notsLockfileContract().registryOnly
+		var optional map[string]notsPlatformConstraints
+		if platform[0] != "" {
+			optional = doc.optionalConstraints()
+		}
 		seen := make(map[string]bool)
 		var registry string
-		for _, entry := range doc.entries {
-			if entry.typ == "directory" || !doc.supportsPlatform(entry.name, platform, supported) {
+		for entry := range doc.entries {
+			name := entry.name.string()
+			if entry.directory || !notsSupportsPlatform(optional, name, platform, supported) {
 				continue
 			}
 
 			var pkg NotsPackage
-			if entry.tarball != "" && !registryOnly {
-				pkg = notsLegacyTarball(rel, entry.tarball)
+			if tarball := entry.tarball.string(); tarball != "" && !registryOnly {
+				pkg = notsLegacyTarball(rel, tarball)
 			} else {
-				id := entry.name
-				if header.version == "6.0" {
+				id := name
+				if doc.header.version == "6.0" {
 					id = strings.TrimPrefix(id, "/")
 				}
 
 				id = notsPackageID(id)
 				pos := strings.LastIndexByte(id, '@')
 				if pos <= 0 || !notsPackageKeyValid(id[:pos]) || !notsPackageVersionValid(id[pos+1:]) {
-					throwFmt("%s: cannot infer tarball URL from package key %q", rel, entry.name)
+					throwFmt("%s: cannot infer tarball URL from package key %q", rel, name)
 				}
 
 				if registry == "" {
@@ -269,10 +271,11 @@ func (pm *IncludeParserManager) notsTarballs(rel string, policy VFS, platform no
 				pkg.URI = registry + strings.ReplaceAll(name, "/", "%2f") + "/-/" + filename
 			}
 
-			notsValidateIntegrity(rel, entry.integrity)
+			integrity := entry.integrity.string()
+			notsValidateIntegrity(rel, integrity)
 			if !seen[pkg.Path] {
 				seen[pkg.Path] = true
-				pkg.URI += "#integrity=" + entry.integrity
+				pkg.URI += "#integrity=" + integrity
 				if !yield(pkg) {
 					return
 				}
@@ -357,239 +360,4 @@ func notsLegacyTarball(rel, tarball string) NotsPackage {
 		tarball = "https://npm.yandex-team.ru/" + tarball
 	}
 	return NotsPackage{Path: local, URI: tarball}
-}
-
-func notsLockfileDecode(data []byte) LockDoc {
-	var doc struct {
-		Packages  yaml.MapSlice
-		Snapshots yaml.MapSlice
-	}
-	throw(yaml.Unmarshal(data, &doc))
-
-	lock := LockDoc{entries: make([]notsLockEntry, 0, len(doc.Packages))}
-	var restrictions map[string]notsPlatformConstraints
-
-	for _, item := range doc.Packages {
-		meta := notsObject(item.Value)
-		resolution := notsObject(meta["resolution"])
-		requiresBuild, _ := meta["requiresBuild"].(bool)
-		_, hasAddons := meta["hasAddons"]
-		name := notsString(item.Key)
-
-		lock.entries = append(lock.entries, notsLockEntry{
-			name: name, typ: notsString(resolution["type"]),
-			tarball: notsString(resolution["tarball"]), integrity: notsString(resolution["integrity"]),
-			requiresBuild: requiresBuild, hasAddons: hasAddons,
-		})
-		for i, axis := range notsPlatformAxes {
-			if meta[axis] != nil {
-				values, ok := notsStringList(meta[axis])
-				setNotsPlatformConstraint(&restrictions, name, i, values, ok)
-			}
-		}
-	}
-
-	lock.optional = notsOptionalConstraints(restrictions, func(yield func(string, bool) bool) {
-		for _, snapshot := range doc.Snapshots {
-			optional, _ := notsObject(snapshot.Value)["optional"].(bool)
-			if !yield(notsString(snapshot.Key), optional) {
-				return
-			}
-		}
-	})
-	return lock
-}
-
-func notsLockfileScan(data []byte) (LockDoc, bool) {
-	var lock LockDoc
-	var restrictions map[string]notsPlatformConstraints
-	var snapshots []byte
-	inPackages := false
-
-	for len(data) != 0 {
-		line := data
-		next := []byte(nil)
-
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			line, next = data[:i], data[i+1:]
-		}
-
-		data = next
-		line = bytes.TrimRight(line, " \r")
-
-		if len(line) == 0 {
-			continue
-		}
-
-		if line[0] != ' ' {
-			inPackages = false
-
-			switch string(line) {
-			case "packages:":
-				inPackages = true
-			case "snapshots:":
-				snapshots = data
-			default:
-				if !notsLockTopKey(line) || bytes.HasPrefix(line, []byte("packages:")) || bytes.HasPrefix(line, []byte("snapshots:")) {
-					return LockDoc{}, false
-				}
-			}
-
-			continue
-		}
-
-		if !inPackages {
-			continue
-		}
-
-		if bytes.HasPrefix(line, []byte("    ")) {
-			if len(lock.entries) == 0 {
-				continue
-			}
-
-			entry := &lock.entries[len(lock.entries)-1]
-
-			switch {
-			case bytes.HasPrefix(line, []byte("    resolution:")):
-				if !notsLockResolution(entry, bytes.TrimSpace(line[len("    resolution:"):])) {
-					return LockDoc{}, false
-				}
-			case bytes.HasPrefix(line, []byte("    requiresBuild:")):
-				value, ok := notsLockScalar(bytes.TrimSpace(line[len("    requiresBuild:"):]))
-
-				if !ok || value != "true" && value != "false" {
-					return LockDoc{}, false
-				}
-
-				entry.requiresBuild = value == "true"
-			case bytes.HasPrefix(line, []byte("    hasAddons:")):
-				entry.hasAddons = true
-			default:
-				key, value, _ := bytes.Cut(line[4:], []byte(":"))
-				for i, axis := range notsPlatformAxes {
-					if string(key) == axis {
-						values, ok := notsLockPlatformList(bytes.TrimSpace(value))
-						if !ok {
-							return LockDoc{}, false
-						}
-						setNotsPlatformConstraint(&restrictions, entry.name, i, values, true)
-						break
-					}
-				}
-			}
-
-			continue
-		}
-
-		if len(line) < 4 || !bytes.HasPrefix(line, []byte("  ")) || line[2] == ' ' || line[len(line)-1] != ':' {
-			return LockDoc{}, false
-		}
-
-		name, ok := notsLockScalar(line[2 : len(line)-1])
-
-		if !ok {
-			return LockDoc{}, false
-		}
-
-		lock.entries = append(lock.entries, notsLockEntry{name: name})
-	}
-
-	if len(restrictions) != 0 && len(snapshots) != 0 {
-		var ok bool
-		lock.optional, ok = scanNotsOptionalConstraints(restrictions, snapshots)
-		if !ok {
-			return LockDoc{}, false
-		}
-	}
-	return lock, true
-}
-
-func notsLockResolution(entry *notsLockEntry, flow []byte) bool {
-	if len(flow) < 2 || flow[0] != '{' || flow[len(flow)-1] != '}' {
-		return false
-	}
-
-	for item := range bytes.SplitSeq(flow[1:len(flow)-1], []byte(",")) {
-		item = bytes.TrimSpace(item)
-
-		if len(item) == 0 {
-			continue
-		}
-
-		k, v, found := bytes.Cut(item, []byte(":"))
-
-		if !found {
-			return false
-		}
-
-		value, ok := notsLockScalar(bytes.TrimSpace(v))
-
-		if !ok || strings.ContainsAny(value, "{}[]") {
-			return false
-		}
-
-		switch string(bytes.TrimSpace(k)) {
-		case "integrity":
-			entry.integrity = value
-		case "tarball":
-			entry.tarball = value
-		case "type":
-			entry.typ = value
-		case "directory", "commit", "repo", "path":
-		default:
-			return false
-		}
-	}
-
-	return true
-}
-
-func notsLockScalar(s []byte) (string, bool) {
-	if len(s) == 0 {
-		return "", true
-	}
-
-	if s[0] == '\'' {
-		if len(s) < 2 || s[len(s)-1] != '\'' {
-			return "", false
-		}
-
-		body := s[1 : len(s)-1]
-
-		if bytes.IndexByte(body, '\'') < 0 {
-			return string(body), true
-		}
-
-		if bytes.Contains(bytes.ReplaceAll(body, []byte("''"), nil), []byte("'")) {
-			return "", false
-		}
-
-		return string(bytes.ReplaceAll(body, []byte("''"), []byte("'"))), true
-	}
-
-	if s[0] == '"' || s[0] == '|' || s[0] == '>' || s[0] == '&' || s[0] == '*' || s[0] == '!' || s[0] == '%' || s[0] == '@' || s[0] == '`' || bytes.Contains(s, []byte(" #")) {
-		return "", false
-	}
-
-	return string(s), true
-}
-
-func notsLockTopKey(line []byte) bool {
-	colon := bytes.IndexByte(line, ':')
-
-	if colon <= 0 || !isLockKeyByte(line[0]) || line[0] >= '0' && line[0] <= '9' {
-		return false
-	}
-
-	for _, b := range line[1:colon] {
-		if !isLockKeyByte(b) && b != '-' && b != '.' {
-			return false
-		}
-	}
-
-	return true
-}
-
-func isLockKeyByte(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }

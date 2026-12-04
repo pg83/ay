@@ -4,122 +4,113 @@ import (
 	"bytes"
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/goccy/go-yaml"
 )
 
-var notsLockfilePlugin = internStr("build/plugins/lib/nots/package_manager/lockfile.py")
-
-type notsLockfileContract struct {
-	registryOnly bool
-	acceptV6     bool
-}
-
-// The package manager dropped v6 and stopped using resolution.tarball in
-// separate changes. Read the active plugin's entry points independently.
-var notsLockfileContractFact = newFact("nots-lockfile-contract", 1, func(_ string, data [][]byte, w *FactWriter) {
-	source := concatChunks(data)
-	w.flag(bytes.Contains(source, []byte("\ndef _registry_tarball_from_package_key(")))
-	w.flag(bytes.Contains(source, []byte("\n    def ensure_v9(")))
-}, func(r *FactReader, _ string) notsLockfileContract {
-	return notsLockfileContract{registryOnly: r.int() != 0, acceptV6: r.int() != 0}
-})
-
-func (pm *IncludeParserManager) notsLockfileContract() notsLockfileContract {
-	if !pm.fs.isFile(srcRootRel, notsLockfilePlugin.string()) {
-		return notsLockfileContract{acceptV6: true}
-	}
-	return fact(pm.fs, notsLockfileContractFact, notsLockfilePlugin)
-}
-
 type notsLockHeader struct {
 	version          string
 	invalidImporters string
-	err              string
 }
 
-var notsLockHeaderFact = newFact("nots-lock-header", 1, func(_ string, data [][]byte, w *FactWriter) {
-	var header notsLockHeader
-	if extractFailure(w, func() { header = decodeNotsLockHeader(concatChunks(data)) }) {
-		return
-	}
-	w.text(header.version)
-	w.text(header.invalidImporters)
-}, func(r *FactReader, _ string) notsLockHeader {
-	if r.int() != 0 {
-		return notsLockHeader{err: r.text()}
-	}
-	return notsLockHeader{version: r.text(), invalidImporters: r.text()}
-})
+type parsedNotsLockfile struct {
+	header   notsLockHeader
+	entries  []notsLockEntry
+	optional map[string]notsPlatformConstraints
+}
 
-func (pm *IncludeParserManager) notsLockfileHeader(rel string) notsLockHeader {
-	header := fact(pm.fs, notsLockHeaderFact, internStr(rel))
-	if header.err != "" {
-		throwFmt("%s: %s", rel, header.err)
-	}
+func (pm *IncludeParserManager) validateNotsLockfileVersion(rel string, header notsLockHeader) {
 	if header.version != "9.0" && !(header.version == "6.0" && pm.notsLockfileContract().acceptV6) {
 		throwFmt("%s: unsupported lockfileVersion %q. Regenerate pnpm-lock.yaml using `ya tool nots --clean update-lockfile`", rel, header.version)
 	}
+}
+
+func (pm *IncludeParserManager) notsLockfileHeader(rel string) notsLockHeader {
+	header := pm.notsLockfile(rel).header
+	pm.validateNotsLockfileVersion(rel, header)
 	return header
 }
 
-func decodeNotsLockHeader(data []byte) notsLockHeader {
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return notsLockHeader{version: "9.0"}
+func decodeNotsLockfile(data []byte) parsedNotsLockfile {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return parsedNotsLockfile{header: notsLockHeader{version: "9.0"}}
+	}
+	if doc, ok := notsLockfileScan(data); ok {
+		return doc
 	}
 
-	// pnpm writes the version first and importers in their own block. The
-	// configure-time check can leave the package and snapshot tables alone.
-	line, _, _ := bytes.Cut(data, []byte("\n"))
-	if rest, found := bytes.CutPrefix(line, []byte("lockfileVersion:")); found {
-		version, ok := notsLockScalar(bytes.TrimSpace(rest))
-		if ok && (version == "9.0" || version == "6.0") {
-			start := bytes.Index(data, []byte("\nimporters:"))
-			if start < 0 {
-				return notsLockHeader{version: version}
-			}
-			var doc struct{ Importers yaml.MapSlice }
-			if err := yaml.Unmarshal(notsLockSection(data[start+1:]), &doc); err == nil {
-				return notsLockHeader{version: version, invalidImporters: notsInvalidImporters(doc.Importers)}
-			}
-		}
+	// Decode the whole document so aliases can reach fields in other sections.
+	var value any
+	if err := yaml.UnmarshalWithOptions(data, &value, yaml.UseOrderedMap(), yaml.AllowDuplicateMapKey()); err != nil {
+		throwFmt("Failed to load YAML document: %v", err)
 	}
-
-	var doc yaml.MapSlice
-	throw(yaml.Unmarshal(data, &doc))
-	if len(doc) == 0 {
-		var value any
-		throw(yaml.Unmarshal(data, &value))
-		if object, isMap := value.(map[string]any); value == nil || isMap && len(object) == 0 {
-			return notsLockHeader{version: "9.0"}
-		}
+	root, isMap := value.(yaml.MapSlice)
+	if value == nil || isMap && len(root) == 0 {
+		return parsedNotsLockfile{header: notsLockHeader{version: "9.0"}}
 	}
-
 	header := notsLockHeader{version: "<no-version>"}
-	for _, entry := range doc {
-		switch entry.Key {
-		case "lockfileVersion":
-			header.version = fmt.Sprint(entry.Value)
-			if n, ok := entry.Value.(float64); ok {
+	for _, field := range root {
+		if field.Key == "lockfileVersion" {
+			header.version = fmt.Sprint(field.Value)
+			if n, ok := field.Value.(float64); ok {
 				header.version = strconv.FormatFloat(n, 'f', -1, 64)
 				if !strings.Contains(header.version, ".") {
 					header.version += ".0"
 				}
 			}
-		case "importers":
-			if m, ok := entry.Value.(map[string]any); ok {
-				importers := make(yaml.MapSlice, 0, len(m))
-				for k, v := range m {
-					importers = append(importers, yaml.MapItem{Key: k, Value: v})
-				}
-				header.invalidImporters = notsInvalidImporters(importers)
+		}
+	}
+	header.invalidImporters = notsInvalidImporters(notsLockMap(root, "importers"))
+	packages := notsLockMap(root, "packages")
+	doc := parsedNotsLockfile{header: header, entries: make([]notsLockEntry, 0, len(packages))}
+	var restrictions map[string]notsPlatformConstraints
+	for _, item := range packages {
+		meta, _ := item.Value.(yaml.MapSlice)
+		resolution := notsLockMap(meta, "resolution")
+		requiresBuild, _ := notsLockField(meta, "requiresBuild").(bool)
+		name := notsString(item.Key)
+		doc.entries = append(doc.entries, notsLockEntry{
+			name: internStr(name), directory: notsLockField(resolution, "type") == "directory",
+			tarball:       internStr(notsString(notsLockField(resolution, "tarball"))),
+			integrity:     internStr(notsString(notsLockField(resolution, "integrity"))),
+			requiresBuild: requiresBuild, hasAddons: slices.ContainsFunc(meta, func(field yaml.MapItem) bool {
+				return field.Key == "hasAddons"
+			}),
+		})
+		for i, axis := range notsPlatformAxes {
+			if value := notsLockField(meta, axis); value != nil {
+				values, ok := notsStringList(value)
+				setNotsPlatformConstraint(&restrictions, name, i, values, ok)
 			}
 		}
 	}
-	return header
+	doc.optional = notsOptionalConstraints(restrictions, func(yield func(string, bool) bool) {
+		for _, snapshot := range notsLockMap(root, "snapshots") {
+			meta, _ := snapshot.Value.(yaml.MapSlice)
+			optional, _ := notsLockField(meta, "optional").(bool)
+			if !yield(notsString(snapshot.Key), optional) {
+				return
+			}
+		}
+	})
+	return doc
+}
+
+func notsLockField(m yaml.MapSlice, key string) any {
+	for i := len(m) - 1; i >= 0; i-- {
+		if m[i].Key == key {
+			return m[i].Value
+		}
+	}
+	return nil
+}
+
+func notsLockMap(m yaml.MapSlice, key string) yaml.MapSlice {
+	value, _ := notsLockField(m, key).(yaml.MapSlice)
+	return value
 }
 
 func notsInvalidImporters(importers yaml.MapSlice) string {
@@ -128,19 +119,14 @@ func notsInvalidImporters(importers yaml.MapSlice) string {
 	}
 
 	peers := make(map[string]bool)
-	for _, importer := range importers {
-		if importer.Key != "." {
-			continue
-		}
-		root := notsObject(importer.Value)
-		for _, key := range [...]string{"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
-			for _, dependency := range notsObject(root[key]) {
-				if spec, ok := strings.CutPrefix(notsString(notsObject(dependency)["specifier"]), "workspace:"); ok {
-					peers[spec] = true
-				}
+	root := notsLockMap(importers, ".")
+	for _, key := range [...]string{"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
+		for _, dependency := range notsLockMap(root, key) {
+			meta, _ := dependency.Value.(yaml.MapSlice)
+			if spec, ok := strings.CutPrefix(notsString(notsLockField(meta, "specifier")), "workspace:"); ok {
+				peers[spec] = true
 			}
 		}
-		break
 	}
 
 	var invalid []string
@@ -278,8 +264,8 @@ func notsOptionalConstraints(restrictions map[string]notsPlatformConstraints, sn
 	return restrictions
 }
 
-func (doc LockDoc) supportsPlatform(name string, platform notsTarballPlatform, supported any) bool {
-	restrictions, optional := doc.optional[name]
+func notsSupportsPlatform(constraints map[string]notsPlatformConstraints, name string, platform notsTarballPlatform, supported any) bool {
+	restrictions, optional := constraints[name]
 	if !optional || platform[0] == "" || restrictions.matches(platform, nil) {
 		return true
 	}

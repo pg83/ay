@@ -89,27 +89,30 @@ var cfgVarsFact = newFact("cfg-vars", 1, func(_ string, data [][]byte, w *FactWr
 	return r.texts(r.strs())
 })
 
-var lockFact = newFact("pnpm-lock", 2, func(_ string, data [][]byte, w *FactWriter) {
-	text := concatChunks(data)
-	doc, ok := notsLockfileScan(text)
-
-	if extractFailure(w, func() {
-		if !ok {
-			doc = notsLockfileDecode(text)
-		}
-	}) {
+var lockFact = newFact("pnpm-lock", 3, func(_ string, data [][]byte, w *FactWriter) {
+	var doc parsedNotsLockfile
+	if extractFailure(w, func() { doc = decodeNotsLockfile(concatChunks(data)) }) {
 		return
 	}
 
+	w.text(doc.header.version)
+	w.text(doc.header.invalidImporters)
 	w.int(uint32(len(doc.entries)))
-
 	for _, e := range doc.entries {
-		w.text(e.name)
-		w.text(e.typ)
-		w.text(e.tarball)
-		w.text(e.integrity)
-		w.flag(e.requiresBuild)
-		w.flag(e.hasAddons)
+		w.str(e.name)
+		w.str(e.tarball)
+		w.str(e.integrity)
+		var flags uint32
+		if e.directory {
+			flags |= 1
+		}
+		if e.requiresBuild {
+			flags |= 2
+		}
+		if e.hasAddons {
+			flags |= 4
+		}
+		w.int(flags)
 	}
 
 	w.int(uint32(len(doc.optional)))
@@ -133,26 +136,16 @@ var lockFact = newFact("pnpm-lock", 2, func(_ string, data [][]byte, w *FactWrit
 		return LockDoc{err: r.text()}
 	}
 
-	doc := LockDoc{entries: make([]notsLockEntry, r.int())}
-
-	for i := range doc.entries {
-		e := &doc.entries[i]
-
-		e.name, e.typ, e.tarball, e.integrity = r.text(), r.text(), r.text(), r.text()
-		e.requiresBuild, e.hasAddons = r.int() != 0, r.int() != 0
+	doc := LockDoc{
+		header:       notsLockHeader{version: r.text(), invalidImporters: r.text()},
+		packageCount: int(r.int()),
 	}
-
-	if count := r.int(); count > 0 {
-		doc.optional = make(map[string]notsPlatformConstraints, count)
-		for range count {
-			name := r.text()
-			restrictions := notsPlatformConstraints{invalid: uint8(r.int())}
-			for i := range restrictions.values {
-				if count := r.int(); count > 0 {
-					restrictions.values[i] = r.texts(int(count - 1))
-				}
-			}
-			doc.optional[name] = restrictions
+	if doc.packageCount != 0 {
+		doc.packages = *r
+		if r.file == nil {
+			// A cold fact's words belong to the pooled writer. The index's
+			// mapped words can be kept for the life of this configure run.
+			doc.packages.words = slices.Clone(r.words)
 		}
 	}
 	return doc
@@ -498,9 +491,49 @@ type ResourceBundleDoc struct {
 }
 
 type LockDoc struct {
-	entries  []notsLockEntry
-	optional map[string]notsPlatformConstraints
-	err      string
+	header       notsLockHeader
+	packageCount int
+	packages     FactReader
+	err          string
+}
+
+// Validation only reads the header. Tarball and prebuilder consumers iterate
+// the same persisted projection without allocating a decoded package table.
+func (doc LockDoc) entries(yield func(notsLockEntry) bool) {
+	r := doc.packages
+	for range doc.packageCount {
+		name, tarball, integrity := r.str(), r.str(), r.str()
+		flags := r.int()
+		if !yield(notsLockEntry{
+			name: name, tarball: tarball, integrity: integrity,
+			directory: flags&1 != 0, requiresBuild: flags&2 != 0, hasAddons: flags&4 != 0,
+		}) {
+			return
+		}
+	}
+}
+
+func (doc LockDoc) optionalConstraints() map[string]notsPlatformConstraints {
+	r := doc.packages
+	// Each package occupies three string slots and one flag word.
+	r.si += 3 * doc.packageCount
+	r.ii += doc.packageCount
+	count := r.int()
+	if count == 0 {
+		return nil
+	}
+	optional := make(map[string]notsPlatformConstraints, count)
+	for range count {
+		name := r.text()
+		restrictions := notsPlatformConstraints{invalid: uint8(r.int())}
+		for i := range restrictions.values {
+			if count := r.int(); count > 0 {
+				restrictions.values[i] = r.texts(int(count - 1))
+			}
+		}
+		optional[name] = restrictions
+	}
+	return optional
 }
 
 type CanonDoc struct {
