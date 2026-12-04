@@ -393,6 +393,32 @@ macro _CHECK_RUNTIME_RECIPE(TARGET, SCRIPT, SUPPORT...) {{
                                             for name in ("settings.yaml", "settings.schema.json", "pnpmfile.mjs"))
                             self.assertLessEqual(expected, related)
 
+    def test_check_recipe_only_loads_patches_supported_by_pnpm_settings(self):
+        if "common_config_inputs" not in self.check_plugin_calls():
+            self.skipTest("the check plugin does not add package manager configuration as test data")
+        policy_path = "devtools/frontend_build_platform/nots/tier0-settings/src/settings.yaml"
+        policy = (self.root / policy_path).read_text()
+        if "patchedDependencies: patch-map" not in policy:
+            self.skipTest("the configured policy does not declare the patch setting")
+        self.write_tree(policy_path, "\n".join(line for line in policy.splitlines()
+                                               if line.strip() != "patchedDependencies: patch-map") + "\n")
+        self.stub_nots_builder()
+        self.write("ya.make", "RECURSE(app)\n")
+        self.package_checks_with_runtime_config()
+        self.write("app/nots.yaml", (self.project / "app/nots.yaml").read_text() +
+                   "patchedDependencies: {answer@1.0.0: ../config/fix.patch}\n")
+        self.write("config/fix.patch", "diff --git a/index.js b/index.js\n")
+        self.write("app/tests/ya.make", f"TS_TEST_FOR({PROJECT}/app)\n"
+                   "DISABLE_HERMETIC_NODE_MODULES()\nTS_TEST(test)\nEND()\n")
+        graph = self.graph("-k", "-t", *LINUX, "-DAUTOCHECK=yes")
+        patch = f"$(S)/{PROJECT}/config/fix.patch"
+        self.assertIn(patch, self.node(graph, "app/pnpm-workspace.yaml")["inputs"])
+        output = "app/tests/test-results/ts_test_test/meta.json"
+        self.assertEqual(self.suite_recipes(graph, output)[0][1], "install-node-modules")
+        related = self.related_paths(graph, output)
+        self.assertIn(f"$(S)/{PROJECT}/config/hooks.mjs", related)
+        self.assertNotIn(patch, related)
+
     def test_legacy_jest_recipes_run_after_setup(self):
         self.require_legacy_ts_module("TS_TEST_JEST_FOR")
         self.package()

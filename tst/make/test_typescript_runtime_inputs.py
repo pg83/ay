@@ -163,6 +163,28 @@ class TypescriptRuntimeInputsTest(MakeTest):
                 self.assertEqual(args[args.index("--bun-bin") + 1], "/bun")
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
+    def test_nested_configure_call_reads_final_module_variables(self):
+        self.require_current_tool_plugin()
+        self.package()
+        self.write("ya.make", "TS_PACKAGE()\nSET(_E2E_TOOL_CONTEXT project)\nEND()\n")
+        for definition in (TS_CONF, "build/conf/ts/node_modules.conf"):
+            config = (self.root / definition).read_text()
+            config = config.replace("\n    _NOTS_TOOL_CONFIGURE()\n", "\n    _E2E_CONFIGURE_NOTS()\n", 1)
+            if definition == TS_CONF:
+                config = '''macro _E2E_CONFIGURE_NOTS() {
+    SET(_E2E_TOOL_CONTEXT before)
+    _NOTS_TOOL_CONFIGURE()
+    SET(_E2E_TOOL_CONTEXT after)
+}
+''' + config
+            self.write_tree(definition, config)
+        self.extend_tool_plugin('''unit.set(["_E2E_TOOL_ENV", "E2E_TOOL_CONTEXT=" + unit.get("_E2E_TOOL_CONTEXT")])
+unit.set(["NOTS_TOOL", tool + ' ${env:_E2E_TOOL_ENV}'])''')
+        for action, node, command in self.actions(self.graph()):
+            with self.subTest(action=action):
+                self.assert_tool(node, command, "builder/builder")
+                self.assertEqual(command["env"].get("E2E_TOOL_CONTEXT"), "project")
+
     def test_tool_plugin_adds_reachable_quoted_inputs(self):
         self.require_current_tool_plugin()
         self.package(nested=True)
