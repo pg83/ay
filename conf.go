@@ -1040,7 +1040,7 @@ type confModule struct {
 	lang          uint8
 	checkProvides int8
 	noLicense     int8
-	notsTool      int8
+	notsToolCalls uint32
 }
 
 type confInitStep struct {
@@ -2139,6 +2139,11 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 
 	macro := t.program.inits[name]
 
+	if macro == nil && name == strNotsToolConfigure {
+		// Plugin calls run after the module variables have been collected.
+		return append(out, confInitStep{value: name}), true
+	}
+
 	if macro == nil || depth > 8 {
 		return out, false
 	}
@@ -2216,11 +2221,23 @@ func (t *confTables) plan(module *confModule) *confModule {
 		}
 	}
 
+	steps := module.steps[:0]
+
 	for _, step := range module.steps {
+		if step.variable == 0 && step.value == strNotsToolConfigure {
+			module.notsToolCalls++
+
+			continue
+		}
+
+		steps = append(steps, step)
+
 		if step.expand {
 			confTextRefs(step.value.string(), func(ENV) {})
 		}
 	}
+
+	module.steps = steps
 
 	n := int(envTable.count)
 	written := slices.Grow(t.state.written[:0], n)[:n]
@@ -3543,6 +3560,10 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 	switch {
 	case macro != nil:
 	case handled || declared:
+		return
+	case v.Raw == strNotsToolConfigure && d.nots != nil:
+		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
+
 		return
 	case v.Name == tokInvalid:
 		w := Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q is not in the modelled set (line %d); skipped", modulePath, v.Raw.string(), v.Line)}

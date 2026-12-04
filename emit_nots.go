@@ -8,12 +8,7 @@ import (
 	"strings"
 )
 
-var (
-	notsGlobMemo         = newSparseMap[STR, *globMatcher](64)
-	argNotsBuilderDir    = internArg(notsBuilderDir)
-	argNotsBootstrapDir  = internArg(notsRootDir + "/bootstrap")
-	argNotsTypescriptDir = internArg(notsBuilderDir + "/typescript")
-)
+var notsGlobMemo = newSparseMap[STR, *globMatcher](64)
 
 const (
 	notsRootDir    = "devtools/frontend_build_platform/nots"
@@ -351,6 +346,10 @@ func (c *NotsModule) finish(env Environment, report func(string)) {
 		hermetic = stringIsTruthy(env.expand(value))
 	}
 
+	if env.hasBindingID(envTsSupportsHermeticNodeModules) {
+		hermetic = hermetic && env.is(envTsSupportsHermeticNodeModules, strYes)
+	}
+
 	c.Hermetic = hermetic && !env.bool(envTsDisableHermeticNodeModules) && !c.LocalCLI
 	c.setupBuildEnv(env, report)
 }
@@ -419,27 +418,6 @@ func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
 	instance.Language = LangTS
 
 	return instance
-}
-
-func (e *EmitContext) notsToolDir(env Environment) ARG {
-	implementation := env.string(envTsNotsBuilderImpl)
-
-	if implementation == "python" {
-		return argNotsBuilderDir
-	}
-
-	pinned := env.is(envTsUsePrebuiltNotsTool, strYes) && (implementation == "" || env.is(envNotsBootstrapTypescript, strYes))
-
-	// The CLI and its workspace peers use the pinned bootstrap when building from source.
-	if !pinned && slices.Contains(strings.Fields(env.expand(env.string(envNotsBootstrapModules))), e.instance.Path.relString()) {
-		return argNotsBootstrapDir
-	}
-
-	if implementation == "typescript" {
-		return argNotsTypescriptDir
-	}
-
-	return argNotsBuilderDir
 }
 
 type notsMetadataPaths struct {
@@ -562,12 +540,6 @@ func (e *EmitContext) bindNotsRuntime(pj map[string]any, c *NotsModule, metadata
 	env.setString(envPnpmRoot, "$"+pnpm.GlobalVar.string())
 	env.setStringID(envPnpmRootVarName, pnpm.GlobalVar)
 
-	const bunDir = "build/platform/bun"
-
-	if peerYaMakeExists(e.ctx.fs, source(bunDir)) {
-		globals = append(globals, e.notsResource(bunDir, "BUN"))
-	}
-
 	if c.Hermetic {
 		env.setString(envNotsHermeticNodeModulesArg, "--hermetic-node-modules yes")
 
@@ -657,11 +629,9 @@ type NotsPrepared struct {
 	BaseArgs        []ANY
 	Globals         []ResourceDecl
 	Nodejs          string
-	ConfigInputs    []VFS
-	ToolRef         NodeRef
-	ToolPath        VFS
+	Config          notsProjectInputs
+	ToolRefs        []NodeRef
 	HasDependencies bool
-	HasPnpmHooks    bool
 	Schema          bool
 	SourceFiles     []VFS
 	SourcesLoaded   bool
@@ -700,11 +670,11 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 
 	p := e.notsPrepare()
 
-	if p.state.ToolPath == 0 {
+	if len(p.node.Outputs) == 0 {
 		return &ModuleEmitResult{}
 	}
 
-	prepRef := e.emitNotsNode(p.node, p.state.ToolPath)
+	prepRef := e.emitNotsNode(p.node, p.toolPaths...)
 
 	p.state.Globals = e.notsTestGlobals(p.state.Globals)
 
@@ -724,6 +694,7 @@ type notsPreparation struct {
 	peerInputs  []VFS
 	lateOutputs []VFS
 	node        NodeSpec
+	toolPaths   []VFS
 }
 
 func (e *EmitContext) notsPrepare() notsPreparation {
@@ -759,6 +730,10 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	var lateOutputs []VFS
 
 	addPeer := func(result *ModuleEmitResult) {
+		if result == nil {
+			return
+		}
+
 		globals = append(globals, result.ResourceGlobalClosure...)
 
 		if result.ARPath == nil {
@@ -790,19 +765,27 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		prepInputs = append(prepInputs, build(peer, "/pnpm-workspace.yaml"))
 	}
 
-	var explicitPeers []ANY
+	peers := e.d.peerdirs
 
-	if c.Kind != tokProtoLibrary {
-		explicitPeers = e.d.peerdirs
-	} else if c.ProtoNonRecursive {
-		explicitPeers = c.ProtoPeers
+	if c.Kind == tokProtoLibrary {
+		peers = nil
+
+		for _, peer := range e.d.peerdirs {
+			if !slices.Contains(e.d.explicitPeers, peer) {
+				peers = append(peers, peer)
+			}
+		}
+
+		if c.ProtoNonRecursive {
+			peers = append(peers, c.ProtoPeers...)
+		}
 	}
 
 	if c.AutoProto {
-		explicitPeers = append(slices.Clone(explicitPeers), internStr(c.ProtoDeps).any())
+		peers = append(peers, internStr(c.ProtoDeps).any())
 	}
 
-	for _, peer := range explicitPeers {
+	for _, peer := range peers {
 		result := e.genPeerModule(e.notsPeerInstance(peer.string()))
 
 		addPeer(result)
@@ -810,8 +793,6 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	peerRefs = dedupRefs(peerRefs)
 	peerInputs = dedup(peerInputs)
-
-	toolRef, toolPath := e.tool(e.notsToolDir(env))
 
 	if c.Hermetic || c.AutoProto {
 		prepInputs = append(prepInputs, peerInputs...)
@@ -844,7 +825,13 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		prepInputs = append(prepInputs, source(dir, "/pnpm-lock.yaml"))
 	}
 
-	prepInputs = append(prepInputs, config.files...)
+	configInputs := config.effectiveFiles()
+
+	if c.Hermetic {
+		configInputs = config.files
+	}
+
+	prepInputs = append(prepInputs, configInputs...)
 
 	workspace := build(dir, "/pnpm-workspace.yaml")
 	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), workspace}
@@ -904,11 +891,11 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	base, resources, _ := e.notsBaseArgs(globals)
-	argv := na.chunkList(na.anyList(toolPath.any()), base, na.anyList(appendInternAnys(nil, prepArgs)...))
-	cmd := Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources}
-	prepInputs = e.notsToolInputs(&cmd, prepInputs, env, policy)
-	inputs := na.rootInputList(na.vfsList(prepInputs...))
-	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
+	tool := e.notsToolCommand(env, resources)
+	argv := na.chunkList(na.anyList(tool.args...), base, na.anyList(appendInternAnys(nil, prepArgs)...))
+	cmd := Cmd{CmdArgs: argv, Env: tool.env, Resources: tool.resources}
+	inputs := na.rootInputList(na.vfsList(append(prepInputs, tool.inputs...)...))
+	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(tool.toolRefs...), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
 
 	for i, uri := range uris {
 		prep.Extra.ResourceURIs[i] = internStr(uri)
@@ -919,8 +906,8 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	return notsPreparation{
-		state:    NotsPrepared{Globals: globals, ConfigInputs: config.files, ToolRef: toolRef, ToolPath: toolPath, HasDependencies: hasDeps, HasPnpmHooks: config.hasHooks, Schema: e.d.moduleStmt.Schema},
-		peerRefs: peerRefs, peerInputs: peerInputs, lateOutputs: na.vfsList(dedup(lateOutputs)...), node: prep,
+		state:    NotsPrepared{Globals: globals, Config: config, ToolRefs: prep.ForeignDepRefs, HasDependencies: hasDeps, Schema: e.d.moduleStmt.Schema},
+		peerRefs: peerRefs, peerInputs: peerInputs, lateOutputs: na.vfsList(dedup(lateOutputs)...), node: prep, toolPaths: tool.toolPaths,
 	}
 }
 
@@ -961,7 +948,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	} else {
 		p := e.notsPrepare()
 
-		if p.state.ToolPath == 0 {
+		if len(p.node.Outputs) == 0 {
 			return &ModuleEmitResult{}
 		}
 
@@ -987,8 +974,20 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		return &ModuleEmitResult{}
 	}
 
+	for _, peer := range e.d.peerdirs {
+		// Native proto peers supply imports, while the TS producer binds its
+		// configured resource peers here.
+		if c.Kind == tokProtoLibrary && slices.Contains(e.d.explicitPeers, peer) {
+			continue
+		}
+
+		if result := e.genPeerModule(e.notsPeerInstance(peer.string())); result != nil {
+			globals = append(globals, result.ResourceGlobalClosure...)
+		}
+	}
+
 	globals = append(globals, state.Globals...)
-	toolRef, hasDeps := state.ToolRef, state.HasDependencies
+	hasDeps := state.HasDependencies
 	autotar := buildScriptsAutotarGendirsPy
 	cmds := []Cmd{{CmdArgs: na.chunkList(na.anyList(wrapccPython3STR.any(), autotar.any(), strUnpack.any(), strExt.any(), strGentar.any())), Env: envVarsVCS, Cwd: build(dir).cwd()}}
 	inputs := append([]VFS{autotar}, prepOutputs...)
@@ -1045,8 +1044,8 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 	outputs = append(outputs, build(dir, "/output.tar.uuid"))
 
-	foreignRefs := []NodeRef{toolRef}
-	toolInputs := []VFS{state.ToolPath}
+	var foreignRefs []NodeRef
+	var toolInputs []VFS
 
 	if c.Kind == tokProtoLibrary {
 		protoArgs, protoInputs, protoRefs, protoLeaves, protocRef, protoGlobals := e.notsProtoInputs()
@@ -1108,16 +1107,25 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 	globals = e.notsTestGlobals(globals)
 	base, resources, nodejs := e.notsBaseArgs(globals)
-	argv := na.chunkList(na.anyList(state.ToolPath.any()), base, na.anyList(appendInternAnys(nil, args)...))
-	cmd := Cmd{CmdArgs: argv, Env: envVarsVCS, Resources: resources}
 	env := Environment{s: &e.frame.ifEnv}
+	tool := e.notsToolCommand(env, resources)
+	argv := na.chunkList(na.anyList(tool.args...), base, na.anyList(appendInternAnys(nil, args)...))
+	cmd := Cmd{CmdArgs: argv, Env: tool.env, Resources: tool.resources}
+	toolInputs = append(tool.toolPaths, toolInputs...)
+	foreignRefs = append(tool.toolRefs, foreignRefs...)
 	runtimeStart := len(inputs)
 
-	if state.HasPnpmHooks || hasDeps && !c.Hermetic {
-		inputs = append(inputs, state.ConfigInputs...)
+	if state.Config.hasHooks || hasDeps && !c.Hermetic {
+		configInputs := state.Config.effectiveFiles()
+
+		if hasDeps {
+			configInputs = state.Config.files
+		}
+
+		inputs = append(inputs, configInputs...)
 	}
 
-	inputs = e.notsToolInputs(&cmd, inputs, env, e.notsPolicyPath(env))
+	inputs = append(inputs, tool.inputs...)
 	cmds = append(cmds, cmd)
 
 	var copyResources []STR

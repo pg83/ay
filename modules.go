@@ -1537,6 +1537,8 @@ func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData)
 	}
 
 	switch owner {
+	case tokTsTestFor.str():
+		return owner.string()
 	case tokTsPackage.str(), tokTsLibrary.str():
 		if language == LangTSPrepare {
 			return "TS_PREPARE_DEPS"
@@ -1584,8 +1586,16 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
-	if d.nots != nil && d.nots.ConfiguredInputs {
-		d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strTsLibraryEpilogue}, env, onWarn, platform)
+	if d.nots != nil {
+		if d.confModule != nil {
+			for range d.confModule.notsToolCalls {
+				d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
+			}
+		}
+
+		if d.nots.ConfiguredInputs {
+			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strTsLibraryEpilogue}, env, onWarn, platform)
+		}
 	}
 
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
@@ -1853,7 +1863,9 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		return
 	}
 
-	if macro := platform.conf.alias(platform.conf.moduleAlias(d.confModule, call.Raw)); macro != nil {
+	name := platform.conf.moduleAlias(d.confModule, call.Raw)
+
+	if macro := platform.conf.alias(name); macro != nil {
 		platform.conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if !baseMacro(callee) && !dirStatement(callee) {
 				d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args, Line: call.Line}, env, onWarn, platform)
@@ -1872,6 +1884,10 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		})
 
 		platform.conf.setGuard(env, macro, &d.setVars)
+	} else if name == strNotsToolConfigure && d.nots != nil {
+		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
+
+		return
 	}
 
 	applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
@@ -3772,7 +3788,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		dataStatementErrors(fs, modulePath, v, onWarn)
 	}
 
-	if applyTestMacro(v, d, env) {
+	if applyTestMacro(v, &d.test, env) {
 		return true
 	}
 

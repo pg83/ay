@@ -4,16 +4,11 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-const notsTier0Dir = notsRootDir + "/tier0-settings/src/"
-
-var (
-	strNotsToolConfigure = internStr("_NOTS_TOOL_CONFIGURE")
-	notsSettingsSchema   = source(notsTier0Dir, "settings.schema.json")
-	notsPnpmfile         = source(notsTier0Dir, "pnpmfile.mjs")
-)
+var strNotsToolConfigure = internStr("_NOTS_TOOL_CONFIGURE")
 
 func (e *EmitContext) notsToolInput(value string) VFS {
 	if rel, ok := strings.CutPrefix(value, "$S/"); ok {
@@ -35,60 +30,99 @@ func (e *EmitContext) notsPolicyPath(env Environment) VFS {
 	return 0
 }
 
-func (e *EmitContext) notsToolInputs(cmd *Cmd, inputs []VFS, env Environment, policy VFS) []VFS {
-	module := e.d.confModule
-	implementation := env.string(envTsNotsBuilderImpl)
-	configured := module != nil && e.instance.Platform.conf.callsMacro(module, &module.notsTool, strNotsToolConfigure)
+type notsToolCommand struct {
+	args      []ANY
+	env       EnvVars
+	inputs    []VFS
+	toolPaths []VFS
+	toolRefs  []NodeRef
+	resources []STR
+}
 
-	if !configured || implementation == "python" {
-		// The Python builder preserves the declaration from ts.conf.
-		text := substMacroDeeply(env.string(envNotsTool), nil, env, nil, &moduleCommandExpansion)
+func (e *EmitContext) notsToolCommand(env Environment, resources []STR) notsToolCommand {
+	cmd := notsToolCommand{env: envVarsVCS, resources: resources}
+	env.resourceUses = &cmd.resources
+	text := substMacroDeeply(env.string(envNotsTool), nil, env, nil, &moduleCommandExpansion)
+	var rendered strings.Builder
+	var assignments map[string]string
+	end := 0
 
-		for ref := range macroRefs(text) {
-			if ref.flags&modInput == 0 {
-				continue
+	for ref := range macroRefs(text) {
+		rendered.WriteString(text[end:ref.start])
+		end = ref.end
+
+		switch {
+		case ref.flags&modEnv != 0:
+			value := ref.name
+			if !ref.raw {
+				value = env.string(internedEnv(value))
 			}
 
+			for _, assignment := range splitShellWords(env.expand(value)) {
+				if key, val, ok := strings.Cut(assignment, "="); ok && key != "" {
+					if assignments == nil {
+						assignments = make(map[string]string, len(envVarsVCS)+1)
+						for _, binding := range envVarsVCS {
+							assignments[binding.Name.string()] = binding.Value.string()
+						}
+					}
+
+					assignments[key] = val
+				}
+			}
+
+		case ref.flags&(modTool|modInput) != 0:
+			var literal [1]string
+			values := literal[:]
 			if ref.raw {
-				inputs = append(inputs, e.notsToolInput(env.expandVariableView(ref.name)))
-
-				continue
+				literal[0] = env.expandVariable(ref.name)
+			} else {
+				values = splitShellWords(env.expandVariableView(env.string(internedEnv(ref.name))))
 			}
 
-			for _, value := range splitShellWords(env.expandVariableView(env.string(internEnv(ref.name)))) {
-				inputs = append(inputs, e.notsToolInput(value))
+			for _, value := range values {
+				if value == "" {
+					continue
+				}
+
+				var file VFS
+
+				if ref.flags&modTool != 0 {
+					dir := strings.TrimPrefix(value, "$S/")
+					if rooted, ok := moduleRootedVFS(e.instance.Path.relString(), dir); ok {
+						dir = rooted.relString()
+					}
+
+					producer, tool := e.tool(internArg(cleanRel(dir)))
+					cmd.toolRefs = append(cmd.toolRefs, producer)
+					cmd.toolPaths = append(cmd.toolPaths, tool)
+					file = tool
+				} else {
+					file = e.notsToolInput(value)
+					cmd.inputs = append(cmd.inputs, file)
+				}
+
+				if ref.flags&modHide == 0 {
+					rendered.WriteString(strconv.Quote(file.string()))
+					if len(values) > 1 {
+						rendered.WriteByte(' ')
+					}
+				}
 			}
+
+		case ref.flags&modHide == 0:
+			rendered.WriteString(env.expand(text[ref.start:ref.end]))
 		}
-
-		return inputs
 	}
 
-	// _NOTS_TOOL_CONFIGURE declares these on the tool invocation shared by
-	// preparation and archive commands. The catalogs are read at configure time.
-	if policy != 0 {
-		inputs = append(inputs, policy)
+	rendered.WriteString(text[end:])
+	cmd.args = shellWordANYs(rendered.String())
+
+	if assignments != nil {
+		cmd.env = e.ctx.na.envList(sortedEnvVars(assignments)...)
 	}
 
-	if implementation == "typescript" && !env.is(envNotsBootstrapTypescript, strYes) && e.notsToolDir(env) == argNotsBootstrapDir {
-		return inputs
-	}
-
-	archiver := e.notsResource(notsRootDir+"/bsdtar", "BSDTAR")
-	na := e.ctx.na
-	envSize := len(cmd.Env) + 1
-	cmdEnv := na.envs.alloc(envSize)[:envSize:envSize]
-	copy(cmdEnv, cmd.Env)
-	cmdEnv[envSize-1] = EnvVar{Name: envNotsBsdtarPath, Value: build(archiver.Value.relString(), "/bsdtar").any()}
-	na.envs.commit(envSize)
-	cmd.Env = EnvVars(cmdEnv)
-	cmd.Resources = resourceKeyUnion(cmd.Resources, []STR{archiver.FetchKey})
-	inputs = append(inputs, notsSettingsSchema)
-
-	if implementation == "" {
-		inputs = append(inputs, notsPnpmfile)
-	}
-
-	return inputs
+	return cmd
 }
 
 func notsHostTarballPlatform(env Environment) notsTarballPlatform {
@@ -121,10 +155,17 @@ func notsHostTarballPlatform(env Environment) notsTarballPlatform {
 }
 
 type notsProjectInputs struct {
-	files         []VFS
-	local, common map[string]any
-	hasHooks      bool
-	hasOverrides  bool
+	// Effective configuration inputs precede any additional local patches
+	// loaded directly by actions that install node_modules.
+	files          []VFS
+	local, common  map[string]any
+	effectiveCount int
+	hasHooks       bool
+	hasOverrides   bool
+}
+
+func (c notsProjectInputs) effectiveFiles() []VFS {
+	return c.files[:c.effectiveCount]
 }
 
 func (pm *IncludeParserManager) notsProjectInputs(dir string, pj map[string]any, policy VFS) notsProjectInputs {
@@ -153,41 +194,58 @@ func (pm *IncludeParserManager) notsProjectInputs(dir string, pj map[string]any,
 	// The effective configuration rebases each file relative to where it is
 	// declared. Local patches replace common patches for the same package.
 	localPatches := notsObject(local["patchedDependencies"])
-
-	for name, value := range notsObject(common["patchedDependencies"]) {
-		if _, overridden := localPatches[name]; !overridden {
-			result.files = append(result.files, sourceJoinClean(commonDir, notsString(value)))
-		}
-	}
-
-	for _, value := range localPatches {
-		result.files = append(result.files, sourceJoinClean(dir, notsString(value)))
-	}
-
+	commonPatches := notsObject(common["patchedDependencies"])
 	localHooks, _ := local["pnpmfile"].([]any)
 	commonHooks, _ := common["pnpmfile"].([]any)
+	overrides := len(notsObject(local["overrides"])) != 0 || len(notsObject(common["overrides"])) != 0
+	var types map[string]any
 
-	if len(localHooks)+len(commonHooks) > 0 && policy != 0 && policy.isSource() {
+	if (len(localPatches)+len(commonPatches)+len(localHooks)+len(commonHooks) > 0 || overrides) && policy != 0 && policy.isSource() {
 		pnpm := notsObject(pm.notsYAML(policy.relString())["pnpm"])
-		types := notsObject(pnpm["supportedCustomSettings"])
+		types = notsObject(pnpm["supportedCustomSettings"])
+	}
 
-		if types["pnpmfile"] == "string-list" {
-			result.hasHooks = true
+	patchSetting := types == nil || types["patchedDependencies"] == "patch-map"
 
-			for _, file := range commonHooks {
-				result.files = append(result.files, sourceJoinClean(commonDir, notsString(file)))
+	if patchSetting {
+		for name, value := range commonPatches {
+			if _, overridden := localPatches[name]; !overridden {
+				result.files = append(result.files, sourceJoinClean(commonDir, notsString(value)))
 			}
+		}
 
-			for _, file := range localHooks {
-				result.files = append(result.files, sourceJoinClean(dir, notsString(file)))
-			}
+		for _, value := range localPatches {
+			result.files = append(result.files, sourceJoinClean(dir, notsString(value)))
 		}
 	}
 
-	result.hasOverrides = len(notsObject(local["overrides"])) != 0 || len(notsObject(common["overrides"])) != 0
+	if len(localHooks)+len(commonHooks) > 0 && types["pnpmfile"] == "string-list" {
+		result.hasHooks = true
+
+		for _, file := range commonHooks {
+			result.files = append(result.files, sourceJoinClean(commonDir, notsString(file)))
+		}
+
+		for _, file := range localHooks {
+			result.files = append(result.files, sourceJoinClean(dir, notsString(file)))
+		}
+	}
+
+	result.hasOverrides = overrides && (types == nil || types["overrides"] == "dependency-map")
 	result.local, result.common = local, common
 	slices.SortFunc(result.files, vfsCompare)
 	result.files = slices.Compact(result.files)
+	result.effectiveCount = len(result.files)
+
+	if !patchSetting {
+		for _, value := range localPatches {
+			result.files = append(result.files, sourceJoinClean(dir, notsString(value)))
+		}
+
+		local := result.files[result.effectiveCount:]
+		slices.SortFunc(local, vfsCompare)
+		result.files = result.files[:result.effectiveCount+len(slices.Compact(local))]
+	}
 
 	return result
 }

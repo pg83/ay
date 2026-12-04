@@ -63,14 +63,13 @@ func expandTestEnvValue(value string, env Environment) string {
 	return value
 }
 
-func applyTestMacro(v UnknownStmt, d *ModuleData, env Environment) bool {
+func applyTestMacro(v UnknownStmt, t *TestMeta, env Environment) bool {
 	switch v.Name {
 	case tokDockerImage, tokRun, tokSize, tokTimeout, tokTestCwd, tokData, tokDataFiles, tokExplicitData, tokDepends, tokUseRecipe, tokTag, tokEnv, tokNoDoctests, tokConftestLoadPolicyLocal, tokConftestLoadPolicyLegacyGlobal, tokRequirements, tokForkTests, tokForkSubtests, tokForkTestFiles, tokSplitFactor, tokBenchmarkOpts, tokFuzzOpts, tokFuzzDicts:
 	default:
 		return false
 	}
 
-	t := &d.test
 	args := anyStrs(v.Args)
 	value := strings.Join(args, " ")
 

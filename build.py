@@ -146,6 +146,7 @@ GO_MODULE_FILES = [
     *build.glob("$(S)/*.s"),
     "$(S)/go.mod",
     "$(S)/go.sum",
+    "$(S)/nots_dart.py",
     "$(S)/perf_darts_data.txt",
 ]
 

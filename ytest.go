@@ -1306,14 +1306,18 @@ func testRequirementsOf(entries []string) map[string]string {
 	return out
 }
 
-func testRecipes(recipes []string) string {
+const testRecipeDelimiter = `"USE_RECIPE_DELIM"`
+
+func testRecipeValue(recipes []string) string {
 	if len(recipes) == 0 {
 		return ""
 	}
 
-	value := strings.TrimSpace(strings.Join(recipes, ` "USE_RECIPE_DELIM" `) + ` "USE_RECIPE_DELIM"`)
+	return strings.TrimSpace(strings.Join(recipes, " "+testRecipeDelimiter+" ") + " " + testRecipeDelimiter)
+}
 
-	return base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(value, `"USE_RECIPE_DELIM"`, "\n")))
+func testRecipes(recipes []string) string {
+	return base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(testRecipeValue(recipes), testRecipeDelimiter, "\n")))
 }
 
 func testFlags(mf *MakeFlags) []string {

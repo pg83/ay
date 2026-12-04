@@ -120,6 +120,7 @@ var pluginMacroNames = map[STR]bool{
 	internStr("_SET_APPEND_WITH_DIRECTIVE"):                 true,
 	internStr("_SET_TS_TEST_FOR_VARS"):                      true,
 	internStr("_TS_CHECK_CONFIGURE"):                        true,
+	strNotsToolConfigure:                                    true,
 	internStr("_TS_CHECK_PREPARE_DEPS_CONFIGURE"):           true,
 	strTsConfError:                                          true,
 	internStr("_TS_FILES"):                                  true,

@@ -75,19 +75,24 @@ func notsFilterFiles(files []VFS, dir string, excludes []string) []VFS {
 	return out
 }
 
-func (e *EmitContext) notsSuite(name string, globals []ResourceDecl, addSource bool) *TestSuite {
+func (e *EmitContext) notsSuite(name string, globals []ResourceDecl, meta TestMeta) *TestSuite {
 	nameID := internStr(name)
 	s := &TestSuite{p: e.instance.Platform, projectPath: e.instance.Path.rel(), name: nameID, testType: nameID, ciType: strTest, globals: globals, noCleanEnvironment: true}
 
-	s.applyTestMeta(e.d.test, addSource)
+	s.applyTestMeta(meta, false)
 	s.split = 1
 
 	return s
 }
 
-func (e *EmitContext) notsSuiteDependencies(target string) []NodeRef {
+func (e *EmitContext) notsSuiteDependencies(target string, legacyRecipeTool bool) []NodeRef {
 	prepare := e.codegen.use(build(target, "/package.json"))
-	refs := []NodeRef{prepare.ProducerRef, prepare.nots().ToolRef}
+	refs := []NodeRef{prepare.ProducerRef}
+
+	if legacyRecipeTool {
+		refs = append(refs, prepare.nots().ToolRefs...)
+	}
+
 	pj := e.ctx.parsers.notsJSON(target + "/package.json")
 
 	for _, peer := range e.ctx.parsers.notsPeers(target, pj) {
@@ -120,24 +125,25 @@ func (e *EmitContext) notsSuiteDependencies(target string) []NodeRef {
 func notsRecipeArgs(args []ANY, globals []ResourceDecl) string {
 	out := make([]string, len(args))
 
-	for i, word := range args {
-		arg := word.string()
-
-		for _, decl := range globals {
-			arg = strings.ReplaceAll(arg, decl.Value.string(), "$"+decl.GlobalVar.string())
-		}
-
-		arg = strings.ReplaceAll(strings.ReplaceAll(arg, "$(S)", "$ARCADIA_ROOT"), "$(B)", "$ARCADIA_BUILD_ROOT")
-		out[i] = arg
+	for i, arg := range args {
+		out[i] = notsRecipeArgument(arg.string(), globals)
 	}
 
 	return strings.Join(out, " ")
 }
 
-func (e *EmitContext) notsRecipes(target string, head []ANY, globals []ResourceDecl, extract, output, epilogue bool) string {
+func notsRecipeArgument(arg string, globals []ResourceDecl) string {
+	for _, decl := range globals {
+		arg = strings.ReplaceAll(arg, decl.Value.string(), "$"+decl.GlobalVar.string())
+	}
+
+	return strings.ReplaceAll(strings.ReplaceAll(arg, "$(S)", "$ARCADIA_ROOT"), "$(B)", "$ARCADIA_BUILD_ROOT")
+}
+
+func (e *EmitContext) notsRecipes(builder, target string, head []ANY, globals []ResourceDecl, extract, output, userFirst bool) string {
 	var recipes []string
 
-	if epilogue {
+	if userFirst {
 		recipes = append(recipes, e.d.test.recipes...)
 	}
 
@@ -155,16 +161,16 @@ func (e *EmitContext) notsRecipes(target string, head []ANY, globals []ResourceD
 			}
 		}
 
-		recipes = append(recipes, notsBuilderDir+"/builder extract-node-modules "+target+" "+layer+extra)
+		recipes = append(recipes, builder+" extract-node-modules "+target+" "+layer+extra)
 	} else {
-		recipes = append(recipes, notsBuilderDir+"/builder install-node-modules "+notsRecipeArgs(head, globals)+" --nm-bundle no --for-path "+target)
+		recipes = append(recipes, builder+" install-node-modules "+notsRecipeArgs(head, globals)+" --nm-bundle no --for-path "+target)
 	}
 
 	if output {
-		recipes = append(recipes, notsBuilderDir+"/builder extract-output-tars "+target)
+		recipes = append(recipes, builder+" extract-output-tars "+target)
 	}
 
-	if !epilogue {
+	if !userFirst {
 		recipes = append(recipes, e.d.test.recipes...)
 	}
 
@@ -173,6 +179,12 @@ func (e *EmitContext) notsRecipes(target string, head []ANY, globals []ResourceD
 
 func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, files []VFS, head []ANY, node string) []*TestSuite {
 	if !e.ctx.testMode || len(files) == 0 || len(e.d.nots.Checks) == 0 {
+		return nil
+	}
+
+	checks, globals := e.notsDartChecks(target, node, head, globals)
+
+	if len(checks) == 0 {
 		return nil
 	}
 
@@ -188,15 +200,9 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 
 	related = sortedUniqueByText(append(related, source(target, "/package.json").any()))
 
-	deps := e.notsSuiteDependencies(target)
+	deps := e.notsSuiteDependencies(target, false)
 
-	var ldEnv []string
-
-	if i := slices.Index(head, internStr("--ld-library-path").any()); i >= 0 && i+1 < len(head) {
-		ldEnv = []string{"LD_LIBRARY_PATH=" + head[i+1].string()}
-	}
-
-	for _, check := range e.d.nots.Checks {
+	for _, check := range checks {
 		kind, ciType := "test", "test"
 
 		if check.Lint {
@@ -204,9 +210,13 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 		}
 
 		name := "ts_" + kind + "_" + notsScriptName(check.Script)
-		s := e.notsSuite(name, globals, false)
+		s := e.notsSuite(name, globals, check.meta)
 
 		s.deps = slices.Clone(deps)
+
+		if check.recipeTool != 0 {
+			s.deps = append(s.deps, check.recipeTool)
+		}
 
 		if e.d.nots.Kind == tokTsTestFor && e.d.nots.DependsOnBuild {
 			s.depends = append(slices.Clone(s.depends), internStr(target))
@@ -221,14 +231,6 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 			s.size, s.timeout = strSmall, 60
 		}
 
-		if check.Lint {
-			s.env, s.tags, s.data, s.relatedPaths = nil, nil, nil, nil
-		}
-
-		if ldEnv != nil {
-			s.env = ldEnv
-		}
-
 		for key, value := range map[string]string{"cpu": "4", "ram": "16", "ram_disk": "4"} {
 			if _, exists := s.requirements[key]; !exists {
 				s.requirements[key] = value
@@ -236,7 +238,6 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 		}
 
 		s.relatedPaths = append(slices.Clone(related), sortedUniqueByText(s.relatedPaths)...)
-		s.recipes = e.notsRecipes(target, head, globals, e.d.nots.Hermetic, true, true)
 		s.runCmd = func(work string, _ TestChunk) []ANY {
 			args := []string{testToolHostPath, "run_ts_check", "--source-root", testSourceRoot, "--build-root", testBuildRoot, "--output-dir", work + "/testing_out_stuff", "--tracefile", work + "/ytest.report.trace", "--log-path", work + "/testing_out_stuff/ts-check.log", "--target_path", target, "--nodejs", node, "--script-name", check.Script}
 
@@ -275,6 +276,12 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 		return nil
 	}
 
+	prepare := e.codegen.lookup(build(target, "/package.json"))
+
+	if prepare == nil || prepare.nots() == nil {
+		return nil
+	}
+
 	c := e.d.nots
 	pj := e.ctx.parsers.notsJSON(target + "/package.json")
 	config := *c
@@ -302,14 +309,14 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 		name = "vitest"
 	}
 
-	s := e.notsSuite(name, globals, false)
+	s := e.notsSuite(name, globals, e.d.test)
 
-	s.deps = append(e.notsSuiteDependencies(target), ref)
+	s.deps = append(e.notsSuiteDependencies(target, true), ref)
 	s.runInputs = []VFS{e.instance.Path}
 	s.supportsCanonization = true
 	s.smoothShutdown = []string{"SIGUSR2"}
 	s.inputNames = []STR{internV(target, "/package.json")}
-	s.recipes = e.notsRecipes(target, head, globals, false, true, false)
+	s.recipes = e.notsRecipes(notsBuilderDir+"/builder", target, head, globals, false, true, false)
 
 	testConfig := name + ".config.js"
 
@@ -441,14 +448,14 @@ func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []A
 			}
 		}
 
-		s := e.notsSuite(check.name, state.Globals, false)
+		s := e.notsSuite(check.name, state.Globals, e.d.test)
 
 		s.ciType = strStyle
 		s.relatedPaths = sortedUniqueByText(append(related, source(path.Join(dir, check.config)).any(), source(dir, "/package.json").any()))
 		s.runInputs = []VFS{build(dir, "/package.json")}
-		s.deps = e.notsSuiteDependencies(dir)
+		s.deps = e.notsSuiteDependencies(dir, true)
 		s.runCwd = build(dir).string()
-		s.recipes = e.notsRecipes(dir, head, state.Globals, false, check.name == "ts_biome", true)
+		s.recipes = e.notsRecipes(notsBuilderDir+"/builder", dir, head, state.Globals, false, check.name == "ts_biome", true)
 		s.runCmd = func(work string, _ TestChunk) []ANY {
 			args := []string{testToolHostPath, "run_" + check.name, "--source-root", testSourceRoot, "--build-root", testBuildRoot}
 
