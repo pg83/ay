@@ -76,3 +76,20 @@ END()
                 args, = [cmd["cmd_args"] for cmd in node["cmds"] if "--mode" in cmd["cmd_args"]]
                 at = args.index("--mode")
                 self.assertEqual(args[at:], ["--mode", mode, "--order", first, "generated"])
+
+    def test_compact_comparison_selects_core_library_optimization(self):
+        self.write("ya.make", """LIBRARY()
+CFLAGS(-DE2E_CORE_OPTIMIZATION=${CORE_LIBS_OPTIMIZATION})
+SRCS(answer.c)
+END()
+""")
+        self.write("answer.c", "int answer(void) { return 42; }\n")
+
+        for flags, optimize in (((), "-O3"), (("-DDEBUG_CORE_LIBS=yes",), "-O0")):
+            with self.subTest(flags=flags):
+                node = self.node(self.graph(LINUX, *flags), "answer.c.o")
+                args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+                self.assertEqual(
+                    [arg for arg in args if arg.startswith("-DE2E_CORE_OPTIMIZATION=")],
+                    [f"-DE2E_CORE_OPTIMIZATION={optimize}"],
+                )
