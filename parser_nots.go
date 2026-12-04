@@ -296,13 +296,28 @@ func notsValidateIntegrity(rel, integrity string) {
 	}
 }
 
+var notsBase64Digits = func() [256]bool {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var digits [256]bool
+	for i := range len(alphabet) {
+		digits[alphabet[i]] = true
+	}
+	return digits
+}()
+
 // Match base64.b64decode's permissive mode without allocating decoded bytes.
 func notsBase64Valid(hash string) bool {
-	position, padding := 0, 0
-	for i := 0; i < len(hash); i++ {
+	i := 0
+	for i < len(hash) && notsBase64Digits[hash[i]] {
+		i++
+	}
+
+	// Only the suffix starting at the first non-alphabet byte can affect padding.
+	position, padding := i%4, 0
+	for ; i < len(hash); i++ {
 		b := hash[i]
 		switch {
-		case b >= 'A' && b <= 'Z', b >= 'a' && b <= 'z', b >= '0' && b <= '9', b == '+', b == '/':
+		case notsBase64Digits[b]:
 			position = (position + 1) % 4
 			padding = 0
 		case b == '=':
