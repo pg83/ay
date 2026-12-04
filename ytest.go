@@ -77,7 +77,8 @@ type TestOpts struct {
 	commonEnvVarsDone  bool
 	contextRef         NodeRef
 
-	dirOutputsInNodes bool
+	dirOutputsInNodes     bool
+	stripIdleBuildResults bool
 }
 
 func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
@@ -103,6 +104,12 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 		descriptor:   testPlatformDescriptor(mf),
 		context:      testContextLines(mf),
 		contextReqs:  &Requirements{Network: nwRestricted},
+	}
+
+	opts.stripIdleBuildResults = true
+
+	if v, ok := os.LookupEnv("YA_STRIP_IDLE_BUILD_RESULTS"); ok {
+		opts.stripIdleBuildResults = envEnabled(v)
 	}
 
 	opts.dirOutputsInNodes = yaConf["dir_outputs_in_nodes"] == true
@@ -550,6 +557,10 @@ func (ctx *GenCtx) testContext() NodeRef {
 }
 
 func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
+	if ctx.tests.stripIdleBuildResults && !ctx.testSuiteSelected(s) {
+		return
+	}
+
 	var execDirs []string
 
 	python := s.testType == strPytest || s.testType == strPy3test || s.testType == strExectest
@@ -572,8 +583,9 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 		s.dependencyProjects = append(s.dependencyProjects, dep.source())
 
 		published := !ctx.targetDirs[dep]
+		closure := ctx.testBuildDependencies(dep)
 
-		for _, dependency := range ctx.runtimeTestDependencies(dep) {
+		for _, dependency := range closure.artifacts {
 			instance, res := dependency.instance, dependency.result
 			output := testDependencyOutput(res)
 			reg := ctx.scannerFor(instance).codegen
@@ -592,11 +604,10 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 			if s.testType == strExectest {
 				execDirs = append(execDirs, testExecDependencyDir(output.relString()))
 			}
+		}
 
-			if python {
-				ctx.testWalkEpoch++
-				s.pytestOutputDirs = ctx.runtimeTestOutputDirs(dependency, s.pytestOutputDirs)
-			}
+		if python {
+			s.pytestOutputDirs = append(s.pytestOutputDirs, closure.outputDirs...)
 		}
 	}
 

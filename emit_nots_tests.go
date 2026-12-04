@@ -318,7 +318,7 @@ func (e *EmitContext) notsForSuites(target string, ref NodeRef, globals []Resour
 	s := e.notsSuite(name, globals, e.d.test)
 
 	peers := e.notsSuitePeers(target)
-	e.ctx.recordConfiguration(e.instance, nil, internStrs(peers))
+	e.ctx.recordConfiguration(e.instance, nil, nil, internStrs(peers))
 	s.deps = append(e.notsSuiteDependencies(target, peers, true), ref)
 	s.runInputs = []VFS{e.instance.Path}
 	s.supportsCanonization = true
@@ -459,7 +459,7 @@ func (e *EmitContext) notsLegacyStyles(dir string, state *NotsPrepared, head []A
 
 		if deps == nil {
 			peers := e.notsSuitePeers(dir)
-			e.ctx.recordConfiguration(e.instance, nil, internStrs(peers))
+			e.ctx.recordConfiguration(e.instance, nil, nil, internStrs(peers))
 			deps = e.notsSuiteDependencies(dir, peers, true)
 		}
 		s := e.notsSuite(check.name, state.Globals, e.d.test)

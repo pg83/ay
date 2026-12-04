@@ -1,10 +1,18 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"path"
+)
 
 type TestBuildDependency struct {
 	instance ModuleInstance
 	result   *ModuleEmitResult
+}
+
+type testDependencyClosure struct {
+	artifacts  []TestBuildDependency
+	outputDirs []string
 }
 
 func (ctx *GenCtx) testDependencyInstances(dir STR) []ModuleInstance {
@@ -166,7 +174,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 	return selected
 }
 
-func (ctx *GenCtx) testBuildDependencies(dir STR) []TestBuildDependency {
+func (ctx *GenCtx) testBuildDependencies(dir STR) testDependencyClosure {
 	if dependencies, ok := ctx.dependencyBuilds[dir]; ok {
 		return dependencies
 	}
@@ -174,7 +182,7 @@ func (ctx *GenCtx) testBuildDependencies(dir STR) []TestBuildDependency {
 	dependencies := ctx.buildTestDependencies(dir)
 
 	if ctx.dependencyBuilds == nil {
-		ctx.dependencyBuilds = map[STR][]TestBuildDependency{}
+		ctx.dependencyBuilds = map[STR]testDependencyClosure{}
 	}
 
 	ctx.dependencyBuilds[dir] = dependencies
@@ -182,7 +190,7 @@ func (ctx *GenCtx) testBuildDependencies(dir STR) []TestBuildDependency {
 	return dependencies
 }
 
-func (ctx *GenCtx) buildTestDependencies(dir STR) []TestBuildDependency {
+func (ctx *GenCtx) buildTestDependencies(dir STR) testDependencyClosure {
 	var dependencies []TestBuildDependency
 
 	final := false
@@ -197,67 +205,134 @@ func (ctx *GenCtx) buildTestDependencies(dir STR) []TestBuildDependency {
 	if len(dependencies) == 0 || len(dependencies) > 1 && !final {
 		ctx.onWarn(Warn{Kind: WarnBadMacroArgs, Message: fmt.Sprintf("DEPENDS(%s): directory has no selected module or multiple modules without a final target", dir.string())})
 
-		return nil
+		return testDependencyClosure{}
 	}
 
-	seen := map[*ModuleEmitResult]bool{}
-	publish := !ctx.targetDirs[dir]
+	use := testDependencyRuntime
+
+	if !ctx.targetDirs[dir] {
+		use |= testDependencyPublish
+	}
+
+	collector := testDependencyCollector{
+		ctx:     ctx,
+		visited: map[*ModuleEmitResult]testDependencyUse{},
+	}
 
 	for _, dependency := range dependencies {
-		ctx.testDependencyClosure(dependency, seen, true, publish)
+		collector.visit(dependency, use, true, true)
 	}
 
-	return dependencies
+	collector.closure.artifacts = sortTestDependencyArtifacts(collector.closure.artifacts)
+
+	return collector.closure
 }
 
-func (ctx *GenCtx) testDependencyClosure(dependency TestBuildDependency, seen map[*ModuleEmitResult]bool, root, publish bool) {
-	instance, result := dependency.instance, dependency.result
+type testDependencyUse uint8
 
-	if seen[result] {
-		return
-	}
+const (
+	testDependencyPublish testDependencyUse = 1 << iota
+	testDependencyRuntime
+	testDependencyOutputDir
+)
 
-	result.testDependencyModule.peers = nil
+type testDependencyCollector struct {
+	ctx             *GenCtx
+	closure         testDependencyClosure
+	visited         map[*ModuleEmitResult]testDependencyUse
+	expandedManaged map[*JavaModule]testDependencyUse
+}
 
-	if publish {
-		for _, ref := range ctx.moduleResultRefs(instance, result) {
-			ctx.emit.result(ref)
+func (c *testDependencyCollector) visit(dependency TestBuildDependency, use testDependencyUse, root, expandManaged bool) {
+	result := dependency.result
+	module := c.ctx.runtimeTestDependencyModule(dependency)
+	seen := c.visited[result]
+
+	if use&^seen&testDependencyPublish != 0 && !module.fake {
+		for _, ref := range c.ctx.moduleResultRefs(dependency.instance, result) {
+			c.ctx.emit.result(ref)
 		}
 	}
-
-	module := ctx.runtimeTestDependencyModule(dependency)
 
 	if root && module.multimodule && module.bundle && !module.final {
 		return
 	}
 
-	seen[result] = true
+	output := testDependencyOutput(result)
+
+	if use&testDependencyRuntime != 0 && (!root || !module.multimodule || module.final) && !module.fake && output != 0 {
+		if seen&testDependencyRuntime == 0 {
+			c.closure.artifacts = append(c.closure.artifacts, dependency)
+		}
+
+		use |= testDependencyOutputDir
+	}
+
+	if use&^seen&testDependencyOutputDir != 0 && module.sharedObject && output != 0 {
+		c.closure.outputDirs = append(c.closure.outputDirs, path.Dir(output.string()))
+	}
+
+	c.visited[result] = seen | use
+
+	if !module.bundle || !module.includePeers {
+		use &^= testDependencyRuntime
+	}
+
+	if !module.unrollBundle || module.sharedObject {
+		use &^= testDependencyOutputDir
+	}
+
+	pending := use &^ seen
 
 	if jm := result.java; jm != nil {
-		for peer := range ctx.javaManagedPeersClosure(jm) {
-			if peer.java != nil {
-				dependency := TestBuildDependency{peer.java.instance, peer.java.result}
-
-				result.testDependencyModule.peers = append(result.testDependencyModule.peers, dependency)
-				ctx.testDependencyClosure(dependency, seen, false, publish)
-			} else if peer.foreign != nil {
-				result.testDependencyModule.peers = append(result.testDependencyModule.peers,
-					TestBuildDependency{peer.foreign.testDependencyModule.instance, peer.foreign})
-			}
-		}
-
-		for _, peer := range jm.unmanageable {
-			result.testDependencyModule.peers = append(result.testDependencyModule.peers,
-				TestBuildDependency{peer.res.testDependencyModule.instance, peer.res})
-		}
+		c.visitJavaPeers(jm, use, pending, expandManaged)
 
 		return
 	}
 
-	for _, peer := range module.peerInstances {
-		dependency := TestBuildDependency{peer, genModule(ctx, peer)}
+	if pending == 0 {
+		return
+	}
 
-		result.testDependencyModule.peers = append(result.testDependencyModule.peers, dependency)
-		ctx.testDependencyClosure(dependency, seen, false, publish)
+	for _, peer := range module.peerInstances {
+		c.visit(TestBuildDependency{peer, genModule(c.ctx, peer)}, pending, false, true)
+	}
+}
+
+func (c *testDependencyCollector) visitJavaPeers(jm *JavaModule, use, pending testDependencyUse, expandManaged bool) {
+	if jm.manageable {
+		// Managed entries already use this root's versions and exclusions. A
+		// module reached later through an independent edge can still expand.
+		expand := use &^ c.expandedManaged[jm]
+
+		if expandManaged && expand != 0 {
+			if c.expandedManaged == nil {
+				c.expandedManaged = map[*JavaModule]testDependencyUse{}
+			}
+
+			c.expandedManaged[jm] |= expand
+
+			for peer := range c.ctx.javaManagedPeersClosure(jm) {
+				if peer.java != nil {
+					c.visit(TestBuildDependency{peer.java.instance, peer.java.result}, expand, false, false)
+				} else if native := expand &^ testDependencyPublish; native != 0 {
+					c.visit(TestBuildDependency{peer.foreign.testDependencyModule.instance, peer.foreign}, native, false, true)
+				}
+			}
+		}
+	} else if pending != 0 {
+		for _, peer := range jm.managedPeers {
+			c.visit(TestBuildDependency{peer.instance, peer.result}, pending, false, true)
+		}
+	}
+
+	// Unmanageable peers attach directly to the configured Java module. The
+	// consumed ones are included in its managed list and remain eligible here.
+	if native := pending &^ testDependencyPublish; native != 0 {
+		for _, peer := range jm.unmanageable {
+			if !jm.consumesUnmanageable() || javaForeignFileName(peer) != 0 {
+				c.visit(TestBuildDependency{peer.res.testDependencyModule.instance, peer.res}, native, false, true)
+			}
+		}
 	}
 }

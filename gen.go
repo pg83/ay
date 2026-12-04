@@ -184,7 +184,6 @@ type ModuleEmitResult struct {
 	blacklistRule                   STR
 	inIsolated                      bool
 	finishSeq                       uint32
-	testWalkEpoch                   uint32
 	discoverEpoch                   uint32
 }
 
@@ -198,7 +197,7 @@ type GenCtx struct {
 	varMacroStmtCache   map[varMacroKey][]Stmt
 	dirs                DirEvaluations
 	dependencyInstances map[STR][]ModuleInstance
-	dependencyBuilds    map[STR][]TestBuildDependency
+	dependencyBuilds    map[STR]testDependencyClosure
 	configuration       ConfigurationDependencies
 	fs                  *Tree
 	parsers             *IncludeParserManager
@@ -269,7 +268,6 @@ type GenCtx struct {
 	goEnvMemo           map[[2]STR]EnvVars
 	goLint              *goLintPolicy
 	goImportDirs        map[goImportKey]STR
-	testWalkEpoch       uint32
 	canonicalResources  map[STR][]string
 	javaSetVars         SetVars
 	frameSerial         uint32
@@ -1798,9 +1796,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		throwFmt("gen: %s: You are using deprecated Python2-only code (SANDBOX_TASK). Please consider rewriting to 2/3-compatible code.", instance.Path.relString())
 	}
 
-	configurationDepends := append(slices.Clone(d.test.depends), d.configurationDepends...)
-
-	ctx.recordConfiguration(instance, d.recurses, configurationDepends)
+	ctx.recordConfiguration(instance, d.recurses, d.test.depends, d.configurationDepends)
 
 	defer func() {
 		if result != nil {
@@ -3669,7 +3665,7 @@ func (ctx *GenCtx) discoverDir(dir VFS) *DirEvaluation {
 			instance = next
 		}
 
-		ctx.recordConfiguration(instance, evaluation.recurses, nil)
+		ctx.recordConfiguration(instance, evaluation.recurses, nil, nil)
 	}
 
 	return evaluation

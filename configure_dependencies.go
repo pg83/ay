@@ -14,8 +14,9 @@ var partitionedRecurses = map[TOK]TOK{
 }
 
 type ConfigurationDependency struct {
-	from VFS
-	to   STR
+	from     VFS
+	to       STR
+	testOnly bool
 }
 
 type ConfigurationDependencies struct {
@@ -85,7 +86,7 @@ func (d *ModuleData) recordRecurse(ctx *GenCtx, modulePath string, stmt UnknownS
 	}
 }
 
-func (ctx *GenCtx) recordConfiguration(instance ModuleInstance, recurses []VFS, depends []STR) {
+func (ctx *GenCtx) recordConfiguration(instance ModuleInstance, recurses []VFS, testDepends, depends []STR) {
 	if instance.Platform == ctx.host || !instance.Platform.ifEnv.bool(envTraverseDepends) {
 		return
 	}
@@ -100,8 +101,12 @@ func (ctx *GenCtx) recordConfiguration(instance ModuleInstance, recurses []VFS, 
 		configuration.recurses[instance.Path] = append(configuration.recurses[instance.Path], recurses...)
 	}
 
+	for _, dir := range testDepends {
+		configuration.depends = append(configuration.depends, ConfigurationDependency{instance.Path, dir, true})
+	}
+
 	for _, dir := range depends {
-		configuration.depends = append(configuration.depends, ConfigurationDependency{instance.Path, dir})
+		configuration.depends = append(configuration.depends, ConfigurationDependency{instance.Path, dir, false})
 	}
 }
 
@@ -161,6 +166,11 @@ func (ctx *GenCtx) configureDependencies() {
 
 		if msg := ctx.dependsMultimoduleError(dependency.to); msg != "" {
 			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dependency.from.relString()), Error: msg})
+		}
+
+		// With idle results stripped, publish suite dependencies during test selection.
+		if dependency.testOnly && ctx.tests != nil && ctx.tests.stripIdleBuildResults {
+			continue
 		}
 
 		if ctx.peerTests || ctx.rootPaths[dependency.from] {
