@@ -10,15 +10,27 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-var jsonFact = newFact("json", 1, func(_ string, data [][]byte, w *FactWriter) {
+type JSONFactError struct {
+	message string
+	python  string
+}
+
+func (e JSONFactError) Error() string { return e.message }
+
+var jsonFact = newFact("json", 2, func(_ string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
 	var v any
 
-	if !extractFailure(w, func() { throw(json.Unmarshal(concatChunks(data), &v)) }) {
-		encodeDoc(w, v)
+	if extractFailure(w, func() { throw(json.Unmarshal(text, &v)) }) {
+		w.text(pyJSONErrorMessage(text))
+
+		return
 	}
+
+	encodeDoc(w, v)
 }, func(r *FactReader, _ string) ParsedJSON {
 	if r.int() != 0 {
-		return ParsedJSON{Error: exceptionf("%s", r.text())}
+		return ParsedJSON{Error: newException(JSONFactError{message: r.text(), python: r.text()})}
 	}
 
 	return ParsedJSON{Value: decodeDoc(r)}

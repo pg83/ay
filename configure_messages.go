@@ -822,25 +822,33 @@ type pyJSONScanner struct {
 }
 
 func pyJSONDecodeError(data []byte) string {
+	if msg := pyJSONErrorMessage(data); msg != "" {
+		return "JSONDecodeError(" + pyRepr(msg) + ")"
+	}
+
+	return ""
+}
+
+func pyJSONErrorMessage(data []byte) string {
 	p := &pyJSONScanner{s: []rune(string(data))}
 
 	if len(p.s) > 0 && p.s[0] == '\ufeff' {
-		return p.repr("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
+		return p.message("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
 	}
 
 	end, ok := p.value(p.ws(0))
 
 	switch {
 	case !ok:
-		return p.repr(p.msg, p.pos)
+		return p.message(p.msg, p.pos)
 	case p.ws(end) != len(p.s):
-		return p.repr("Extra data", p.ws(end))
+		return p.message("Extra data", p.ws(end))
 	}
 
 	return ""
 }
 
-func (p *pyJSONScanner) repr(msg string, pos int) string {
+func (p *pyJSONScanner) message(msg string, pos int) string {
 	line, col := 1, pos+1
 
 	for i, r := range p.s[:pos] {
@@ -849,7 +857,7 @@ func (p *pyJSONScanner) repr(msg string, pos int) string {
 		}
 	}
 
-	return "JSONDecodeError(" + pyRepr(fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)) + ")"
+	return fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)
 }
 
 func (p *pyJSONScanner) fail(msg string, pos int) (int, bool) {

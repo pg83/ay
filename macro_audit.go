@@ -30,15 +30,15 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 	tokIncludeTags: {},
 	tokOnlyTags:    {},
 
-	tokDeclareInDirs: {},
-	tokCopy:          {},
-	tokLargeFiles:    {},
+	tokDeclareInDirs:     {},
+	tokCopy:              {},
+	tokLargeFiles:        {},
+	tokYaToolsConfPlugin: {},
 
 	tokArchiveAsm: {},
 
 	// These macros validate their arguments against the configured signature.
 	tokGenerateImplib: {},
-	tokYaToolsConf:    {},
 
 	tokTaskletReg:    {},
 	tokTaskletRegExt: {},

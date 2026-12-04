@@ -21,7 +21,6 @@ var rawReadFuncs = map[string]bool{
 	"loadLicenseConf":         true,
 	"mergeToolchainFiles":     true,
 	"peerPolicies":            true,
-	"readJSONObject":          true,
 	"readLocalYmake":          true,
 	"readYaConf":              true,
 	"readYaConfToolchains":    true,

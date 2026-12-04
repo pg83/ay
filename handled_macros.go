@@ -192,7 +192,7 @@ var handledMacroTokens = map[TOK]bool{
 	tokUsrvStyleJSON:                        true,
 	tokUsrvStyleYAML:                        true,
 	tokWithKotlinGrpc:                       true,
-	tokYaToolsConf:                          true,
+	tokYaToolsConfPlugin:                    true,
 	tokYmapsSproto:                          true,
 	tokYtOrmProtoYson:                       true,
 }

@@ -378,7 +378,7 @@ var tokName = [...]STR{
 	tokDockerImage:                              kwDOCKER_IMAGE,
 	tokSdcUnion:                                 internStr("SDC_UNION"),
 	tokSdcInstall:                               internStr("SDC_INSTALL"),
-	tokYaToolsConf:                              internStr("YA_TOOLS_CONF"),
+	tokYaToolsConfPlugin:                        internStr("_YA_TOOLS_CONF"),
 	tokLinkerScript:                             internStr("LINKER_SCRIPT"),
 	tokSdcResourceInfo:                          internStr("SDC_RESOURCE_INFO"),
 	tokSdcSbResourceInfo:                        internStr("SDC_SB_RESOURCE_INFO"),
@@ -795,7 +795,7 @@ const (
 	tokDockerImage
 	tokSdcUnion
 	tokSdcInstall
-	tokYaToolsConf
+	tokYaToolsConfPlugin
 	tokLinkerScript
 	tokSdcResourceInfo
 	tokSdcSbResourceInfo

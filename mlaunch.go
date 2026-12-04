@@ -97,7 +97,7 @@ func setupMlaunchModule(stmt *ModuleStmt, module string, language Language, env 
 		peer(std+"/fmt", std+"/sort", "sdg/sdc/ros/configuration/golaunch")
 	case tokMlaunchPipeline:
 		d.moduleVariants = 1<<LangCPP | 1<<LangGo | 1<<LangPackage
-		applyUnknownStmt(nil, nil, module, UnknownStmt{Name: tokUseSdcMeta}, d, env, nil)
+		applyUnknownStmt(nil, module, UnknownStmt{Name: tokUseSdcMeta}, d, env, nil)
 
 		switch language {
 		case LangGo:

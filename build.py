@@ -151,6 +151,7 @@ GO_MODULE_FILES = [
     "$(S)/nots_lockfile_contract.py",
     "$(S)/python_import_checks.py",
     "$(S)/perf_darts_data.txt",
+    "$(S)/ya_tools_conf.py",
 ]
 
 GO_INPUTS = [
