@@ -243,7 +243,7 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 			if tool, _ := s.moduleByRef.get(ref); tool != nil {
 				for _, include := range tool.InducedDeps {
 					if usesCppInducedType(bucket, include.Type) {
-						appendDirective(include.Include)
+						appendPath(include.Include.target.vfs())
 					}
 				}
 			}
@@ -707,7 +707,8 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 
 		for _, include := range tool.InducedDeps {
 			if usesCppInducedType(bucket, include.Type) {
-				out = sc.resolve(out, vfsPath, incDir, include.Include)
+				// INDUCED_DEPS on a tool is resolved when the module is collected.
+				out = append(out, include.Include.target.vfs())
 			}
 		}
 	}
