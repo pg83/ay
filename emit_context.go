@@ -626,15 +626,25 @@ func (e *EmitContext) resStr2(a, b string) string {
 }
 
 func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
-	for i := range e.actionArchiveInputs {
-		input := &e.actionArchiveInputs[i]
-		if input.path == out && input.ref == ref {
-			// An object producer can attach source metadata to its registered output.
-			input.meta = meta
-			return
+	if e.archiveAction {
+		for i := range e.actionArchiveInputs {
+			input := &e.actionArchiveInputs[i]
+			if input.path == out && input.ref == ref {
+				// An object producer can attach source metadata to its registered output.
+				input.meta = meta
+				return
+			}
 		}
+		if e.archiveInputExts.accepts(out) {
+			e.collectArchiveInput(out, ref, meta)
+		}
+		return
 	}
 
+	e.appendObject(ref, out, meta)
+}
+
+func (e *EmitContext) appendObject(ref NodeRef, out VFS, meta SrcMeta) {
 	if isPythonProtoModule(e.d) && meta.Global {
 		if e.objcopyRes == nil {
 			e.objcopyRes = &ObjcopyEmitResult{}

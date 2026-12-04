@@ -269,7 +269,7 @@ func (e *EmitContext) collectArchiveInput(input VFS, ref NodeRef, meta SrcMeta) 
 		return
 	}
 
-	e.collectObj(ref, input, meta)
+	e.appendObject(ref, input, meta)
 }
 
 func (e *EmitContext) addModuleGlobalInput(input VFS) {
