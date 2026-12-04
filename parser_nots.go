@@ -243,8 +243,8 @@ func (pm *IncludeParserManager) notsTarballs(rel string, policy VFS, platform no
 			}
 
 			var pkg NotsPackage
-			if tarball := entry.tarball.string(); tarball != "" && !registryOnly {
-				pkg = notsLegacyTarball(rel, tarball)
+			if !registryOnly && !entry.tarball.isEmpty() {
+				pkg = pm.notsLegacyTarball(rel, entry.tarball)
 			} else {
 				id := name
 				if doc.header.version == "6.0" {
@@ -329,7 +329,28 @@ func notsBase64Valid(hash string) bool {
 	return position == 0 || position >= 2 && position+padding >= 4
 }
 
-func notsLegacyTarball(rel, tarball string) NotsPackage {
+const notsLegacyURLCacheSize = 1 << 12
+
+type notsLegacyURL struct {
+	key STR
+	pkg NotsPackage
+}
+
+func (pm *IncludeParserManager) notsLegacyTarball(rel string, tarball STR) NotsPackage {
+	if pm.notsLegacyURLs == nil {
+		pm.notsLegacyURLs = new([notsLegacyURLCacheSize]notsLegacyURL)
+	}
+
+	cached := &pm.notsLegacyURLs[uint32(tarball)&(notsLegacyURLCacheSize-1)]
+	if cached.key != tarball {
+		// Cache successful parses by URL, so errors retain the current lockfile's path.
+		pkg := parseNotsLegacyTarball(rel, tarball.string())
+		*cached = notsLegacyURL{key: tarball, pkg: pkg}
+	}
+	return cached.pkg
+}
+
+func parseNotsLegacyTarball(rel, tarball string) NotsPackage {
 	tarball, _, _ = strings.Cut(tarball, "?")
 	if strings.HasPrefix(tarball, "file:") {
 		throwFmt("%s: tarball cannot point to a file: %s", rel, tarball)

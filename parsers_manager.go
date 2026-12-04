@@ -106,6 +106,7 @@ func newSharedParseCache() *SharedParseCache {
 type IncludeParserManager struct {
 	fs              *Tree
 	cache           *SharedParseCache
+	notsLegacyURLs  *[notsLegacyURLCacheSize]notsLegacyURL
 	scanConfigs     map[uint64]*ScanConfig
 	scanConfigCount uint32
 	addinclIndex    DenseMap[STR, []VFS]
