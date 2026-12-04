@@ -1,6 +1,10 @@
 from tst.make.lib import MakeTest
 
 
+YQL_CONFIG = "build/conf/project_specific/yql_udf.conf"
+FAT_DECLARATION = "module YQL_INTERNALIZED_LIBRARY_FAT: FAT_OBJECT {"
+
+
 def command_args(node, script):
     commands = (
         [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in cmd["cmd_args"]]
@@ -11,6 +15,13 @@ def command_args(node, script):
 
 
 class YqlInternalizedLibraryTest(MakeTest):
+    def configure(self, *replacements):
+        source = (self.root / YQL_CONFIG).read_text()
+        for old, new in replacements:
+            self.assertEqual(source.count(old), 1, old)
+            source = source.replace(old, new)
+        self.write_tree(YQL_CONFIG, source)
+
     def library(self, name, extra=""):
         self.write(f"{name}/ya.make", f"LIBRARY({name})\nSRCS({name}.cpp)\n{extra}END()\n")
         self.write(f"{name}/{name}.cpp", f"int {name}() {{ return 1; }}\n")
@@ -34,6 +45,20 @@ END()
         for producer in producers:
             self.assertIn(producer["uid"], node["deps"])
             self.assertIn(producer["outputs"][0], node["inputs"])
+
+    def fat_library(self, declaration="YQL_INTERNALIZED_LIBRARY_FAT"):
+        self.write("fat/ya.make", f"""{declaration}(abi)
+YQL_EXPORT_SYMBOLS(first second)
+SRCS(abi.cpp)
+PEERDIR({self.project_name}/leaf)
+END()
+""")
+        self.write("fat/abi.cpp", 'extern "C" void first() {}\n')
+        self.library("leaf")
+
+    def fat_consumer(self):
+        self.write("ya.make", f"PROGRAM(driver)\nSRCS(main.cpp)\nPEERDIR({self.project_name}/fat)\nEND()\n")
+        self.write("main.cpp", "int main() { return 0; }\n")
 
     def test_source_fallback_restores_sources_and_nested_peers(self):
         self.wrapper()
@@ -124,9 +149,74 @@ END()
                 self.assertIn(message, result.stderr)
 
     def test_fat_archive_is_not_a_peerdir_library(self):
-        self.write("ya.make", f"PROGRAM(driver)\nSRCS(main.cpp)\nPEERDIR({self.project_name}/fat)\nEND()\n")
-        self.write("main.cpp", "int main() { return 0; }\n")
+        self.fat_consumer()
         self.write("fat/ya.make", "YQL_INTERNALIZED_LIBRARY_FAT(abi)\nYQL_EXPORT_SYMBOLS(first)\nEND()\n")
         result = self.make()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("module types are incompatible", result.stderr)
+
+    def test_fat_archive_as_include_peer_keeps_its_pic_transition(self):
+        self.configure((FAT_DECLARATION, FAT_DECLARATION + "\n    .PEERDIR_POLICY=as_include"))
+        self.fat_consumer()
+        self.fat_library()
+        graph = self.graph()
+        fat = self.node(graph, "fat/abi.a")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        self.assert_inputs_from(fat, self.node(graph, "fat/abi.cpp.pic.o"))
+        self.assert_inputs_from(leaf, self.node(graph, "leaf/leaf.cpp.o"))
+        self.assert_inputs_from(self.node(graph, "driver"), fat, leaf)
+        args = command_args(fat, "internalize_library.py")
+        self.assertEqual(args[args.index("--dependency-inputs") + 1], "--ya-end-command-file")
+        self.assertNotIn(leaf["outputs"][0], fat["inputs"])
+
+    def test_fat_archive_inherits_peerdir_policy_in_a_derived_module(self):
+        config = (self.root / YQL_CONFIG).read_text()
+        self.write_tree(YQL_CONFIG, config + "\nmodule ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {\n}\n")
+        self.fat_library("ABI_ARCHIVE")
+        self.write("ya.make", f"PACKAGE()\nBUNDLE({self.project_name}/fat NAME archive.a)\nEND()\n")
+        graph = self.graph()
+        fat = self.node(graph, "fat/abi.a")
+        self.assertIs(fat, self.node(graph, "fat/abi_internalized.a"))
+        self.assert_inputs_from(fat, self.node(graph, "fat/abi.cpp.pic.o"), self.node(graph, "leaf/libleaf.a"))
+
+        self.fat_consumer()
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("module types are incompatible", result.stderr)
+
+    def test_fat_archive_uses_the_configured_command_alias(self):
+        config = (self.root / YQL_CONFIG).read_text()
+        self.configure(
+            (FAT_DECLARATION, FAT_DECLARATION + "\n    .CMD=$ABI_ARCHIVE_RECIPE"),
+            ("LINK_FAT_OBJECT=$GENERATE_MF", "ABI_ARCHIVE_RECIPE=$GENERATE_MF"),
+            *[(line, line.replace("_YQL_INTERNALIZED_EXPORTS", "ABI_ARCHIVE_SYMBOLS"))
+              for line in config.splitlines() if "_YQL_INTERNALIZED_EXPORTS" in line],
+        )
+        self.fat_library()
+        self.write("ya.make", f"PACKAGE()\nBUNDLE({self.project_name}/fat NAME archive.a)\nEND()\n")
+        graph = self.graph()
+        fat = self.node(graph, "fat/abi.a")
+        args = command_args(fat, "internalize_library.py")
+        self.assertEqual(args[args.index("--exports") + 1:args.index("--global-inputs")], ["first", "second"])
+        self.assertIs(fat, self.node(graph, "fat/abi_internalized.a"))
+        self.assert_inputs_from(fat, self.node(graph, "leaf/libleaf.a"))
+
+    def test_fat_archive_retains_the_configured_command_steps(self):
+        self.configure(
+            ("LINK_FAT_OBJECT=$GENERATE_MF && $GENERATE_VCS_C_INFO_NODEP &&",
+             'LINK_FAT_OBJECT=$YMAKE_PYTHON3 ${input:"build/scripts/touch.py"} ${output:"archive.stamp"} &&'),
+            ("--global-inputs $AUTO_INPUT $VCS_C_OBJ", "--global-inputs $AUTO_INPUT"),
+        )
+        self.fat_library()
+        self.write("ya.make", f"""PACKAGE()
+BUNDLE({self.project_name}/fat NAME archive.a)
+BUNDLE_OUTPUT({self.project_name}/fat archive.stamp RENAME stamp)
+END()
+""")
+        graph = self.graph()
+        fat = self.node(graph, "fat/abi.a")
+        self.assertIs(fat, self.node(graph, "fat/archive.stamp"))
+        self.assertEqual(command_args(fat, "touch.py")[-1], f"$(B)/{self.project_name}/fat/archive.stamp")
+        self.assertEqual(len(fat["cmds"]), 2)
+        self.assertTrue(any(fat["uid"] in node["deps"] and f"$(B)/{self.project_name}/stamp" in node["outputs"]
+                            for node in graph["graph"]))
