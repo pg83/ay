@@ -56,7 +56,7 @@ type MakeFlags struct {
 	hostBuildType            string
 	targetPlat               string
 	hostPlat                 string
-	dflags                   map[string]string
+	globalFlags              map[string]string
 	tflags                   map[string]string
 	hflags                   map[string]string
 	platformFlags            map[string]string
@@ -275,29 +275,43 @@ func cmdMake(g GlobalFlags, args []string) int {
 }
 
 func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootYaConf map[string]any) (hostP, targetP *Platform) {
+	makeYaConf, _ := rootYaConf["make"].(map[string]any)
 	rootHostYaFlags := yaConfStringTable(rootYaConf["host_platform_flags"])
 	rootTargetYaFlags := yaConfStringTable(rootYaConf["flags"])
 	hostInternalYaFlags := readOptionalYaConfSection(fs, "build/internal/ya.conf", "host_platform_flags")
 	targetInternalYaFlags := readOptionalYaConfSection(fs, "build/internal/ya.conf", "flags")
 	hostPlatformFlags := map[string]string{}
-	targetOptFlags := map[string]string{}
+	globalFlags := map[string]string{}
 
 	copyStatsFlags(hostPlatformFlags, hostInternalYaFlags)
 	copyStatsFlags(hostPlatformFlags, rootHostYaFlags)
+	copyStatsFlags(hostPlatformFlags, yaConfStringTable(makeYaConf["host_platform_flags"]))
 	copyStatsFlags(hostPlatformFlags, mf.hflags)
-	copyStatsFlags(targetOptFlags, targetInternalYaFlags)
-	copyStatsFlags(targetOptFlags, rootTargetYaFlags)
-	copyStatsFlags(targetOptFlags, mf.dflags)
+	copyStatsFlags(globalFlags, targetInternalYaFlags)
+	copyStatsFlags(globalFlags, rootTargetYaFlags)
+	copyStatsFlags(globalFlags, yaConfStringTable(makeYaConf["flags"]))
+	copyStatsFlags(globalFlags, mf.globalFlags)
+	mf.globalFlags = globalFlags
 
 	disableFlake8Migrations := rootYaConf["disable_flake8_migrations"] != false
+
+	if value, ok := makeYaConf["disable_flake8_migrations"].(bool); ok {
+		disableFlake8Migrations = value
+	}
 
 	if value, ok := os.LookupEnv("YA_TEST_DISABLE_FLAKE8_MIGRATIONS"); ok {
 		disableFlake8Migrations = envEnabled(value)
 	}
 
 	if disableFlake8Migrations {
-		targetOptFlags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
+		globalFlags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
 	}
+
+	if mf.runTests > 0 {
+		globalFlags["TESTS_REQUESTED"] = "yes"
+	}
+
+	mf.applyDistbuildOptions(fs, rootYaConf, makeYaConf)
 
 	hOS, hISA := resolvePlatform(mf.hostPlat)
 	targetSpec := mf.targetPlat
@@ -329,7 +343,6 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 
 	if mf.runTests > 0 {
 		hostFlags["TESTS_REQUESTED"] = "yes"
-		targetOptFlags["TESTS_REQUESTED"] = "yes"
 	}
 
 	copyStatsFlags(hostFlags, hostPlatformFlags)
@@ -339,7 +352,7 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 
 	targetFlags := map[string]string{}
 
-	copyStatsFlags(targetFlags, targetOptFlags)
+	copyStatsFlags(targetFlags, globalFlags)
 	targetFlags["IS_CROSS_SANITIZE"] = "yes"
 	targetFlags["FORCE_NO_PIC"] = "yes"
 	yaToolchainFlags(targetFlags, targetTC, targetTCFlags)
@@ -438,7 +451,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 		treeShared:    os.Getenv("AY_TREE_SHARED"),
 		testTraceback: "short",
 		hostBuildType: "release",
-		dflags:        map[string]string{},
+		globalFlags:   map[string]string{},
 		threads:       runtime.NumCPU(),
 		tflags:        map[string]string{},
 		hflags:        map[string]string{},
@@ -478,7 +491,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 		case opt.Name == "cmd-prefix":
 			mf.cmdPrefixes = append(mf.cmdPrefixes, parseCmdPrefix(opt.OptArg))
 		case opt.Char == 'D' || opt.Name == "define":
-			parseKV(mf.dflags, opt.OptArg)
+			parseKV(mf.globalFlags, opt.OptArg)
 		case opt.Char == 'j' || opt.Name == "jobs":
 			n, perr := strconv.Atoi(opt.OptArg)
 
@@ -692,7 +705,7 @@ configuration flags:
   --target-platform-tests       Generate test nodes, as -t.
   --host-platform <id>          Host platform id (default: <host>).
   --host-build-type <value>     Host build type (default: release).
-  -D, --define KEY=VALUE        Target-axis -D flag (repeatable).
+  -D, --define KEY=VALUE        Global build flag (repeatable).
   --host-platform-flag KEY=V    Host-axis -D flag (repeatable).
 
 target flags:
@@ -705,8 +718,8 @@ ya compatibility flags:
                                 (repeatable).
   --test-tag <tags>             Select test tags; prefix exclusions with -
                                 (repeatable).
-  --dist                        Configure for distbuild: ymake_conf.py runs
-                                without -l.
+  --dist                        Apply frontend distbuild flags and run
+                                ymake_conf.py without -l.
   --ignore-nodes-exit-code      Accepted, not modeled.
   --warning-mode <modes>        Accepted, not modeled.
   --cache-tests                 Test outputs are tarred (no dir outputs).

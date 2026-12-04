@@ -64,6 +64,8 @@ var (
 	envCLANG_CL                               = internEnv("CLANG_CL")
 	envClangUserWarnings                      = internEnv("_CLANG_USER_WARNINGS_VALUE")
 	envUserWarnings                           = internEnv("_USER_WARNINGS_VALUE")
+	envCLDebugInfo                            = internEnv("CL_DEBUG_INFO")
+	envCLDebugInfoNoUID                       = internEnv("CL_DEBUG_INFO_DISABLE_CACHE__NO_UID__")
 	envCOMPILER_VERSION                       = internEnv("COMPILER_VERSION")
 	envCONSISTENT_DEBUG                       = internEnv("CONSISTENT_DEBUG")
 	envCORE_LIBS_OPTIMIZATION                 = internEnv("CORE_LIBS_OPTIMIZATION")

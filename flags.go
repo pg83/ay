@@ -160,7 +160,11 @@ type CompileFlagBundle struct {
 	DebugInfo   []ANY
 }
 
-func clDebugInfoFlags(flags map[string]string) []ANY {
+func clDebugInfoFlags(env Environment, flags map[string]string) []ANY {
+	if env.stringLen(envCLDebugInfo) == 0 && env.stringLen(envCLDebugInfoNoUID) == 0 {
+		return nil
+	}
+
 	if !slices.Contains(splitShellWords(flags["_C_FLAGS"]), "$CL_DEBUG_INFO") {
 		return nil
 	}

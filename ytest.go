@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -231,12 +232,8 @@ func testContextLines(mf *MakeFlags) []string {
 		flags[k] = v
 	}
 
-	for k, v := range mf.dflags {
+	for k, v := range mf.globalFlags {
 		flags[k] = v
-	}
-
-	if mf.runTests > 0 {
-		flags["TESTS_REQUESTED"] = "yes"
 	}
 
 	allowed := map[string]string{}
@@ -1321,23 +1318,15 @@ func testRecipes(recipes []string) string {
 }
 
 func testFlags(mf *MakeFlags) []string {
-	flags := map[string]string{}
-
-	copyStatsFlags(flags, mf.dflags)
-	copyStatsFlags(flags, mf.tflags)
-
-	if mf.runTests > 0 {
-		flags["TESTS_REQUESTED"] = "yes"
-	}
-
-	if enabled, present := os.LookupEnv("YA_TEST_DISABLE_FLAKE8_MIGRATIONS"); !present || envEnabled(enabled) {
-		flags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
-	}
+	flags := maps.Clone(mf.tflags)
 
 	if mf.sandboxing {
 		flags["SANDBOXING"] = "yes"
 		flags["FAKEID"] += "sandboxing"
 	}
+
+	// ya's test options overlay global flags on the target platform flags.
+	copyStatsFlags(flags, mf.globalFlags)
 
 	var result []string
 

@@ -137,6 +137,11 @@ Object ids come from the source tree itself:
 A file given as `--source-root` is opened as an `.indexed` archive, a
 directory as a source tree; the same binary serves the gate.
 
+`--dist` applies the flag changes from the source tree's
+`BuildMethodOptions.postprocess2`. The tree index caches the static AST
+projection by source object ID. Historical source slices that omit the
+frontend retain their frontend's `CONSISTENT_DEBUG=yes` default.
+
 The index is a directory of immutable `.ayt` files. A run maps them all,
 writes one new file with the facts it had to compute, and merges small files
 once there are more than eight. Strings inside a file are numbers into the

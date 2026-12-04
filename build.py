@@ -147,6 +147,7 @@ GO_MODULE_FILES = [
     "$(S)/go.mod",
     "$(S)/go.sum",
     "$(S)/cpp_style_declarations.py",
+    "$(S)/distbuild_flags.py",
     "$(S)/go_lint_policy.py",
     "$(S)/nots_dart.py",
     "$(S)/nots_lockfile_contract.py",
