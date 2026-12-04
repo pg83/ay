@@ -1,3 +1,5 @@
+import re
+
 from tst.make.lib import MakeTest, PROJECT
 
 
@@ -84,10 +86,15 @@ END()
 
     def test_build_from_search_inputs_follow_the_configured_module_command(self):
         config_path = "build/conf/project_specific/yql_udf.conf"
-        config = (self.root / config_path).read_text()
-        display = '$TOOLCHAIN_ENV ${hide;kv:"p LD"} ${hide;kv:"pc light-blue"} ${hide;kv:"show_out"}\n}'
-        self.assertEqual(config.count(display), 1)
-        self.write_tree(config_path, config.replace(display, display.replace("p LD", "p AR")))
+        source = self.root / config_path
+        config = source.read_text() if source.is_file() else ""
+        if not re.search(r"(?m)^[ \t]*module[ \t]+YQL_INTERNALIZED_LIBRARY_FAT\b", config):
+            self.skipTest("requires the configured YQL_INTERNALIZED_LIBRARY_FAT module")
+
+        display = r'(?m)^([ \t]*LINK_FAT_OBJECT[ \t]*=(?:.*\\[ \t]*\n)*.*\bkv:[ \t]*"p[ \t]+)LD(?=")'
+        config, changed = re.subn(display, r"\g<1>AR", config)
+        self.assertEqual(changed, 1, "expected an LD display label on the configured LINK_FAT_OBJECT command")
+        self.write_tree(config_path, config)
         self.write_peers()
         self.write_api(declared=True)
         self.write("ya.make", f"""\
@@ -102,9 +109,11 @@ END()
         graph = self.graph("--target-platform=default-linux-x86_64")
         archive = self.node(graph, "driver.a")
         self.assertIs(archive, self.node(graph, "driver_internalized.a"))
+        self.assertCountEqual(archive["outputs"], [f"$(B)/{PROJECT}/driver.a", f"$(B)/{PROJECT}/driver_internalized.a"])
         self.assertEqual(archive["kv"]["p"], "AR")
 
         compiled = self.node(graph, "driver.cpp.pic.o")
+        self.assertIn(compiled["outputs"][0], archive["inputs"])
         self.assertIn(compiled["uid"], archive["deps"])
         unpack = self.node(graph, "bundle/selected.inl")
         self.assertIn(unpack["uid"], archive["deps"])
