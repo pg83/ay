@@ -142,6 +142,29 @@ class JavaProtoRootsTest(MakeTest):
         self.assertIn("-Xfriend-paths=$/out/production/other", args)
         self.assertNotIn("-Xfriend-paths=$PROJECT_DIR$/out/production/other", args)
 
+    def test_kotlin_flags_expand_in_makefile_and_command_scopes(self):
+        self.write("ya.make", r"""JAVA_LIBRARY(answer)
+JDK_VERSION(17)
+WITH_KOTLIN()
+SET(FRIEND_DIR before)
+KOTLINC_FLAGS(
+    "\"-Xfriend-paths=$FRIEND_DIR/with space\""
+    -Xfriend-paths=\\$FRIEND_DIR/late
+    "-Xfriend-paths=$(FRIEND_DIR)/literal"
+)
+SET(FRIEND_DIR after)
+JAVA_SRCS(Answer.kt)
+END()
+""")
+        self.write("Answer.kt", "class Answer\n")
+        args = [arg for command in self.node(self.graph(), "answer.jar")["cmds"]
+                for arg in command["cmd_args"] if arg.startswith("-Xfriend-paths=")]
+        self.assertEqual(args, [
+            "-Xfriend-paths=before/with space",
+            "-Xfriend-paths=after/late",
+            "-Xfriend-paths=$(FRIEND_DIR)/literal",
+        ])
+
     def test_java_proto_uses_cpp_variant_generated_source(self):
         self.write("ya.make", "RECURSE(java native)\n")
         self.write("java/ya.make", f"JAVA_LIBRARY(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Answer.java)\nPEERDIR({PROJECT}/schema)\nEND()\n")
