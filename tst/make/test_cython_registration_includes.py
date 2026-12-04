@@ -87,18 +87,24 @@ PY_REGISTER(package.second)""")
         args = self.command_args(implicit)
         self.assertLess(args.index(first_define), args.index(second_define))
 
-    def configure_action_includes(self, declaration, properties):
+    def configure_action_includes(self, declaration, body_include):
         core = (self.root / CORE_CONF).read_text()
         start = core.index(declaration) + len(declaration)
         end = core.index("\n}", start)
-        body = re.sub(r"^[ \t]*\.ADDINCL[ \t]*=.*(?:\n|$)", "", core[start:end], flags=re.MULTILINE)
-        self.write_tree(CORE_CONF, core[:start] + properties + body + core[end:])
+        command_include = "$CYTHON_COMMAND_INCLUDE"
+        body, properties = re.subn(
+            r"^([ \t]*\.ADDINCL[ \t]*=[ \t]*)",
+            rf"\g<1>{command_include} ",
+            core[start:end],
+            flags=re.MULTILINE,
+        )
+        if not properties:
+            body = f"    .ADDINCL={command_include}\n" + body
+        self.write_tree(CORE_CONF, core[:start] + f"    ADDINCL({body_include})\n" + body + core[end:])
 
     def test_py_srcs_applies_each_configured_action_include_in_order(self):
-        self.configure_action_includes("macro _BUILDWITH_CYTHON_CPP_DEP(Src, Dep, Options...) {\n", f"""
-    ADDINCL({PROJECT}/includes/$Src)
-    .ADDINCL=$CYTHON_COMMAND_INCLUDE
-""")
+        self.configure_action_includes("macro _BUILDWITH_CYTHON_CPP_DEP(Src, Dep, Options...) {\n",
+                                       f"{PROJECT}/includes/$Src")
         self.write_library(2, f"""SET(CYTHON_COMMAND_INCLUDE {PROJECT}/earlier)
 PY_SRCS(TOP_LEVEL alpha.pyx beta.pyx)
 SET(CYTHON_COMMAND_INCLUDE {PROJECT}/command)
@@ -117,10 +123,7 @@ SET(CYTHON_COMMAND_INCLUDE {PROJECT}/command)
             self.assert_compile(graph, f"{name}.reg.cpp", includes)
 
     def test_src_expands_the_specialization_body_and_srcs_uses_its_command_properties(self):
-        self.configure_action_includes('macro _SRC("pyx", SRC, SRCFLAGS...) {\n', """
-    ADDINCL($CYTHON_BODY_INCLUDE)
-    .ADDINCL=$CYTHON_COMMAND_INCLUDE
-""")
+        self.configure_action_includes('macro _SRC("pyx", SRC, SRCFLAGS...) {\n', "$CYTHON_BODY_INCLUDE")
         self.write("ya.make", "RECURSE(single multiple)\n")
         for module, macro in (("single", "SRC"), ("multiple", "SRCS")):
             self.write_library(2, f"""SET(CYTHON_BODY_INCLUDE {PROJECT}/at_declaration)
