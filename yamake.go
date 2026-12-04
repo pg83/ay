@@ -1357,7 +1357,8 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 }
 
 func capturesLexicalArgs(nameID STR) bool {
-	return nameID == strRunJavaProgram || nameID == kwSET || nameID == tokSetAppend.str() || nameID == tokNoCheckImports.str()
+	return nameID == strRunJavaProgram || nameID == kwSET || nameID == tokSetAppend.str() ||
+		nameID == tokNoCheckImports.str() || nameID == kwKOTLINC_FLAGS
 }
 
 func appendMacroCallStmts(out []Stmt, nameID STR, args, lexical []ANY, line int, fail func(format string, a ...any)) []Stmt {

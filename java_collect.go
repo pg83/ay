@@ -828,7 +828,10 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwKAPT_ANNOTATION_PROCESSOR_OPTIONS:
 		d.kaptAPOptions = append(d.kaptAPOptions, args...)
 	case kwKOTLINC_FLAGS:
-		d.kotlincOpts.appendStmt(args...)
+		if text := commandAssignmentText(raw, env); text != "" {
+			d.kotlincOpts.appendStmt(text)
+			d.kotlincOpts.hasCommandText = true
+		}
 	case kwWITH_KOTLINC_ALLOPEN:
 		d.kotlincOpts.appendStmt(javaKotlinPluginOpts("allopen", args)...)
 		d.allopen = true
@@ -1236,8 +1239,9 @@ func (d *JavaData) appendJavacOpts(env Environment, args []ANY) {
 }
 
 type javaCondVar struct {
-	orig []string
-	cur  []string
+	orig           []string
+	cur            []string
+	hasCommandText bool
 }
 
 func (v *javaCondVar) appendStmt(items ...string) {

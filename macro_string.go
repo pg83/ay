@@ -977,6 +977,25 @@ func macroArgsSeq(text string) func(yield func(string) bool) {
 	}
 }
 
+// A configured macro can pass its arguments to SET_APPEND as command text.
+// Evaluate the makelist arguments, substitute the macro call, then evaluate
+// the assignment. References left in the text are bound by the command.
+func commandAssignmentText(args []ANY, env Environment) string {
+	var scratch [16]ANY
+	values := scratch[:0]
+	for _, arg := range args {
+		if strHasDollar(arg) {
+			arg = internAny(expandMakeExpressionView(arg.string(), env, pathArgumentsReservedVar, nil))
+		}
+		if arg != strEmpty.any() {
+			values = append(values, arg)
+		}
+	}
+
+	text := env.subst(joinAnysSTR(values, " ").string(), nil, nil)
+	return expandMakeExpression(text, env, pathArgumentsReservedVar)
+}
+
 func commandVariableArgs(env Environment, name ENV) []ANY {
 	value := env.string(name)
 

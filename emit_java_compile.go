@@ -1,6 +1,9 @@
 package main
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 var (
 	envCompileKt       = internEnv("COMPILE_KT")
@@ -58,12 +61,14 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 	kt := new(javaKotlinCompile)
 	d.kotlinCompile = kt
 
-	// Keep the compiler and ABI plugin arguments collected by the Java module
-	// as a structured list when the launch recipe refers to them.
-	var opts [16]ANY
-	local := confMacroBinding{name: javaKotlincOptsVar, values: appendInternAnys(opts[:0], d.kotlincOpts.cur), bound: true}
-	locals := []confMacroBinding{local}
-	scope.locals, scope.moduleVars = locals, locals
+	if d.kotlincOpts.hasCommandText {
+		env.setString(internEnvSTR(javaKotlincOptsVar), strings.Join(d.kotlincOpts.cur, " "))
+	} else {
+		var opts [16]ANY
+		local := confMacroBinding{name: javaKotlincOptsVar, values: appendInternAnys(opts[:0], d.kotlincOpts.cur), bound: true}
+		locals := []confMacroBinding{local}
+		scope.locals, scope.moduleVars = locals, locals
+	}
 	scope.env.resourceUses = &kt.resources
 	scope.resolve = func(flags macroFlags, operand ANY) ANY {
 		var input VFS
