@@ -207,7 +207,7 @@ func (e *EmitContext) genPackageFinal() *ModuleEmitResult {
 
 	packagePeers := dedup(peers)
 
-	node.Inputs = e.appendModuleInputs(node.Inputs, packagePeers, false)
+	node.Inputs = e.appendModuleInputs(node.Inputs, packagePeers, nil, false)
 
 	ref := e.emitLazyModuleNode(node, peers, outputs...)
 

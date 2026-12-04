@@ -195,9 +195,10 @@ type IncludedInputPlan struct {
 }
 
 type ModuleIncludedDeps struct {
-	Inputs []VFS
-	Refs   []NodeRef
-	settle func(*ModuleIncludedDeps)
+	Inputs        []VFS
+	Refs          []NodeRef
+	settle        func(*ModuleIncludedDeps)
+	BuildFromOnly bool
 }
 
 func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {

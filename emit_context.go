@@ -7,6 +7,7 @@ import (
 
 type PeerContext struct {
 	Modules           []VFS
+	BuildFromInputs   InputChunks
 	GlobalSources     []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
@@ -410,7 +411,9 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		}
 	}
 
-	if node.input.roots == nil {
+	explicitRoots := node.input.roots != nil
+
+	if !explicitRoots {
 		node.input.roots = node.Inputs
 	}
 
@@ -455,7 +458,7 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 
 	for _, chunk := range node.input.roots {
 		for _, input := range chunk {
-			if deps := e.codegen.moduleIncludedDeps(input); deps != nil {
+			if deps := e.codegen.moduleIncludedDeps(input); deps != nil && (explicitRoots || !deps.BuildFromOnly) {
 				if included == nil {
 					included = inputChunkScratches.get()
 				}

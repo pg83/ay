@@ -2778,9 +2778,17 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
 	var modulePeers []VFS
+	var peerBuildInputs InputChunks
+	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
 	for _, peer := range resolved {
 		modulePeers = e.appendModulePeer(modulePeers, peer.result, len(resolved))
+
+		if buildFromPeers {
+			if inputs := e.rustPeerTemplateInputs(peer.result); len(inputs) > 0 {
+				peerBuildInputs = append(peerBuildInputs, inputs)
+			}
+		}
 	}
 
 	if modulePeers != nil {
@@ -2789,6 +2797,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	frame.peerCtx = PeerContext{
 		Modules:           modulePeers,
+		BuildFromInputs:   peerBuildInputs,
 		GlobalSources:     globalSources,
 		PeerAddInclGlobal: compilePeerIncludes,
 		ResourceGlobals:   resourceGlobalsClosure,

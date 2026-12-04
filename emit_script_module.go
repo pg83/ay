@@ -73,12 +73,13 @@ func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutput
 	}
 
 	var templates []VFS
+	roots := node.input.roots
 
-	if node.input.roots == nil {
-		node.input.roots = node.Inputs
+	if roots == nil {
+		roots = node.Inputs
 	}
 
-	for _, chunk := range node.input.roots {
+	for _, chunk := range roots {
 		for _, input := range chunk {
 			if input.isBuild() && srcIsTemplate(input) && reg.lookup(input) != nil {
 				templates = append(templates, input)

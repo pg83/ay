@@ -57,8 +57,13 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
+	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
 	for _, peer := range peers {
+		if buildFromPeers {
+			inputs = append(inputs, e.rustPeerTemplateInputs(peer.result)...)
+		}
+
 		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
 			inputs = append(inputs, info.Includes...)
 		}
@@ -87,7 +92,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		inputs = append(inputs, p)
 		textInputs = append(textInputs, p)
 
-		if srcIsTemplate(p) {
+		if p.isSource() && srcIsTemplate(p) {
 			textTemplates = append(textTemplates, p)
 		}
 
@@ -216,7 +221,11 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}, nil)
 
 	if len(textTemplates) > 0 {
-		e.codegen.setModuleInputs(out, d.moduleStmt.Name, ModuleInputInfo{Includes: na.vfsList(textTemplates...)})
+		// ymake's JSON visitor carries the .in input itself across a build-from
+		// edge to this module. The TEXT view supplies no parsed includes.
+		e.codegen.forwardModuleIncludedDeps(out, &ModuleIncludedDeps{
+			Inputs: na.dedupClosure(textTemplates), BuildFromOnly: true,
+		})
 	}
 
 	result.ARRef, result.LDRef = ref, ref
@@ -230,4 +239,14 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}
 
 	return result
+}
+
+func (e *EmitContext) rustPeerTemplateInputs(peer *ModuleEmitResult) []VFS {
+	if isRustModule(peer.ModuleStmtName) {
+		if deps := e.codegen.moduleIncludedDeps(moduleOutputPath(peer)); deps != nil && deps.BuildFromOnly {
+			return deps.Inputs
+		}
+	}
+
+	return nil
 }

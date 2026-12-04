@@ -53,8 +53,12 @@ func (e *EmitContext) moduleCythonIncludes(peers []VFS) []VFS {
 	return e.ctx.na.dedupClosure(nil, chunks)
 }
 
-func (e *EmitContext) modulePeerInputs(peers []VFS) InputChunks {
-	inputs := e.ctx.na.inputs.alloc(len(peers))
+func (e *EmitContext) modulePeerInputs(peers []VFS, buildFrom InputChunks) InputChunks {
+	if len(peers) == 0 {
+		return buildFrom
+	}
+
+	inputs := e.ctx.na.inputs.alloc(len(peers) + len(buildFrom))
 	k := 0
 
 	for _, peer := range peers {
@@ -66,6 +70,7 @@ func (e *EmitContext) modulePeerInputs(peers []VFS) InputChunks {
 		}
 	}
 
+	k += copy(inputs[k:], buildFrom)
 	e.ctx.na.inputs.commit(k)
 
 	return inputs[:k:k]
@@ -93,13 +98,15 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	}
 
 	var peers []VFS
+	var buildFrom InputChunks
 
 	if e.peers != nil {
 		peers = e.peers.Modules
+		buildFrom = e.peers.BuildFromInputs
 	}
 
 	e.includeNodeInputs(&node)
-	node.Inputs = e.appendModuleInputs(node.Inputs, peers, useGlobals)
+	node.Inputs = e.appendModuleInputs(node.Inputs, peers, buildFrom, useGlobals)
 	e.appendModuleOutputs(&node)
 	e.resolveNodeCodegenRefs(&node)
 
@@ -110,8 +117,8 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	return ref
 }
 
-func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, useGlobals bool) InputChunks {
-	peers := e.modulePeerInputs(modules)
+func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, buildFrom InputChunks, useGlobals bool) InputChunks {
+	peers := e.modulePeerInputs(modules, buildFrom)
 	count := len(inputs) + len(peers)
 
 	if useGlobals && len(e.moduleGlobalInputs) > 0 {
