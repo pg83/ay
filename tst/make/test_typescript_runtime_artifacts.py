@@ -6,6 +6,7 @@ from tst.make.test_typescript_base_args import graph_arg
 
 LINUX = "default-linux-x86_64"
 DARWIN = "default-darwin-arm64"
+WINDOWS = "default-win-x86_64"
 TS_CONF = "build/conf/ts/ts.conf"
 PREPARE_CONF = "build/conf/ts/node_modules.conf"
 FS_TOOLS = "$(S)/build/scripts/fs_tools.py"
@@ -67,9 +68,13 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
             with self.subTest(runtime=name):
                 resource, source, catalog = sources[name]
                 self.assertEqual(list(map(graph_arg, args[:2])), ["$(B)/resources/YMAKE_PYTHON3/bin/python3", FS_TOOLS])
-                self.assertEqual(list(map(graph_arg, args[2:])), [copy_mode, f"$(B)/resources/{resource}/{source}", output])
                 platforms = json.loads((self.root / catalog).read_text())["by_platform"]
-                uri = (platforms.get(os_arch) or platforms[os_arch.removesuffix("-x86_64")])["uri"]
+                entry = platforms.get(os_arch) or platforms.get(os_arch.removesuffix("-x86_64"))
+                if entry is None:
+                    self.assertEqual(list(map(graph_path, args[2:])), [copy_mode, "/" + source, output])
+                    continue
+                self.assertEqual(list(map(graph_arg, args[2:])), [copy_mode, f"$(B)/resources/{resource}/{source}", output])
+                uri = entry["uri"]
                 resource_root = graph_path(args[3]).removesuffix("/" + source)
                 if resource_root.startswith("$(B)/"):
                     fetch, = [node for node in graph["graph"] if resource_root in node["outputs"]]
@@ -98,6 +103,11 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
         self.package("WITH_NODEJS_BIN()", "WITH_BUN_BIN()", module="TS_LIBRARY", version=version)
         self.assert_runtime_copies(self.build_graph(target=DARWIN), version, ("node", "bun"),
                                    target=DARWIN, action="build-library")
+
+    def test_windows_package_declares_outputs_with_unavailable_target_resources(self):
+        version = self.runtime_version()
+        self.package("WITH_NODEJS_BIN()", "WITH_BUN_BIN()", version=version)
+        self.assert_runtime_copies(self.build_graph(target=WINDOWS), version, ("node", "bun"), target=WINDOWS)
 
     def test_older_node_copies_only_node(self):
         version = self.runtime_version(libatomic=False)
