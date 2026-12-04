@@ -44,7 +44,7 @@ class NotsVersionsTest(MakeTest):
 
     def assert_lockfile_error(self, message, *flags):
         result = self.make(*flags)
-        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.returncode, 0, f"Expected {message!r}\n{result.stderr}")
         self.assertIn(message, result.stderr)
 
     def write_nodejs_catalog(self, **fields):
@@ -216,12 +216,34 @@ class NotsVersionsTest(MakeTest):
 
     def test_empty_lockfiles_have_no_tarballs(self):
         self.package({"package": "1.2.3"})
-        for contents in ("", "{}\n"):
-            with self.subTest(contents=contents):
-                self.write("pnpm-lock.yaml", contents)
-                prepared = self.prepared(DIST)
-                self.assertEqual(prepared.get("resources", []), [])
-                self.assertFalse(any("/__tarballs__/" in output for output in prepared["outputs"]))
+        reader = lockfile_api(self.root)
+        for contents in (
+            "",
+            "{}\n",
+            '{"lockfileVersion":"9.0"}',
+            '{"lockfileVersion":"9.0","importers":{".":null}}',
+            '{"lockfileVersion":"9.0","importers":{".":{}}}',
+            '{"lockfileVersion":"9.0","specifiers":{}}',
+        ):
+            self.write("pnpm-lock.yaml", contents)
+            lockfile = reader.load(str(self.project / "pnpm-lock.yaml"))
+            error = None
+            try:
+                lockfile.validate_importers()
+            except AttributeError as exception:
+                error = str(exception)
+            for mode in (LOCAL, DIST):
+                with self.subTest(contents=contents, mode=mode):
+                    if error is not None:
+                        self.assert_lockfile_error(error, mode)
+                    else:
+                        prepared = self.prepared(mode)
+                        self.assertEqual(prepared.get("resources", []), [])
+                        self.assertFalse(any("/__tarballs__/" in output for output in prepared["outputs"]))
+
+        self.package()
+        self.write("pnpm-lock.yaml", "")
+        self.prepared(DIST)
 
     def test_local_mode_does_not_read_tarball_metadata(self):
         self.package({"package": "1.2"})

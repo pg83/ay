@@ -1,7 +1,44 @@
+import ast
+import functools
 import json
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
 from tst.make.nots_lockfile import accepts_v6
+
+
+def proto_workspace_errors(root, project):
+    plugin = root / "build/plugins/nots.py"
+    # Run the registered entry points and their file predicate. Preparation
+    # and node_modules configuration continue in separate routines.
+    names = {"_with_report_configure_error", "_is_real_file", "_is_ts_proto_auto",
+             "_TS_PROTO_CONFIGURE", "_PREPARE_DEPS_CONFIGURE"}
+    functions = [node for node in ast.parse(plugin.read_bytes()).body
+                 if isinstance(node, ast.FunctionDef) and node.name in names]
+    registered, errors = {}, []
+
+    def register(function):
+        registered[function.__name__] = function
+        return function
+
+    ymake = SimpleNamespace(Unit=object, macro=register, report_configure_error=errors.append)
+    logger = Mock()
+    logger.get_state.return_value = ()
+    namespace = dict(ymake=ymake, logger=logger, os=os, functools=functools, _prepare_deps_configure=Mock())
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(plugin), "exec"), namespace)
+    utils = SimpleNamespace(build_pj_path=lambda path: os.path.join(path, "package.json"))
+    result = {}
+    with patch.dict(sys.modules, {"lib.nots.package_manager.utils": utils}):
+        for mode, name in (("TS_PROTO", "_TS_PROTO_CONFIGURE"), ("TS_PROTO_PREPARE_DEPS", "_PREPARE_DEPS_CONFIGURE")):
+            flags = {mode: "yes", "_TS_PROTO_NON_RECURSIVE": "yes"}
+            unit = Mock(path=lambda: str(project), resolve=lambda path: path)
+            unit.get = unit.get_subst = lambda key: flags.get(key, "")
+            registered[name](unit)
+            result[mode] = errors.pop() if errors else None
+    return result
 
 
 class TypescriptContextsTest(MakeTest):
@@ -40,14 +77,25 @@ class TypescriptContextsTest(MakeTest):
                 self.node(self.graph(*flags), "output.tar")
 
     def test_proto_workspace(self):
-        self.write("ya.make", f"PROTO_LIBRARY()\nINCLUDE_TAGS(TS_PROTO TS_PREPARE_DEPS)\nONLY_TAGS(TS_PROTO TS_PREPARE_DEPS)\nIF(TS_PROTO)\nTS_PROTO_NON_RECURSIVE()\nENDIF()\nPEERDIR({PROJECT}/peer)\nSRCS(answer.proto)\nEND()\n")
         self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "dependencies": {"@e2e/peer": "workspace:./peer"}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@e2e/peer':\n        specifier: workspace:./peer\n        version: link:peer\n")
         self.write("tsconfig.json", '{"compilerOptions":{"outDir":"dist"}}\n')
         self.write("answer.proto", f'syntax = "proto3";\npackage e2e;\nimport "{PROJECT}/peer/base.proto";\nmessage Answer {{ Base base = 1; }}\n')
         self.write("peer/ya.make", "PROTO_LIBRARY()\nINCLUDE_TAGS(TS_PROTO TS_PREPARE_DEPS)\nTS_PROTO_PACKAGE_NAME(@e2e/peer)\nSRCS(base.proto)\nEND()\n")
         self.write("peer/base.proto", 'syntax = "proto3";\npackage e2e;\nmessage Base { int32 value = 1; }\n')
+        makefile = ("PROTO_LIBRARY()\nINCLUDE_TAGS(TS_PROTO TS_PREPARE_DEPS)\nONLY_TAGS(TS_PROTO TS_PREPARE_DEPS)\n"
+                    f"{{}}PEERDIR({PROJECT}/peer)\nSRCS(answer.proto)\nEND()\n")
+        self.write("ya.make", makefile.format(""))
         self.node(self.graph(), "output.tar")
+        for mode, error in proto_workspace_errors(self.root, self.project).items():
+            with self.subTest(mode=mode):
+                self.write("ya.make", makefile.format(f"IF({mode})\nTS_PROTO_NON_RECURSIVE()\nENDIF()\n"))
+                result = self.make()
+                if error is None:
+                    self.node(self.read_graph(result), "output.tar")
+                else:
+                    self.assertNotEqual(result.returncode, 0, error)
+                    self.assertIn(error, result.stderr)
 
     def test_lockfile_v6(self):
         version = "5.9.3"

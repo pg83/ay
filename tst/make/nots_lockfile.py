@@ -16,7 +16,7 @@ def lockfile_api(root):
     package.__path__ = [str((root / LOCKFILE_PLUGIN).parent)]
     yaml = ModuleType("ymakeyaml")
     yaml.CSafeLoader = None
-    yaml.load = lambda stream, **_: json.load(stream)
+    yaml.load = lambda stream, **_: json.loads(stream.read().strip() or b"null")
     config = SimpleNamespace(load_tier0_settings=lambda: {"pnpm": {"defaults": {"registry": REGISTRY}}})
     modules = {package.__name__: package, yaml.__name__: yaml, f"{package.__name__}.common_config": config}
     with patch.dict(sys.modules, modules), patch.object(sys, "dont_write_bytecode", True):
