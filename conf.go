@@ -80,6 +80,8 @@ type ConfState struct {
 
 	structuredTemplates  map[structuredTemplateKey]structuredCommand
 	protoOutputTemplates map[STR][]protoOutputTemplate
+	validationBindings   [8]confMacroBinding
+	validationArgs       [8]ANY
 }
 
 func newConfState() *ConfState {
@@ -3975,11 +3977,29 @@ func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, dept
 		args = slices.DeleteFunc(slices.Clone(args), undefined)
 	}
 
-	expansion := state.bind(macro, args)
-	locals, failure := expansion.locals, expansion.failure
+	var expansion *confMacroExpansion
+	var failure string
+
+	if len(macro.calls) == 0 {
+		// With no configure body, only the signature is needed here. Command
+		// expansion binds its arguments in the scope that emits the action.
+		bindings := BumpAllocator[confMacroBinding]{chunk: state.validationBindings[:]}
+		arrays := BumpAllocator[ANY]{chunk: state.validationArgs[:]}
+		var locals []confMacroBinding
+
+		locals, failure = macro.sig.bindArguments(args, &bindings, &arrays)
+		clear(locals)
+	} else {
+		expansion = state.bind(macro, args)
+		failure = expansion.failure
+	}
 
 	if failure != "" {
 		onWarn(Warn{Kind: WarnBadMacroArgs, Message: fmt.Sprintf("%s: macro '%s': %s\n\tArgs: %s", modulePath, v.Raw.string(), failure, strings.Join(anyStrs(v.Args), ", "))})
+	}
+
+	if expansion == nil {
+		return
 	}
 
 	*depth++
@@ -3995,7 +4015,7 @@ func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, dept
 			constant := true
 
 			if strHasDollar(text.any()) {
-				text = internStr(env.subst(text.string(), locals, &constant))
+				text = internStr(env.subst(text.string(), expansion.locals, &constant))
 			}
 
 			args = state.macroArgs(text)
