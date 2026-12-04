@@ -1,6 +1,6 @@
 import json
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_version
+from tst.make.lib import MakeTest, PROJECT, nodejs_version, plain_stderr
 
 
 KEEP_BUILD_RESULTS = {"YA_STRIP_IDLE_BUILD_RESULTS": "0"}
@@ -48,12 +48,21 @@ class TypescriptDependencyResultsTest(MakeTest):
         graph = self.graph("-t", env=KEEP_BUILD_RESULTS)
         self.assertTrue({"libschema.a", "libschema.cow.a", "output.tar"} <= self.schema_results(graph))
         archive = self.node(graph, "schema/libschema.cow.a")
+        wrapper = self.node(graph, "schema/answer.cow.pb.h")
+        self.assertEqual(wrapper["kv"]["p"], "COW")
+        self.assertEqual(wrapper["outputs"], [f"$(B)/{PROJECT}/schema/answer.cow.pb.{ext}" for ext in ("h", "cpp")])
         variant = self.node(graph, "schema/answer.cow.pb.cpp.o")
         self.assertIn(variant["uid"], archive["deps"])
+        self.assertIn(wrapper["uid"], variant["deps"])
+        self.assertIn(f"$(B)/{PROJECT}/schema/answer.pb.h", variant["inputs"])
         self.assertIn("-DE2E_VARIANT=1", variant["cmds"][0]["cmd_args"])
         self.assertNotIn(archive["uid"], self.node(graph, "schema/output.tar")["deps"])
 
         graph = self.graph("-t", "-DEXCLUDE_SUBMODULES=CPP_COW_PROTO", env=KEEP_BUILD_RESULTS)
+        self.assertTrue({"libschema.a", "output.tar"} <= self.schema_results(graph))
+        self.assert_no_cow(graph)
+
+        graph = self.graph("-t", "-k", "-DDISABLE_APPHOST_COW_PROTO_GEN=yes", env=KEEP_BUILD_RESULTS)
         self.assertTrue({"libschema.a", "output.tar"} <= self.schema_results(graph))
         self.assert_no_cow(graph)
 
@@ -107,6 +116,14 @@ END()
         self.assertFalse(any(output.endswith((".a", ".jar", ".protodesc", ".pyres"))
                              for output in self.schema_results(graph)))
         self.assert_no_cow(graph)
+
+    def test_depends_rejects_empty_configured_multimodule(self):
+        self.schema("ONLY_TAGS()")
+        self.depends()
+        result = self.make("-t", env=KEEP_BUILD_RESULTS)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DEPENDS", plain_stderr(result))
+        self.assertIn(f"{PROJECT}/schema", plain_stderr(result))
 
     def test_explicit_and_recursed_proto_results_exclude_disabled_start_targets(self):
         self.schema("ONLY_TAGS(CPP_PROTO CPP_COW_PROTO TS_PROTO TS_PREPARE_DEPS)")
