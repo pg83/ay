@@ -85,11 +85,12 @@ type rosSourceFlags uint8
 const (
 	rosZeroCopy rosSourceFlags = 1 << iota
 	rosIncludeConverter
+	rosServiceSource
 	rosSplitOutput
 	rosPluginSource
 )
 
-func (plugin rosPlugin) parseSources(args []ANY, file func(ANY, bool, rosSourceFlags), report func(string)) ([]string, bool) {
+func (plugin *rosPlugin) parseSources(args []ANY, file func(ANY, bool, rosSourceFlags), report func(string)) ([]string, bool) {
 	var partials []string
 	var flags rosSourceFlags
 
@@ -118,19 +119,25 @@ func (plugin rosPlugin) parseSources(args []ANY, file func(ANY, bool, rosSourceF
 
 		msg := strings.HasSuffix(arg, ".msg")
 
-		switch {
-		case msg:
-			if flags == rosIncludeConverter {
-				report(plugin.converterNeedsZeroCopy)
-
-				return nil, false
+		if !msg {
+			if !plugin.services || !strings.HasSuffix(arg, ".srv") {
+				report("Unsupported ROS file: " + arg)
+				continue
 			}
-		case !plugin.services || !strings.HasSuffix(arg, ".srv"):
-			report("Unsupported ROS file: " + arg)
-			continue
-		case flags&rosZeroCopy != 0 && plugin.serviceError != "":
-			report(plugin.serviceError)
-			continue
+			if check := plugin.serviceChecks[flags]; check.Message != "" {
+				report(check.Message)
+				if check.Stop {
+					return nil, false
+				}
+				continue
+			}
+		}
+		if flags == rosIncludeConverter {
+			report(plugin.converterNeedsZeroCopy)
+			return nil, false
+		}
+		if !msg {
+			flags |= rosServiceSource
 		}
 
 		file(args[i], msg, flags)
@@ -199,19 +206,11 @@ func applyRosStmt(fs *Tree, module string, stmt UnknownStmt, env Environment, d 
 
 		var msgs, srvs []string
 
-		split := d.ros != nil && (d.ros.Language == LangCPP || d.ros.Language == LangRosBindings) &&
-			plugin.splitVariable != 0 && env.expandVariableView(env.string(plugin.splitVariable)) == plugin.splitValue.string()
+		split := d.ros != nil && plugin.splitEnabled(env)
 
 		partials, complete := plugin.parseSources(args, func(src ANY, msg bool, flags rosSourceFlags) {
 			if d.ros == nil {
 				return
-			}
-
-			switch d.ros.Language {
-			case LangRosBindings, LangGo:
-				if !msg {
-					return
-				}
 			}
 
 			if d.ros.Language == LangPy || d.ros.Language == LangRosBindings {
@@ -228,7 +227,9 @@ func applyRosStmt(fs *Tree, module string, stmt UnknownStmt, env Environment, d 
 				flags |= rosSplitOutput
 			}
 
-			d.srcs = append(d.srcs, SrcMeta{Source: src, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), RosFlags: flags | rosPluginSource})
+			if len(plugin.plan(d.ros.Language, flags).calls) != 0 {
+				d.srcs = append(d.srcs, SrcMeta{Source: src, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), RosFlags: flags | rosPluginSource})
+			}
 		}, report)
 
 		if complete && d.ros != nil {

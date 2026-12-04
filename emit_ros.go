@@ -7,38 +7,48 @@ import (
 )
 
 var (
-	rosKV                  = KV{P: pkRS, PC: pcCyan}
-	strRosIncludeConverter = internStr("--include-ros-converter")
-	strRosPythonBindings   = internStr("python_cpp_bindings")
-	strRosIncludes         = internStr("Includes")
-	strRosOptions          = internStr("Options")
-	rosCommandScratches    = newSliceScratchPool[rosCommandScratch](1)
+	rosKV               = KV{P: pkRS, PC: pcCyan}
+	rosCommandScratches = newSliceScratchPool[rosCommandScratch](1)
 )
-
-const (
-	rosHeaderIncludes = iota + 1
-	rosSourceIncludes
-	rosZeroCopyHeaderIncludes
-	rosConverterIncludes
-	rosPythonBindingIncludes
-)
-
-var rosIncludeVariables = [...]ENV{
-	rosHeaderIncludes:         internEnv("_ROS_HEADER_INCLUDES"),
-	rosSourceIncludes:         internEnv("_ROS_SOURCE_INCLUDES"),
-	rosZeroCopyHeaderIncludes: internEnv("_ROS_ZERO_COPY_HEADER_INCLUDES"),
-	rosConverterIncludes:      internEnv("_ROS_CONVERTER_INCLUDES"),
-	rosPythonBindingIncludes:  internEnv("_ROS_PY_CPP_INCLUDES"),
-}
 
 type rosEmission struct {
-	env      Environment
-	pathArgs commandArgCache
-	includes [len(rosIncludeVariables)][]ANY
-	dir      VFS
-	lastTool ARG
-	tool     VFS
-	toolRef  NodeRef
+	env          Environment
+	pathArgs     commandArgCache
+	plugin       *rosPlugin
+	pathPrefixes []rosPathPrefix
+	variables    [][]ANY
+	lastTool     ARG
+	tool         VFS
+	toolRef      NodeRef
+}
+
+type rosPathPrefix struct {
+	text STR
+	root VFS
+}
+
+func bindRosPathPrefix(env Environment, prefix STR) rosPathPrefix {
+	text := compilerFlagRootValue(env.expandVariableView(prefix.string()), env)
+	if vfsHasPrefix(text) {
+		root := srcRootDirVFS
+		if text[2] == 'B' {
+			root = bldRootDirVFS
+		}
+		return rosPathPrefix{text: internStr(text[vfsPrefixLen:]), root: root}
+	}
+	return rosPathPrefix{text: internStr(text)}
+}
+
+func (p rosPathPrefix) path(base, suffix string) ANY {
+	rel := internV(p.text.string(), base, suffix)
+	switch p.root {
+	case bldRootDirVFS:
+		return rel.build().any()
+	case srcRootDirVFS:
+		return rel.source().any()
+	default:
+		return rel.any()
+	}
 }
 
 func (e *EmitContext) rosCommandScope() *rosEmission {
@@ -46,7 +56,8 @@ func (e *EmitContext) rosCommandScope() *rosEmission {
 		return e.ros
 	}
 	env := Environment{s: &e.frame.ifEnv}
-	r := &rosEmission{env: env, dir: buildClean(env.expandVariableView(env.string(envRosDir)))}
+	plugin := configuredRosPlugin(e.ctx.fs)
+	r := &rosEmission{env: env, plugin: plugin}
 
 	r.pathArgs = commandArgCache{name: "_ROS__INCLUDE", arena: e.ctx.na.anys}
 	if e.d.scanCtx != nil {
@@ -54,13 +65,19 @@ func (e *EmitContext) rosCommandScope() *rosEmission {
 			r.pathArgs.values = append(r.pathArgs.values, include.rel().any())
 		}
 	}
-	for i, variable := range rosIncludeVariables {
-		if variable != 0 {
-			r.includes[i] = appendQuotedWords(nil, env.expandVariableView(env.string(variable)), 1)
-		}
-	}
 	e.ros = r
 	return r
+}
+
+func (r *rosEmission) bindPluginOperands() {
+	r.pathPrefixes = make([]rosPathPrefix, len(r.plugin.pathPrefixes))
+	for i, prefix := range r.plugin.pathPrefixes {
+		r.pathPrefixes[i] = bindRosPathPrefix(r.env, prefix)
+	}
+	r.variables = make([][]ANY, len(r.plugin.variables))
+	for i, variable := range r.plugin.variables {
+		r.variables[i] = appendQuotedWords(nil, r.env.expandVariableView(r.env.string(variable)), 1)
+	}
 }
 
 func (e *EmitContext) rosTool(name ARG) (NodeRef, VFS) {
@@ -77,87 +94,49 @@ func rosBase(file VFS) string {
 	return strings.TrimSuffix(name, path.Ext(name))
 }
 
-// The registered plugin's split helpers call the configured single-file
-// macros once per output. These are their arguments, before .CMD expansion.
-func (r *rosEmission) splitCalls(src VFS, flags rosSourceFlags, language Language, args []ANY, call func(string, []ANY)) {
-	base := rosBase(src)
-	out := func(suffix string) VFS { return build(r.dir.relString(), "/", base, suffix) }
-	converter := out("_ros_converter.h")
-
-	generate := func(lang STR, file VFS, global bool, kind int, option STR, includes ...VFS) {
-		name := "_ROS_GENERATE_FILE"
-		if global {
-			name = "_ROS_GENERATE_GLOBAL_FILE"
+func (e *EmitContext) rosSourceCommands(meta SrcMeta, src VFS, args []ANY, call func(STR, []ANY)) {
+	if meta.RosFlags&rosPluginSource != 0 {
+		r := e.ros
+		plan := r.plugin.plan(e.d.ros.Language, meta.RosFlags)
+		if (len(plan.paths) != 0 || plan.variables) && r.pathPrefixes == nil {
+			r.bindPluginOperands()
 		}
-
-		args = append(args[:0], src.any(), lang.any(), file.any(), strRosIncludes.any())
-		args = append(args, r.includes[kind]...)
-		for _, include := range includes {
-			args = append(args, include.any())
+		// A path can appear as an output and in several include arguments.
+		var pathScratch [8]ANY
+		paths := pathScratch[:0]
+		if len(plan.paths) != 0 {
+			base := rosBase(src)
+			for _, template := range plan.paths {
+				paths = append(paths, r.pathPrefixes[template.prefix].path(base, template.suffix.string()))
+			}
 		}
-		args = append(args, strRosOptions.any())
-		if option != 0 {
-			args = append(args, option.any())
+		for _, action := range plan.calls {
+			args = args[:0]
+			for _, operand := range action.args {
+				switch operand.kind {
+				case rosArgumentSource:
+					args = append(args, src.any())
+				case rosArgumentPath:
+					args = append(args, paths[operand.value])
+				case rosArgumentVariable:
+					args = append(args, r.variables[operand.value]...)
+				case rosArgumentLiteral:
+					args = append(args, STR(operand.value).any())
+				}
+			}
+			call(action.name, args)
 		}
-
-		call(name, args)
-	}
-
-	if language == LangRosBindings {
-		generate(strRosPythonBindings, out(".py.h"), false, 0, 0)
-		generate(strRosPythonBindings, out(".py.cc"), false, rosPythonBindingIncludes, 0, out(".h"), out(".py.h"))
-
 		return
 	}
 
-	header := out(".h")
-	if flags&rosIncludeConverter != 0 {
-		generate(strCpp2, header, false, rosHeaderIncludes, strRosIncludeConverter, converter)
-	} else {
-		generate(strCpp2, header, false, rosHeaderIncludes, 0)
-	}
-
-	if flags&rosZeroCopy == 0 {
-		generate(strCpp2, out(".cc"), true, rosSourceIncludes, 0, header)
-
-		return
-	}
-	generate(strCpp2, out(".cc"), true, rosSourceIncludes, strHasZeroCopyPeer, header, converter)
-	zeroCopyHeader := out("_zero_copy.h")
-	generate(strCppZeroCopy, zeroCopyHeader, false, rosZeroCopyHeaderIncludes, 0)
-	generate(strCppZeroCopy, out("_zero_copy.cc"), true, rosSourceIncludes, 0, zeroCopyHeader, converter)
-	generate(strCppZeroCopy, converter, false, rosConverterIncludes, 0, header, zeroCopyHeader)
-}
-
-func (e *EmitContext) rosSourceCommands(meta SrcMeta, src VFS, args []ANY, call func(string, []ANY)) {
-	flags := meta.RosFlags
-	if flags&rosSplitOutput != 0 {
-		e.ros.splitCalls(src, flags, e.d.ros.Language, args, call)
-
-		return
-	}
-
-	args = append(args, src.any())
-	name := "_SRC:msg"
-
-	switch {
-	case meta.RosCommand != tokInvalid:
-		name = meta.RosCommand.string()
-	case flags&rosPluginSource != 0 && e.d.ros.Language == LangPy:
-		name = "_PY_ROS_MSG_CMD"
+	name := meta.RosCommand.str()
+	if meta.RosCommand == tokInvalid {
+		name = internStr("_SRC:msg")
 		if strings.HasSuffix(src.relString(), ".srv") {
-			name = "_PY_ROS_SRV_CMD"
+			name = internStr("_SRC:srv")
 		}
-	case flags&rosPluginSource != 0 && e.d.ros.Language == LangGo:
-		name = "_GO_ROS_MSG_CMD"
-	case flags&rosZeroCopy != 0:
-		name = "ROS_ZERO_COPY_MSG_CMD"
-		if e.d.ros.Language == LangCPP && flags&rosIncludeConverter != 0 {
-			args = append(args, strRosIncludeConverter.any())
-		}
-	case strings.HasSuffix(src.relString(), ".srv"):
-		name = "_SRC:srv"
 	}
+	args = append(args, src.any())
 	if meta.RosOptions != 0 {
 		for option := range strings.SplitSeq(meta.RosOptions.string(), "\x00") {
 			args = append(args, internAny(option))
@@ -308,8 +287,8 @@ func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit fu
 		scope.env.resourceUses = &expansion.resources
 	}
 
-	e.rosSourceCommands(meta, src, scratch.callArgs[:0], func(name string, args []ANY) {
-		command := conf.program.commands[name]
+	e.rosSourceCommands(meta, src, scratch.callArgs[:0], func(name STR, args []ANY) {
+		command := conf.program.commands[name.string()]
 		if command == nil || command.cmd == "" {
 			return
 		}
@@ -317,7 +296,7 @@ func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit fu
 		expansion.outputs, expansion.includes = scratch.outputs[:0], scratch.includes[:0]
 		expansion.attributes, expansion.cwd = scratch.attrs[:0], 0
 		expansion.kv, expansion.exts, expansion.resources = KV{}, expansion.exts[:0], expansion.resources[:0]
-		argv := scope.appendMacroCommand(scratch.words[:0], command, args, name)
+		argv := scope.appendMacroCommand(scratch.words[:0], command, args, name.string())
 		if !plan {
 			expansion.endCommand()
 		}
@@ -339,7 +318,7 @@ func (e *EmitContext) rosSourcePosition(meta SrcMeta) ([]VFS, []VFS, int32) {
 	mark := len(e.prodVFS)
 	e.expandRosSource(meta, src, true, func(cmd *rosCommandExpansion, _ []ANY) {
 		for _, out := range cmd.outputs {
-			if out.flags&modNoAuto != 0 {
+			if out.flags&(modNoAuto|modTmp) != 0 {
 				noAuto = append(noAuto, out.path)
 			} else {
 				e.prodVFS = append(e.prodVFS, out.path)
@@ -376,6 +355,7 @@ func (e *EmitContext) emitRosSource(meta SrcMeta) {
 	}
 
 	src := e.sourceForEmission(meta)
+	r := e.rosCommandScope()
 	closure := e.scanner.walkClosure(src, d.scanCtx, scanDomainRos)
 	var importStorage [8]rosImportedMessage
 	imports := importStorage[:0]
@@ -385,7 +365,7 @@ func (e *EmitContext) emitRosSource(meta SrcMeta) {
 		for _, dep := range children {
 			dir := path.Dir(dep.relString())
 			kind := path.Base(dir)
-			if kind == "msg" || kind == "srv" && configuredRosPlugin(ctx.fs).services {
+			if kind == "msg" || kind == "srv" && r.plugin.services {
 				dir = path.Dir(dir)
 			}
 			imports = append(imports, rosImportedMessage{dir: cleanRel(dir), name: rosBase(dep)})
@@ -393,21 +373,22 @@ func (e *EmitContext) emitRosSource(meta SrcMeta) {
 	}
 
 	base := rosBase(src)
-	mapImports := rosSplitGeneration(Environment{s: &e.frame.ifEnv})
+	mapImports := rosSplitGeneration(r.env)
+	service := strings.HasSuffix(src.relString(), ".srv")
 	emitted := false
 	e.expandRosSource(meta, src, false, func(cmd *rosCommandExpansion, args []ANY) {
 		if len(cmd.outputs) == 0 {
 			return
 		}
 		emitted = true
-		e.emitRosAction(meta, cmd, args, closure, base, mapImports, imports)
+		e.emitRosAction(meta, cmd, args, closure, base, mapImports, service, imports)
 	})
 	if !emitted {
 		reportNoOutputs()
 	}
 }
 
-func (e *EmitContext) emitRosAction(meta SrcMeta, command *rosCommandExpansion, args []ANY, closure Closure, base string, mapImports bool, imports []rosImportedMessage) {
+func (e *EmitContext) emitRosAction(meta SrcMeta, command *rosCommandExpansion, args []ANY, closure Closure, base string, mapImports, service bool, imports []rosImportedMessage) {
 	na := e.ctx.na
 	var outs [5]VFS
 	outputs := outs[:0]
@@ -457,21 +438,29 @@ func (e *EmitContext) emitRosAction(meta SrcMeta, command *rosCommandExpansion, 
 	for _, output := range command.outputs {
 		out := output.path
 		parsed := grouped
-		if suffix, ok := strings.CutPrefix(path.Base(out.relString()), base); ok && mapImports && len(imports) > 0 {
-			switch suffix {
-			case ".h", "_zero_copy.h", "_ros_converter.h":
+		if mapImports && len(imports) > 0 {
+			suffix, matched := strings.CutPrefix(path.Base(out.relString()), base)
+			if matched && service {
+				// The wrapper receives message types through the service part headers.
+				suffix, matched = strings.CutPrefix(suffix, "Request")
+				if !matched {
+					suffix, matched = strings.CutPrefix(suffix, "Response")
+				}
+			}
+			if matched && (suffix == ".h" || suffix == "_zero_copy.h" || suffix == "_ros_converter.h") {
 				parsed = e.rosParsedIncludes(configured, imports, suffix)
 			}
 		}
+		flags := actionOutputModifiers(output.flags)
 		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: outputs[0],
-			GeneratorRefs: toolRefs, OnUse: pending, ParsedIncludes: parsed})
-		if output.flags&modNoAuto != 0 {
+			GeneratorRefs: toolRefs, OnUse: pending, ParsedIncludes: parsed, OutputFlags: flags})
+		if flags&(outputNoAuto|outputTemporary) != 0 {
 			continue
 		}
 		if isCCSourceExt(out.relString()) {
 			child := meta
 			child.Source = out.any()
-			child.Global = output.flags&modGlobal != 0
+			child.Global = flags&outputGlobal != 0
 			e.enqueueSrc(child)
 		} else if e.d.ros.Language == LangGo && strings.HasSuffix(out.relString(), ".go") {
 			e.collectGoAutoSource(out, meta.Seq)
