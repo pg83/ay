@@ -15,6 +15,14 @@ class ArchiveMembersTest(MakeTest):
         for file in files:
             self.write(file, "static_assert(true);\n")
 
+    def module_extensions(self, inputs, global_inputs):
+        conf = "build/ymake.core.conf"
+        declaration = "module LIBRARY: _LIBRARY {"
+        text = (self.root / conf).read_text()
+        self.assertIn(declaration, text)
+        properties = f"\n    .EXTS={inputs}\n    .GLOBAL_EXTS={global_inputs}"
+        self.write_tree(conf, text.replace(declaration, declaration + properties, 1))
+
     def assert_archive(self, graph, output, members, producers, extra_inputs=(), *, variant_object=None):
         output_path = f"$(B)/{PROJECT}/{output}"
         if variant_object is None:
@@ -194,11 +202,7 @@ SRCS(a.cpp)""")
         self.assertIn(self.node(graph, "seed.txt")["uid"], self.node(graph, "deferred.pyplugin")["deps"])
 
     def test_module_definition_controls_direct_input_extensions(self):
-        conf = "build/ymake.core.conf"
-        declaration = "module LIBRARY: _LIBRARY {"
-        text = (self.root / conf).read_text()
-        self.assertIn(declaration, text)
-        self.write_tree(conf, text.replace(declaration, declaration + "\n    .EXTS=.o .record\n    .GLOBAL_EXTS=.o .record", 1))
+        self.module_extensions(".o .record", ".o .record")
         self.generator()
         self.sources("value.cpp", "registration.cpp")
         self.library("""SRCS(value.cpp GLOBAL registration.cpp)
@@ -210,3 +214,15 @@ RUN_PYTHON3(generate.py OUT_NOAUTO other.record)""")
                             ("value.record", "other.record", "value.cpp.o"))
         self.assert_archive(graph, "libanswer.global.a", self.paths("registration.record", "registration.cpp.o"),
                             ("value.record", "registration.cpp.o"), self.paths("value.record"))
+
+    def test_compiler_outputs_require_a_module_input_extension(self):
+        self.module_extensions(".record", ".record")
+        self.generator()
+        self.sources("value.cpp", "registration.cpp")
+        self.library("""SRCS(value.cpp GLOBAL registration.cpp)
+RUN_PYTHON3(generate.py OUT value.record OUT_GLOBAL registration.record)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("value.record"), ("value.record",))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("registration.record"),
+                            ("value.record",), self.paths("value.record"))
