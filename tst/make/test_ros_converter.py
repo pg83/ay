@@ -264,6 +264,8 @@ END()
                                      ("Reading.go", "golang")):
                     args, = self.generator_args(graph, self.node(graph, output), reading)
                     self.assertEqual(args[1:3], ["--language", lang])
+                bindings = self.node(graph, "Reading.py.h")["uid"] == self.node(graph, "Reading.py.cc")["uid"]
+                self.assertEqual(bindings, not split)
 
     def assert_service_inputs(self, graph, node, build, outputs):
         self.assertEqual({out.removeprefix(build) for out in node["inputs"] if out.startswith(build)}, outputs)
