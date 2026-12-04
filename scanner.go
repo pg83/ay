@@ -948,7 +948,7 @@ func (sc *ScanCtx) forEachChild(v VFS, fn func(VFS)) {
 }
 
 func (sc *ScanCtx) opaqueInputs(v VFS) []VFS {
-	inputs, _ := sc.scanner.codegen.textTemplates.get(v)
+	inputs, _ := sc.scanner.codegen.opaqueIncludes.get(v)
 
 	return inputs
 }

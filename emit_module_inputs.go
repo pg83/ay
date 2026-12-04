@@ -21,15 +21,7 @@ func moduleOutputPath(result *ModuleEmitResult) VFS {
 	return 0
 }
 
-func (e *EmitContext) appendModulePeer(paths []VFS, result *ModuleEmitResult, capacity int) []VFS {
-	output := moduleOutputPath(result)
-
-	if output == 0 {
-		return paths
-	}
-
-	info := e.codegen.moduleInputs(output)
-
+func (e *EmitContext) appendModulePeer(paths []VFS, output VFS, info *ModuleInputInfo, capacity int) []VFS {
 	if info == nil || len(info.Includes) == 0 && info.Globals == nil && len(info.CythonGlobalIncludes) == 0 {
 		return paths
 	}
@@ -103,6 +95,7 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	if e.peers != nil {
 		peers = e.peers.Modules
 		buildFrom = e.peers.BuildFromInputs
+		e.deferBuildFromSources(&node.Node, e.peers.BuildFromPeers)
 	}
 
 	e.includeNodeInputs(&node)
@@ -115,6 +108,12 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	e.codegen.moduleBuildDeps.put(ref, buildDeps)
 
 	return ref
+}
+
+func (e *EmitContext) deferBuildFromSources(node *Node, peers []VFS) {
+	for _, peer := range peers {
+		e.scanner.addInputFix(node, peer, fixBuildFromSources)
+	}
 }
 
 func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, buildFrom InputChunks, useGlobals bool) InputChunks {

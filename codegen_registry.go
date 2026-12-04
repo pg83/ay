@@ -197,8 +197,16 @@ type IncludedInputPlan struct {
 type ModuleIncludedDeps struct {
 	Inputs        []VFS
 	Refs          []NodeRef
+	TemplateRoots []VFS
 	settle        func(*ModuleIncludedDeps)
 	BuildFromOnly bool
+}
+
+func (info *GeneratedFileInfo) buildFromDeps() *ModuleIncludedDeps {
+	if deps := info.moduleIncludedDeps(); deps != nil && deps.BuildFromOnly {
+		return deps
+	}
+	return nil
 }
 
 func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
@@ -290,7 +298,7 @@ type CodegenRegistry struct {
 	byRel           DenseMap[STR, *GeneratedFileInfo]
 	ownerSlots      []ownerSlot
 	bySplit         *IntMap[splitLookup]
-	textTemplates   SparseMap[VFS, []VFS]
+	opaqueIncludes  SparseMap[VFS, []VFS]
 	splitGeneration uint32
 	splitGens       []uint32
 	splitTails      BitSet
@@ -312,11 +320,11 @@ type prefixDepth struct {
 
 func newCodegenRegistry(na *NodeArenas) *CodegenRegistry {
 	return &CodegenRegistry{
-		na:            na,
-		splitGens:     make([]uint32, 1<<splitBucketBits),
-		prefixDepths:  make([]prefixDepth, 1<<splitDepthBits),
-		textTemplates: newSparseMap[VFS, []VFS](16),
-		files:         ScannedFileCache{diagnostics: newSparseMap[uint32, *IncludeDiagnostics](16)},
+		na:             na,
+		splitGens:      make([]uint32, 1<<splitBucketBits),
+		prefixDepths:   make([]prefixDepth, 1<<splitDepthBits),
+		opaqueIncludes: newSparseMap[VFS, []VFS](16),
+		files:          ScannedFileCache{diagnostics: newSparseMap[uint32, *IncludeDiagnostics](16)},
 		attributes: GeneratedFileAttributes{
 			gztProto:        newSparseMap[uint32, *GztProtoProducer](16),
 			collectionPeers: newSparseMap[uint32, *CollectionPeerInfo](64),
@@ -492,8 +500,18 @@ func (r *CodegenRegistry) forwardTemplateInputs(output VFS, templates, textTempl
 		r.putRel(info)
 	}
 
-	info.rareFields().ClosureLeaves = r.na.dedupClosure(info.closureLeaves(), [][]VFS{templates})
-	r.forwardTextTemplates(output, textTemplates)
+	if deps := info.buildFromDeps(); deps != nil && len(deps.TemplateRoots) > 0 {
+		// Registered module templates export their producers and BuildFrom
+		// sources separately from the file's include closure.
+		templates = slices.DeleteFunc(slices.Clone(templates), func(input VFS) bool {
+			return slices.Contains(deps.TemplateRoots, input)
+		})
+	}
+
+	if len(templates) > 0 {
+		info.rareFields().ClosureLeaves = r.na.dedupClosure(info.closureLeaves(), [][]VFS{templates})
+	}
+	r.forwardOpaqueIncludes(output, textTemplates)
 }
 
 func (r *CodegenRegistry) forwardModuleIncludedDeps(output VFS, deps *ModuleIncludedDeps) {
@@ -526,14 +544,14 @@ func (r *CodegenRegistry) moduleIncludedDeps(input VFS) *ModuleIncludedDeps {
 	return nil
 }
 
-func (r *CodegenRegistry) forwardTextTemplates(output VFS, inputs []VFS) {
+func (r *CodegenRegistry) forwardOpaqueIncludes(output VFS, inputs []VFS) {
 	if len(inputs) == 0 {
 		return
 	}
 
-	previous, _ := r.textTemplates.get(output)
+	previous, _ := r.opaqueIncludes.get(output)
 
-	r.textTemplates.put(output, r.na.dedupClosure(previous, [][]VFS{inputs}))
+	r.opaqueIncludes.put(output, r.na.dedupClosure(previous, [][]VFS{inputs}))
 }
 
 func (r *CodegenRegistry) shareInputLoop(members []VFS) {

@@ -38,17 +38,28 @@ func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutput
 	}
 
 	templates = e.ctx.na.dedupClosure(templates)
+	includedBuilds := templates
 
-	var includedInputs *IncludedInputPlan
+	if node.Module && len(templates) > 0 {
+		// The .in BuildFrom rule also exports the template's included
+		// producers. Their source inputs follow a separate edge.
+		var builds []VFS
 
-	if len(templates) > 0 {
-		includedInputs = &IncludedInputPlan{Roots: templates}
+		for _, template := range templates {
+			e.includeClosure(template).each(func(file VFS) {
+				if file.isBuild() {
+					builds = append(builds, file)
+				}
+			})
+		}
+
+		includedBuilds = e.ctx.na.dedupClosure(builds)
 	}
 
-	return e.registerLazyModuleOutputs(node, needs, ownedOutputs, templates, includedInputs)
+	return e.registerLazyModuleOutputs(node, needs, ownedOutputs, includedBuilds, templates)
 }
 
-func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutputs, includedBuilds []VFS, includedInputs *IncludedInputPlan) NodeRef {
+func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutputs, includedBuilds, templates []VFS) NodeRef {
 	ctx, reg, na := e.ctx, e.codegen, e.ctx.na
 	ref := ctx.emit.reserve()
 
@@ -99,8 +110,27 @@ func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutpu
 		ownedOutputs = node.Outputs
 	}
 
+	var moduleDeps *ModuleIncludedDeps
+	var includedInputs *IncludedInputPlan
+
+	if len(templates) > 0 {
+		if node.Module {
+			moduleDeps = &ModuleIncludedDeps{BuildFromOnly: true, TemplateRoots: templates}
+		} else {
+			includedInputs = &IncludedInputPlan{Roots: templates}
+		}
+	}
+
 	for _, out := range ownedOutputs {
-		reg.register(GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: includedBuilds, IncludedInputs: includedInputs})
+		reg.register(GeneratedFileSpec{
+			OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial,
+			ProducerRef: ref, OnUse: pending, IncludedBuildInputs: includedBuilds,
+			IncludedInputs: includedInputs, ModuleIncludedDeps: moduleDeps,
+		})
+
+		if moduleDeps != nil {
+			reg.forwardOpaqueIncludes(out, includedBuilds)
+		}
 	}
 
 	return ref

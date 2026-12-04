@@ -65,12 +65,9 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 	var peerOutputs []VFS
 	var peerIncludedBuilds [][]VFS
+	var sourcePeers []VFS
 
 	for _, peer := range peers {
-		if buildFromPeers {
-			inputs = append(inputs, e.rustPeerTemplateInputs(peer.result)...)
-		}
-
 		peerOutput := moduleOutputPath(peer.result)
 		if d.resourcePassPeers && peer.result.SbomComponentPath != nil {
 			peerOutputs = append(peerOutputs, *peer.result.SbomComponentPath)
@@ -80,6 +77,15 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 		if info == nil {
 			continue
+		}
+
+		if buildFromPeers {
+			if deps := info.buildFromDeps(); deps != nil {
+				inputs = append(inputs, deps.Inputs...)
+				if len(deps.TemplateRoots) > 0 {
+					sourcePeers = append(sourcePeers, peerOutput)
+				}
+			}
 		}
 
 		if moduleInputs := info.moduleInputs(); moduleInputs != nil {
@@ -259,6 +265,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
 		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...)), text: na.vfsList(textInputs...)},
 	}
+	e.deferBuildFromSources(&node.Node, sourcePeers)
 
 	// The JSON visitor passes peer outputs and their included producers through
 	// PassPeers. A template's included sources follow only a direct BuildFrom edge.
@@ -282,14 +289,4 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}
 
 	return result
-}
-
-func (e *EmitContext) rustPeerTemplateInputs(peer *ModuleEmitResult) []VFS {
-	if isRustModule(peer.ModuleStmtName) {
-		if deps := e.codegen.moduleIncludedDeps(moduleOutputPath(peer)); deps != nil && deps.BuildFromOnly {
-			return deps.Inputs
-		}
-	}
-
-	return nil
 }

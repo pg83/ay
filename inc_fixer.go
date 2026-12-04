@@ -7,6 +7,7 @@ const (
 	fixIncludedSources
 	fixInputLoop
 	fixProducer
+	fixBuildFromSources
 )
 
 type FixID uint32
@@ -108,7 +109,7 @@ func (f *IncludeFixer) activate(id FixID, selectProducer func(NodeRef)) {
 	s := entry.scanner
 
 	switch entry.kind {
-	case fixIncludedSources, fixInputLoop:
+	case fixIncludedSources, fixInputLoop, fixBuildFromSources:
 
 	default:
 		s.activateInclude(entry.file, selectProducer)
@@ -143,20 +144,28 @@ func (f *IncludeFixer) resolve(entry *includeFix, na *NodeArenas) {
 				add(file)
 			}
 		}
-	case fixIncludedSources, fixInputLoop:
+	case fixIncludedSources, fixInputLoop, fixBuildFromSources:
 		if info := s.codegen.lookup(entry.file); info != nil {
+			var roots []VFS
+
 			if entry.kind == fixInputLoop {
 				inputs = append(inputs, info.inputLoopSources()...)
 			}
 
-			if included := info.includedInputs(); included != nil {
-				for _, root := range included.Roots {
-					s.establishedClosure(root).each(func(file VFS) {
-						if file.isSource() {
-							inputs = append(inputs, file)
-						}
-					})
+			if entry.kind == fixBuildFromSources {
+				if deps := info.buildFromDeps(); deps != nil {
+					roots = deps.TemplateRoots
 				}
+			} else if included := info.includedInputs(); included != nil {
+				roots = included.Roots
+			}
+
+			for _, root := range roots {
+				s.establishedClosure(root).each(func(file VFS) {
+					if file.isSource() {
+						inputs = append(inputs, file)
+					}
+				})
 			}
 		}
 	}
@@ -178,11 +187,16 @@ func (f *IncludeFixer) finish(e *StreamingEmitter) {
 		}
 
 		n, nr := 0, len(node.DepRefs)
+		var buildFrom []VFS
 
 		for _, id := range node.inputFixes() {
 			entry := &f.entries.s[id-1]
 
-			n += len(entry.inputs)
+			if entry.kind == fixBuildFromSources {
+				buildFrom = append(buildFrom, entry.inputs...)
+			} else {
+				n += len(entry.inputs)
+			}
 			nr += len(entry.refs)
 		}
 
@@ -191,11 +205,25 @@ func (f *IncludeFixer) finish(e *StreamingEmitter) {
 			k := 0
 
 			for _, id := range node.inputFixes() {
-				k += copy(extra[k:], f.entries.s[id-1].inputs)
+				if entry := &f.entries.s[id-1]; entry.kind != fixBuildFromSources {
+					k += copy(extra[k:], entry.inputs)
+				}
 			}
 
 			e.na.vfs.commit(k)
 			node.Inputs = appendInputChunks(e.na, node.Inputs, e.na.inputList(extra[:k:k]))
+		}
+		if len(buildFrom) > 0 {
+			dedupers.with(func(seen *DeDuper) {
+				for _, chunk := range node.Inputs {
+					for _, input := range chunk {
+						seen.addStable(input.strID())
+					}
+				}
+				if added := e.na.filterSeen(seen, buildFrom); len(added) > 0 {
+					node.Inputs = appendInputChunks(e.na, node.Inputs, e.na.inputList(added))
+				}
+			})
 		}
 
 		if nr > len(node.DepRefs) {

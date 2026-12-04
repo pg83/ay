@@ -41,6 +41,6 @@ func composeCPNode(instance ModuleInstance, src VFS, dst VFS, extraInputs []VFS,
 			Env: env}),
 		Env: env, Inputs: inputs, KV: &cpKV,
 		Outputs:   na.vfsList(dst),
-		Resources: usesPython3}, input: InputSpec{text: na.vfsList(append([]VFS{src}, ownInputs...)...)},
+		Resources: usesPython3}, input: InputSpec{roots: inputs, text: na.vfsList(append([]VFS{src}, ownInputs...)...)},
 	}
 }

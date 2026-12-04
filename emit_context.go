@@ -8,6 +8,7 @@ import (
 type PeerContext struct {
 	Modules           []VFS
 	BuildFromInputs   InputChunks
+	BuildFromPeers    []VFS
 	GlobalSources     []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
@@ -400,8 +401,13 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 			e.scanner.deferClosure(&node.Node, cl, fixIncludes)
 		}
 
-		if info := e.codegen.lookup(node.input.root); info != nil && info.includedInputs() != nil {
-			e.scanner.addInputFix(&node.Node, node.input.root, fixIncludedSources)
+		if info := e.codegen.lookup(node.input.root); info != nil {
+			if info.includedInputs() != nil {
+				e.scanner.addInputFix(&node.Node, node.input.root, fixIncludedSources)
+			}
+			if deps := info.buildFromDeps(); deps != nil && len(deps.TemplateRoots) > 0 {
+				e.scanner.addInputFix(&node.Node, node.input.root, fixBuildFromSources)
+			}
 		}
 
 		if len(node.input.roots) == 0 {
@@ -468,11 +474,17 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 	for _, chunk := range node.input.roots {
 		for _, input := range chunk {
 			if deps := e.codegen.moduleIncludedDeps(input); deps != nil && (explicitRoots || !deps.BuildFromOnly) {
-				if included == nil {
-					included = inputChunkScratches.get()
+				if len(deps.TemplateRoots) > 0 {
+					e.scanner.addInputFix(&node.Node, input, fixBuildFromSources)
 				}
 
-				included = append(included, deps.Inputs)
+				if len(deps.Inputs) > 0 {
+					if included == nil {
+						included = inputChunkScratches.get()
+					}
+
+					included = append(included, deps.Inputs)
+				}
 
 				switch {
 				case len(deps.Refs) == 0:

@@ -2779,14 +2779,29 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	var modulePeers []VFS
 	var peerBuildInputs InputChunks
+	var sourcePeers []VFS
 	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
 	for _, peer := range resolved {
-		modulePeers = e.appendModulePeer(modulePeers, peer.result, len(resolved))
+		output := moduleOutputPath(peer.result)
+		if output == 0 {
+			continue
+		}
 
-		if buildFromPeers {
-			if inputs := e.rustPeerTemplateInputs(peer.result); len(inputs) > 0 {
-				peerBuildInputs = append(peerBuildInputs, inputs)
+		info, _ := e.codegen.byRel.get(output.rel())
+		if info == nil {
+			continue
+		}
+		modulePeers = e.appendModulePeer(modulePeers, output, info.moduleInputs(), len(resolved))
+
+		if buildFromPeers && output.isBuild() && !info.InputsOnly {
+			if deps := info.buildFromDeps(); deps != nil {
+				if len(deps.Inputs) > 0 {
+					peerBuildInputs = append(peerBuildInputs, deps.Inputs)
+				}
+				if len(deps.TemplateRoots) > 0 {
+					sourcePeers = append(sourcePeers, output)
+				}
 			}
 		}
 	}
@@ -2798,6 +2813,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	frame.peerCtx = PeerContext{
 		Modules:           modulePeers,
 		BuildFromInputs:   peerBuildInputs,
+		BuildFromPeers:    sourcePeers,
 		GlobalSources:     globalSources,
 		PeerAddInclGlobal: compilePeerIncludes,
 		ResourceGlobals:   resourceGlobalsClosure,

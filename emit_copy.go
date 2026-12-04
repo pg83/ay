@@ -113,7 +113,7 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 
 		if srcIsTemplate(srcVFS) {
 			if srcVFS.isSource() && !entry.WithContext {
-				reg.forwardTextTemplates(dstVFS, ctx.na.vfsList(srcVFS))
+				reg.forwardOpaqueIncludes(dstVFS, ctx.na.vfsList(srcVFS))
 			} else {
 				info.ClosureLeaves = ctx.na.vfsList(srcVFS)
 			}
