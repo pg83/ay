@@ -71,8 +71,8 @@ func throwFmt(format string, args ...any) {
 }
 
 var (
-	versionedResourceRe = regexp.MustCompile(`\$\(([A-Z][A-Z0-9_]*)-(?:sbr:)?[0-9]+\)`)
-	resourceMountFoldRe = regexp.MustCompile(`\$\(B\)/resources/([A-Z_][A-Z0-9_]*)`)
+	versionedResourceRe = regexp.MustCompile(`\$\(([A-Z][A-Za-z0-9_]*)-(?:sbr:)?[0-9]+\)`)
+	resourceMountFoldRe = regexp.MustCompile(`\$\(B\)/resources/([A-Z_][A-Za-z0-9_]*)`)
 )
 
 func normPath(s string) string {
