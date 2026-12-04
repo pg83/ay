@@ -314,6 +314,38 @@ END()
                  if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}]
         self.assertEqual(flags, ["-DNATIVE_OWNER"])
 
+    def test_explicit_src_processes_a_file_accepted_as_module_input(self):
+        config = "build/internal/conf/project_specific/apphost.conf"
+        self.write_tree(config, (self.root / config).read_text() + """\
+
+multimodule PROTO_LIBRARY {
+    module ZZZ_INPUT_PROTO: _CPP_PROTO {
+        .EXTS=.cpp
+        MODULE_SUFFIX=.input$_CPP_PROTO_MODULE_SUFFIX
+        DISABLE(START_TARGET)
+    }
+}
+""")
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO ZZZ_INPUT_PROTO)
+COPY_FILE(source.tmpl shared.cpp AUTO)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+ENDIF()
+IF (MODULE_TAG == ZZZ_INPUT_PROTO)
+    SRC(${ARCADIA_BUILD_ROOT}/${MODDIR}/shared.cpp -DEXPLICIT_ENTRY)
+ENDIF()
+END()
+""")
+        self.write("source.tmpl", "int answer() { return 1; }\n")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        graph = self.graph()
+        generated = self.node(graph, "shared.cpp")
+        compiled = self.node(graph, "shared.cpp.o")
+        self.assertIn(generated["uid"], compiled["deps"])
+        self.assertIn("-DEXPLICIT_ENTRY", [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]])
+
     def test_shared_source_rule_uses_the_declaring_variant(self):
         config = "build/internal/conf/project_specific/apphost.conf"
         content = (self.root / config).read_text()
