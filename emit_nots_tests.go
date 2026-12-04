@@ -190,13 +190,16 @@ func (e *EmitContext) notsCheckSuites(target string, globals []ResourceDecl, fil
 
 	var suites []*TestSuite
 
-	var names []string
+	names := make([]string, len(files))
 	var related []ANY
 
-	for _, file := range files {
-		names = append(names, strings.TrimPrefix(file.relString(), target+"/"))
+	for i, file := range files {
+		names[i] = strings.TrimPrefix(file.relString(), target+"/")
 		related = append(related, file.any())
 	}
+
+	// TsCheckSuite sorts the module-relative file list from DART for the runner.
+	slices.Sort(names)
 
 	related = sortedUniqueByText(append(related, source(target, "/package.json").any()))
 
