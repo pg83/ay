@@ -45,10 +45,29 @@ class CppStyleDeclarationsTest(MakeTest):
     def test_allowlist_uses_python_string_literals(self):
         self.maps_library()
         original = (self.root / LINT_FIELDS).read_text()
-        for expression in (f'r"{PROJECT}"', f'u"{PROJECT[:1]}" "\\N{{LOW LINE}}{PROJECT[2:]}"'):
+        for expression in (f'r"{PROJECT}"', f'u"{PROJECT}"', f'"{PROJECT[:1]}" "\\N{{LOW LINE}}{PROJECT[2:]}"'):
             with self.subTest(expression=expression):
                 self.write_tree(LINT_FIELDS, original.replace(ALLOWLIST, ALLOWLIST + f"\n        {expression},", 1))
                 self.assert_maps_check()
+
+    def test_allowlist_resolves_normalized_names(self):
+        self.maps_library()
+        original = (self.root / LINT_FIELDS).read_text()
+        source = original.replace("class LintExtraParams:", f"préfixe = {PROJECT!r}\n\n\nclass LintExtraParams:", 1)
+        self.write_tree(LINT_FIELDS, source.replace(ALLOWLIST, ALLOWLIST + "\n        pre\u0301fixe,", 1))
+        self.assert_maps_check()
+
+    def test_allowlist_resolves_names_in_the_class_body(self):
+        self.maps_library()
+        original = (self.root / LINT_FIELDS).read_text()
+        source = original.replace("class LintExtraParams:", f"""_prefix = "unrelated"
+
+
+class LintExtraParams:
+    _prefix = {PROJECT!r}
+""", 1)
+        self.write_tree(LINT_FIELDS, source.replace(ALLOWLIST, ALLOWLIST + "\n        _prefix,", 1))
+        self.assert_maps_check()
 
     def test_allowlist_folds_shared_tuples_in_class_scope(self):
         self.maps_library()
@@ -203,6 +222,17 @@ class CppStyleInvocationTest(MakeTest):
         self.program("NO_LINT()\nSTYLE_CPP(bogus)")
         errors, outputs = self.autocheck_outputs()
         self.assertTrue(all("LINT-CONFIGS" not in triple[0] for triple in errors.get(PROJECT, [])), errors)
+        self.assertNotIn(f"$(B)/{PROJECT}/test-results/clang_format/meta.json", outputs)
+
+    def test_config_type_does_not_match_a_list(self):
+        self.program(f"SET(MODULE_COMMON_CONFIGS_DIR {PROJECT}/config)\nSTYLE_CPP(CONFIG_TYPE .clang-format)")
+        self.write("config/.clang-format", "BasedOnStyle: LLVM\n")
+        original = (self.root / LINT_CONSTANTS).read_text()
+        self.write_tree(LINT_CONSTANTS, mapping_entry(
+            original, "LINTER_CONFIG_TYPES", "CppLinterName.ClangFormat", '[[".clang-format"]]',
+        ))
+        errors, outputs = self.autocheck_outputs()
+        self.assertEqual(errors, {PROJECT: [[CONFIG_TYPE_ERROR.replace("tuple found", "list found"), 0, 0]]})
         self.assertNotIn(f"$(B)/{PROJECT}/test-results/clang_format/meta.json", outputs)
 
     def test_invalid_config_keeps_formatter_peer_and_other_check(self):

@@ -123,7 +123,10 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
         lines = plugin.splitlines(keepends=True)
         del lines[handler.decorator_list[0].lineno - 1:handler.decorator_list[0].end_lineno]
-        unregistered = f"\n\ndef onadd_check_py_imports(unit):\n    unit.onpeerdir([{IMPORT_PEER!r}])\n"
+        unregistered = (
+            "\n\n@ymake.macro\ndef onadd_check_py_imports(unit: ymake.Unit):\n"
+            f"    unit.onpeerdir([{IMPORT_PEER!r}])\n"
+        )
         self.write_tree(YTEST_PLUGIN, "".join(lines) + unregistered)
         self.recurse(("program",))
         self.sources("program", "PY3_PROGRAM", py_srcs=True)
@@ -144,6 +147,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
         analysis, _, peer = handler.body[:3]
         lines = plugin.splitlines(keepends=True)
+        lines[handler.body[-1].lineno - 1] = "    if data and not unit.get('OMIT_IMPORT_DART'):\n"
         lines[analysis.lineno - 1:peer.end_lineno] = [
             "    analysis = unit.get('CPP_ANALYSIS_MODE') == 'yes'\n",
             "    empty_mask = not unit.get('NO_CHECK_IMPORTS_FOR_VALUE').strip()\n",
@@ -167,6 +171,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
             ("override_peer", "SET(OMIT_IMPORT_PEER yes)\nSET(IMPORT_PEER_OVERRIDE yes)", True, True),
             ("analysis", "SET(KEEP_IMPORT_PEER yes)\nSET(CPP_ANALYSIS_MODE yes)", True, False),
             ("empty_mask", "SET(KEEP_IMPORT_PEER yes)\nSET(NO_CHECK_IMPORTS_FOR_VALUE)", True, False),
+            ("no_dart", "SET(OMIT_IMPORT_DART yes)", True, False),
             ("skip", "SET(SKIP_IMPORT_CHECK yes)", True, False),
             ("run", "SET(SKIP_IMPORT_CHECK yes)\nSET(RUN_IMPORT_CHECK yes)", True, True),
         )
