@@ -167,6 +167,42 @@ SRCS(value.cpp)""")
         self.assertCountEqual(standalone["outputs"], self.paths("standalone.pyplugin", "standalone.a"))
         self.assertIn(standalone["uid"], graph["result"])
 
+    def test_resource_extension_is_routed_by_output_scope(self):
+        self.generator()
+        self.sources("value.cpp")
+        self.library("""SRCS(value.cpp)
+RUN_PYTHON3(generate.py OUT local.pyres local.o local.a OUT_NOAUTO quiet.pyres OUT_GLOBAL forwarded.pyres global.o global.a)
+RUN_PYTHON3(generate.py OUT_GLOBAL standalone.pyres)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a",
+                            self.paths("local.pyres", "local.o", "local.a", "quiet.pyres", "value.cpp.o"),
+                            ("local.pyres", "value.cpp.o"))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("global.o"), ("local.pyres",),
+                            self.paths("local.pyres"))
+        standalone = self.node(graph, "standalone.pyres")
+        self.assertIn(standalone["uid"], graph["result"])
+
+    def test_configured_output_modifiers_control_the_action_queue(self):
+        conf = "build/ymake.core.conf"
+        text = (self.root / conf).read_text()
+        original = "${hide;output:OUT} ${hide;noauto;output:OUT_NOAUTO} ${hide;global;output:OUT_GLOBAL}"
+        replacement = "${hide;global;output:OUT} ${hide;tmp:OUT_NOAUTO} ${hide;noauto;output:OUT_GLOBAL}"
+        self.assertEqual(text.count(original), 1)
+        self.write_tree(conf, text.replace(original, replacement))
+        self.generator()
+        self.sources("value.cpp")
+        self.library("""SRCS(value.cpp)
+RUN_PYTHON3(generate.py OUT registration.o OUT_NOAUTO scratch.o OUT_GLOBAL member.a unused.cpp)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("member.a", "value.cpp.o"),
+                            ("member.a", "value.cpp.o"), self.paths("registration.o"))
+        self.assert_archive(graph, "libanswer.global.a", self.paths("registration.o"), ("registration.o",))
+        self.assertCountEqual(self.node(graph, "member.a")["outputs"],
+                              self.paths("registration.o", "scratch.o", "member.a", "unused.cpp"))
+        self.assertFalse(any(self.paths("unused.cpp.o")[0] in node["outputs"] for node in graph["graph"]))
+
     def test_joined_sources_are_members_in_action_order(self):
         self.generator()
         self.sources("value.cpp", "part.cpp")

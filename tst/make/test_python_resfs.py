@@ -46,6 +46,124 @@ class PythonResfsGraphTest(MakeTest):
         ])
 
 
+class PythonPackArchiveRoutingTest(PythonResfsGraphTest):
+    def library(self, directory="", native=False):
+        self.write(f"{directory}source.py", "VALUE = 42\n")
+        sources = ""
+        if native:
+            self.write(f"{directory}native.cpp", "int value() { return 42; }\n")
+            sources = "SRCS(native.cpp)\n"
+        self.write(f"{directory}ya.make", f"PY3_LIBRARY(answer)\nPY_SRCS(TOP_LEVEL source.py)\n{sources}END()\n")
+
+    def python_graph(self, static="yes"):
+        if static == "yes" and "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
+            self.skipTest("the build configuration predates static Python resource packs")
+        return self.graph("--target-platform=default-linux-x86_64", f"-DPY3_RESFS_STATIC={static}")
+
+    def fixture_archives(self, graph):
+        return {p for node in graph["graph"] for p in node["outputs"] if f"/{PROJECT}/" in p and p.endswith(".a")}
+
+    def test_pack_only_library_exports_the_pack(self):
+        self.library()
+        graph = self.python_graph()
+
+        pack, = self.packs(graph).values()
+        self.assertIn(pack["uid"], graph["result"])
+        self.assertEqual(self.fixture_archives(graph), set())
+
+    def test_native_archive_keeps_the_pack_outside_its_members(self):
+        self.library(native=True)
+        graph = self.python_graph()
+
+        pack, = self.packs(graph).values()
+        archive = self.node(graph, "libpy3answer.a")
+        obj = self.node(graph, "native.cpp.o")
+        self.assertIn(pack["uid"], graph["result"])
+        self.assertIn(obj["uid"], archive["deps"])
+        self.assertNotIn(pack["uid"], archive["deps"])
+        self.assertEqual([p for p in archive["inputs"] if f"/{PROJECT}/" in p], obj["outputs"])
+        args = self.command_args(archive)
+        self.assertEqual(args[args.index(archive["outputs"][0]) + 1:], obj["outputs"])
+
+    def test_pack_can_be_selected_by_the_global_archive_extensions(self):
+        conf = "build/conf/python.conf"
+        text = (self.root / conf).read_text()
+        declaration = "module PY3_LIBRARY: _LIBRARY {"
+        self.assertIn(declaration, text)
+        self.write_tree(conf, text.replace(declaration, declaration + "\n    .GLOBAL_EXTS=.o .obj .pyres", 1))
+        self.library()
+        graph = self.python_graph()
+
+        pack, = self.packs(graph).values()
+        archive = self.node(graph, "libpy3answer.global.a")
+        self.assertEqual(self.fixture_archives(graph), set(archive["outputs"]))
+        self.assertIn(pack["uid"], archive["deps"])
+        self.assertIn(archive["uid"], graph["result"])
+        self.assertNotIn(pack["uid"], graph["result"])
+        args = self.command_args(archive)
+        self.assertEqual(args[args.index(archive["outputs"][0]) + 1:], pack["outputs"])
+
+    def program(self):
+        self.write("ya.make", f"""PY3_PROGRAM(app)
+PEERDIR({PROJECT}/facade)
+PY_SRCS(MAIN main.py)
+END()
+""")
+        self.write("main.py", "def main():\n    return 0\n")
+        self.write("facade/ya.make", f"PY3_LIBRARY()\nPEERDIR({PROJECT}/leaf)\nEND()\n")
+        self.library("leaf/")
+
+    def test_program_receives_transitive_packs_as_plugin_inputs(self):
+        self.program()
+        graph = self.python_graph()
+
+        link = self.node(graph, "app")
+        packs = self.packs(graph)
+        self.assertEqual(len(packs), 2)
+        args = self.command_args(link)
+        start = args.index("--start-plugin-inputs")
+        end = args.index("--end-plugin-inputs")
+        for path, pack in packs.items():
+            with self.subTest(path=path):
+                self.assertIn(path, args[start + 1:end])
+                self.assertIn(path, link["inputs"])
+                self.assertIn(pack["uid"], link["deps"])
+        self.assertEqual(self.fixture_archives(graph), set())
+
+    def test_dynamic_policy_links_resource_object_archives(self):
+        self.program()
+        graph = self.python_graph(static="no")
+
+        self.assertFalse(self.packs(graph))
+        link = self.node(graph, "app")
+        archive = self.node(graph, "leaf/libpy3answer.global.a")
+        self.assertIn(archive["uid"], link["deps"])
+        objects = [p for p in archive["inputs"] if f"/{PROJECT}/leaf/" in p]
+        self.assertTrue(objects)
+        for obj in objects:
+            self.assertTrue(obj.endswith(".o"), obj)
+            self.assertIn(self.node(graph, obj.split(f"/{PROJECT}/", 1)[1])["uid"], archive["deps"])
+
+    def test_resource_object_uses_the_configured_output_scope(self):
+        conf = "build/ymake.core.conf"
+        text = (self.root / conf).read_text()
+        original = "${hide;global;output:OUT_GLOBAL}"
+        self.assertEqual(text.count(original), 1)
+        self.write_tree(conf, text.replace(original, "${hide;noauto;output:OUT_GLOBAL}"))
+        self.library()
+        graph = self.python_graph(static="no")
+
+        archive = self.node(graph, "libpy3answer.a")
+        self.assertEqual(self.fixture_archives(graph), set(archive["outputs"]))
+        args = self.command_args(archive)
+        objects = args[args.index(archive["outputs"][0]) + 1:]
+        self.assertTrue(objects)
+        for obj in objects:
+            self.assertTrue(obj.endswith(".o"), obj)
+            self.assertIn(obj, archive["inputs"])
+            self.assertIn(self.node(graph, obj.split(f"/{PROJECT}/", 1)[1])["uid"], archive["deps"])
+
+
 class PythonResfsPathsTest(PythonResfsGraphTest):
     def setUp(self):
         super().setUp()
