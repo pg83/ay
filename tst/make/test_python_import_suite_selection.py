@@ -16,10 +16,10 @@ def function(text, name):
 
 
 class PythonImportSuiteSelectionTest(MakeTest):
-    def sources(self, name, module, extra="", *, py_srcs=False, test=False):
+    def sources(self, name, module, extra="", *, py_srcs=False, test=False, python=3):
         statements = [f"{module}(probe)"]
         if module == "PROGRAM":
-            statements.extend(("USE_PYTHON3()", "SRCS(main.cpp)"))
+            statements.extend((f"USE_PYTHON{python}()", "SRCS(main.cpp)"))
             self.write(f"{name}/main.cpp", "int main() { return 0; }\n")
         if test:
             statements.append("TEST_SRCS(test_probe.py)")
@@ -49,6 +49,14 @@ class PythonImportSuiteSelectionTest(MakeTest):
         plugin = (self.root / PYBUILD_PLUGIN).read_text()
         return any(isinstance(node, ast.Attribute) and node.attr == "onadd_check_py_imports"
                    for node in ast.walk(function(plugin, "py_program")))
+
+    def allow_import_peer(self):
+        config = (self.root / PYTHON_CONF).read_text()
+        if "macro _PY_PROGRAM_PEERDIR_POLICY()" not in config:
+            return ""
+        config += f"\nmacro ALLOW_IMPORT_PEER_FOR_E2E() {{\n    _PEERDIR_TO_POLICY_OVERRIDE(ALLOW {IMPORT_PEER}$)\n}}\n"
+        self.write_tree(PYTHON_CONF, config)
+        return "ALLOW_IMPORT_PEER_FOR_E2E()\n"
 
     def test_program_and_pytest_imports_follow_the_installed_configuration(self):
         config = (self.root / PYTHON_CONF).read_text()
@@ -115,7 +123,8 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
         lines = plugin.splitlines(keepends=True)
         del lines[handler.decorator_list[0].lineno - 1:handler.decorator_list[0].end_lineno]
-        self.write_tree(YTEST_PLUGIN, "".join(lines))
+        unregistered = f"\n\ndef onadd_check_py_imports(unit):\n    unit.onpeerdir([{IMPORT_PEER!r}])\n"
+        self.write_tree(YTEST_PLUGIN, "".join(lines) + unregistered)
         self.recurse(("program",))
         self.sources("program", "PY3_PROGRAM", py_srcs=True)
         # ymake reports the unresolved module call, but can still dump the graph.
@@ -130,6 +139,56 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         self.assert_import_check(graph, "analysis", peer=False, suite=False)
         self.assert_import_check(graph, "external", peer=True, suite=False)
 
+    def test_import_handler_uses_ordered_peer_dart_and_skip_guards(self):
+        plugin = (self.root / YTEST_PLUGIN).read_text()
+        handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
+        analysis, _, peer = handler.body[:3]
+        lines = plugin.splitlines(keepends=True)
+        lines[analysis.lineno - 1:peer.end_lineno] = [
+            "    analysis = unit.get('CPP_ANALYSIS_MODE') == 'yes'\n",
+            "    empty_mask = not unit.get('NO_CHECK_IMPORTS_FOR_VALUE').strip()\n",
+            "    if (analysis or empty_mask) and not unit.get('KEEP_IMPORT_PEER'):\n",
+            "        return\n",
+            "    if not unit.get('OMIT_IMPORT_PEER') or unit.get('IMPORT_PEER_OVERRIDE') == 'yes':\n",
+            *("    " + line for line in lines[peer.lineno - 1:peer.end_lineno]),
+            "    if analysis or empty_mask or unit.get('IMPORT_DART_MODE') in ('off', 'peer_only'):\n",
+            "        return\n",
+        ]
+        plugin = "".join(lines).replace(
+            "if unit.get('EXTERNAL_PY_FILES'):\n        dart_record[df.SkipTest.KEY]",
+            "if unit.get('SKIP_IMPORT_CHECK') and not unit.get('RUN_IMPORT_CHECK'):\n        dart_record[df.SkipTest.KEY]",
+        )
+        self.write_tree(YTEST_PLUGIN, plugin)
+        allow = self.allow_import_peer()
+        cases = (
+            ("default", "", True, True),
+            ("peer_only", "SET(IMPORT_DART_MODE peer_only)", True, False),
+            ("no_peer", "SET(OMIT_IMPORT_PEER no)", False, True),
+            ("override_peer", "SET(OMIT_IMPORT_PEER yes)\nSET(IMPORT_PEER_OVERRIDE yes)", True, True),
+            ("analysis", "SET(KEEP_IMPORT_PEER yes)\nSET(CPP_ANALYSIS_MODE yes)", True, False),
+            ("empty_mask", "SET(KEEP_IMPORT_PEER yes)\nSET(NO_CHECK_IMPORTS_FOR_VALUE)", True, False),
+            ("skip", "SET(SKIP_IMPORT_CHECK yes)", True, False),
+            ("run", "SET(SKIP_IMPORT_CHECK yes)\nSET(RUN_IMPORT_CHECK yes)", True, True),
+        )
+        self.recurse(name for name, *_ in cases)
+        for name, body, _, _ in cases:
+            self.sources(name, "PY3_PROGRAM", allow + body)
+        graph = self.graph_with_links()
+        for name, _, peer, suite in cases:
+            self.assert_import_check(graph, name, peer=peer, suite=suite)
+
+    def test_import_handler_uses_the_explicit_macro_registration(self):
+        plugin = (self.root / YTEST_PLUGIN).read_text()
+        handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
+        lines = plugin.splitlines(keepends=True)
+        offset = handler.decorator_list[0].lineno - 1
+        lines[offset] = lines[offset].replace("@ymake.macro", "@register_macro")
+        lines[offset:offset] = ["from ymake import macro as register_macro\n", "\n"]
+        self.write_tree(YTEST_PLUGIN, "".join(lines))
+        self.sources("program", "PY3_PROGRAM")
+        self.recurse(("program",))
+        self.assert_import_check(self.graph_with_links(), "program", peer=True, suite=True)
+
     def test_native_source_callback_can_request_import_checks(self):
         plugin = (self.root / PYBUILD_PLUGIN).read_text()
         if not self.legacy_py_program_callback():
@@ -137,15 +196,10 @@ macro _IMPORT_CHECK_FOR_E2E() {{
             end = function(plugin, "py_program").end_lineno
             lines[end:end] = ["\n    if unit.get('MODULE_TYPE') == 'PROGRAM':\n", "        unit.onadd_check_py_imports()\n"]
             self.write_tree(PYBUILD_PLUGIN, "".join(lines))
-        config = (self.root / PYTHON_CONF).read_text()
-        if "macro _PY_PROGRAM_PEERDIR_POLICY()" in config:
-            config += f"\nmacro ALLOW_IMPORT_PEER_FOR_E2E() {{\n    _PEERDIR_TO_POLICY_OVERRIDE(ALLOW {IMPORT_PEER}$)\n}}\n"
-            self.write_tree(PYTHON_CONF, config)
-            allow = "ALLOW_IMPORT_PEER_FOR_E2E()\n"
-        else:
-            allow = ""
-        self.recurse(("sources", "main_only", "no_sources", "peer_only", "masked"))
+        allow = self.allow_import_peer()
+        self.recurse(("sources", "legacy_sources", "main_only", "no_sources", "peer_only", "masked"))
         self.sources("sources", "PROGRAM", allow, py_srcs=True)
+        self.sources("legacy_sources", "PROGRAM", allow, py_srcs=True, python=2)
         self.sources("main_only", "PROGRAM", f"{allow}PY_MAIN(probe:main)")
         self.sources("no_sources", "PROGRAM", allow)
         self.sources("peer_only", "PROGRAM", f"{allow}PEERDIR({IMPORT_PEER})")
@@ -153,10 +207,43 @@ macro _IMPORT_CHECK_FOR_E2E() {{
 
         graph = self.graph_with_links()
         self.assert_import_check(graph, "sources", peer=True, suite=True)
+        self.assert_import_check(graph, "legacy_sources", peer=True, suite=True)
         self.assert_import_check(graph, "main_only", peer=True, suite=True)
         self.assert_import_check(graph, "no_sources", peer=False, suite=False)
         self.assert_import_check(graph, "peer_only", peer=True, suite=False)
         self.assert_import_check(graph, "masked", peer=False, suite=False)
+        link = self.node(graph, "legacy_sources/probe")
+        self.assertIn("$(B)/library/python/import_tracing/lib/libpypython-import_tracing-lib.global.a", link["inputs"])
+
+    def test_native_callbacks_respect_guards_before_requesting_import_checks(self):
+        plugin = (self.root / PYBUILD_PLUGIN).read_text()
+        lines = plugin.splitlines(keepends=True)
+        sources = function(plugin, "PY_SRCS")
+        callback = next(node for node in ast.walk(sources)
+                        if isinstance(node, ast.Expr) and ast.unparse(node.value) == "py_program(unit, py3)")
+        i = callback.lineno - 1
+        lines[i:i + 1] = ["        if unit.get('USE_SOURCE_IMPORT_CALLBACK') == 'yes':\n", "    " + lines[i]]
+        program = function(plugin, "py_program")
+        if self.legacy_py_program_callback():
+            end = program.body[-1].lineno - 1
+        else:
+            end = program.end_lineno
+            lines[end:end] = ["\n    if unit.get('MODULE_TYPE') == 'PROGRAM':\n", "        unit.onadd_check_py_imports()\n"]
+        lines[end:end] = ["\n    if unit.get('DISABLE_IMPORT_CALLBACK'):\n", "        return\n"]
+        self.write_tree(PYBUILD_PLUGIN, "".join(lines))
+        allow = self.allow_import_peer()
+        cases = (
+            ("sources", "SET(USE_SOURCE_IMPORT_CALLBACK yes)", True, True),
+            ("sources_without_callback", "", True, False),
+            ("main_only", "PY_MAIN(probe:main)", False, True),
+            ("main_early_return", "SET(DISABLE_IMPORT_CALLBACK yes)\nPY_MAIN(probe:main)", False, False),
+        )
+        self.recurse(name for name, *_ in cases)
+        for name, body, py_srcs, _ in cases:
+            self.sources(name, "PROGRAM", allow + body, py_srcs=py_srcs)
+        graph = self.graph_with_links()
+        for name, _, _, enabled in cases:
+            self.assert_import_check(graph, name, peer=enabled, suite=enabled)
 
     def test_legacy_autocheck_disables_python2_suite_but_keeps_its_peer(self):
         config = (self.root / PYTHON_CONF).read_text()
