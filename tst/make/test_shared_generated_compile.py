@@ -1,0 +1,141 @@
+from tst.make.lib import MakeTest, PROJECT
+
+
+class SharedGeneratedCompileTest(MakeTest):
+    def require_cow(self):
+        config = self.root / "build/internal/conf/project_specific/apphost.conf"
+        if not config.is_file() or "module CPP_COW_PROTO:" not in config.read_text():
+            self.skipTest("the build configuration has no CPP_COW_PROTO variant")
+
+    def proto_peers(self):
+        for variant in ("native", "other"):
+            directory = f"{variant}_peer"
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO)
+SRCS(peer.proto)
+ADDINCL(GLOBAL ${{ARCADIA_ROOT}}/{PROJECT}/{directory}/include)
+CFLAGS(GLOBAL -D{variant.upper()}_PEER)
+END()
+""")
+            self.write(f"{directory}/peer.proto", 'syntax = "proto3"; message Peer {}\n')
+            self.write(f"{directory}/include/peer.h", "#pragma once\n")
+
+    def copy_sources(self, directory, tags, other_guard, settings="", other_only_source="other.tmpl"):
+        self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+{tags}
+{settings}
+COPY_FILE(shared.tmpl shared.cpp AUTO)
+COPY_FILE(explicit.tmpl explicit.cpp)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto handwritten.cpp explicit.cpp)
+    COPY_FILE(native.tmpl native.cpp AUTO)
+    PEERDIR({PROJECT}/native_peer)
+    ADDINCL(${{ARCADIA_ROOT}}/{PROJECT}/{directory}/native_include)
+    CFLAGS(-DNATIVE_LOCAL)
+    CFLAGS(GLOBAL -DNATIVE_GLOBAL)
+    CLANG_WARNINGS(-Wimplicit-fallthrough)
+ENDIF()
+IF ({other_guard})
+    COPY_FILE({other_only_source} other.cpp AUTO)
+    PEERDIR({PROJECT}/other_peer)
+    ADDINCL(${{ARCADIA_ROOT}}/{PROJECT}/{directory}/other_include)
+    CFLAGS(-DOTHER_LOCAL)
+    CFLAGS(GLOBAL -DOTHER_GLOBAL)
+    CLANG_WARNINGS(-Wcomma)
+ENDIF()
+END()
+""")
+        self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        self.write(f"{directory}/handwritten.cpp", "int handwritten() { return 1; }\n")
+        for source in ("shared", "native", "explicit", "other"):
+            self.write(f"{directory}/{source}.tmpl", f"int {source}() {{ return 1; }}\n")
+        for variant in ("native", "other"):
+            self.write(f"{directory}/{variant}_include/local.h", "#pragma once\n")
+
+    def assert_scope(self, graph, directory, output, other_owner):
+        markers = {
+            "-DNATIVE_LOCAL", "-DNATIVE_GLOBAL", "-DNATIVE_PEER", "-Wimplicit-fallthrough",
+            "-DOTHER_LOCAL", "-DOTHER_GLOBAL", "-DOTHER_PEER", "-Wcomma",
+        }
+        node = self.node(graph, f"{directory}/{output}")
+        args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+        local = ["-Wcomma", "-DOTHER_LOCAL"] if other_owner else ["-Wimplicit-fallthrough", "-DNATIVE_LOCAL"]
+        self.assertEqual([arg for arg in args if arg in markers], [*local, "-DNATIVE_PEER", "-DNATIVE_GLOBAL"], output)
+        paths = (f"{directory}/native_include", "native_peer/include", f"{directory}/other_include", "other_peer/include")
+        includes = [f"-I$(S)/{PROJECT}/{path}" for path in paths]
+        self.assertEqual([arg for arg in args if arg in includes], includes[:2], output)
+        return node
+
+    def assert_copy_scope(self, graph, directory, other_owner):
+        compiled = self.assert_scope(graph, directory, "shared.cpp.o", other_owner)
+        copied = self.node(graph, f"{directory}/shared.cpp")
+        self.assertIn(f"$(S)/{PROJECT}/{directory}/shared.tmpl", copied["inputs"])
+        self.assertIn(copied["uid"], compiled["deps"])
+        for output in ("native.cpp.o", "explicit.cpp.o", "handwritten.cpp.o", "answer.pb.cc.o"):
+            self.assert_scope(graph, directory, output, False)
+        other = f"$(B)/{PROJECT}/{directory}/other.cpp"
+        self.assertFalse(any(other in node["outputs"] or other + ".o" in node["outputs"] for node in graph["graph"]))
+
+    def test_shared_copy_from_enabled_variant_with_start_target_disabled(self):
+        self.require_cow()
+        self.proto_peers()
+        tags = "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)"
+        guard = "MODULE_TAG == CPP_COW_PROTO"
+        self.copy_sources("enabled", tags, guard)
+        self.copy_sources("wrappers_disabled", tags, guard, "SET(DISABLE_APPHOST_COW_PROTO_GEN yes)")
+        self.write("ya.make", "RECURSE(enabled wrappers_disabled)\n")
+        graph = self.graph()
+        for directory in ("enabled", "wrappers_disabled"):
+            with self.subTest(directory=directory):
+                self.assert_copy_scope(graph, directory, True)
+
+    def test_excluded_variant_does_not_contribute_its_commands(self):
+        self.require_cow()
+        self.proto_peers()
+        tags = "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)\nEXCLUDE_TAGS(CPP_COW_PROTO)"
+        self.copy_sources("excluded", tags, "MODULE_TAG == CPP_COW_PROTO", other_only_source="absent/missing.tmpl")
+        self.write("ya.make", "RECURSE(excluded)\n")
+        self.assert_copy_scope(self.graph(), "excluded", False)
+
+    def test_native_copy_scope_with_only_cpp_proto(self):
+        self.proto_peers()
+        self.copy_sources("native_only", "ONLY_TAGS(CPP_PROTO)", "MODULE_TAG == CPP_COW_PROTO")
+        self.write("ya.make", "RECURSE(native_only)\n")
+        self.assert_copy_scope(self.graph(), "native_only", False)
+
+    def test_configured_tag_order_and_opt_in_control_shared_compilation(self):
+        self.require_cow()
+        config = "build/internal/conf/project_specific/apphost.conf"
+        content = (self.root / config).read_text()
+        self.write_tree(config, content + """\
+
+multimodule PROTO_LIBRARY {
+    module AAA_SHARED_CPP: _CPP_PROTO {
+        .ALIASES=SRCS=_APPHOST_COW_PROTO_SRCS
+        SET(MODULE_LANG)
+        MODULE_SUFFIX=.earlier$_CPP_PROTO_MODULE_SUFFIX
+        DISABLE(START_TARGET)
+    }
+    module ZZZ_SHARED_CPP: _CPP_PROTO {
+        .INCLUDE_TAG=no
+        .ALIASES=SRCS=_APPHOST_COW_PROTO_SRCS
+        SET(MODULE_LANG)
+        MODULE_SUFFIX=.later$_CPP_PROTO_MODULE_SUFFIX
+        DISABLE(START_TARGET)
+    }
+}
+""")
+        self.proto_peers()
+        self.copy_sources("earlier", "ONLY_TAGS(AAA_SHARED_CPP CPP_PROTO)", "MODULE_TAG == AAA_SHARED_CPP")
+        self.copy_sources("opted_in", "ONLY_TAGS(CPP_PROTO)\nINCLUDE_TAGS(ZZZ_SHARED_CPP)", "MODULE_TAG == ZZZ_SHARED_CPP")
+        self.copy_sources(
+            "default", "EXCLUDE_TAGS(AAA_SHARED_CPP CPP_COW_PROTO DESC_PROTO GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO)",
+            "MODULE_TAG == ZZZ_SHARED_CPP", other_only_source="absent/missing.tmpl",
+        )
+        self.write("ya.make", "RECURSE(earlier opted_in default)\n")
+        graph = self.graph()
+        for directory, other_owner in (("earlier", False), ("opted_in", True), ("default", False)):
+            with self.subTest(directory=directory):
+                self.assert_copy_scope(graph, directory, other_owner)
