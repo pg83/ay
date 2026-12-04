@@ -15,21 +15,32 @@ class ArchiveMembersTest(MakeTest):
         for file in files:
             self.write(file, "static_assert(true);\n")
 
-    def assert_archive(self, graph, output, members, producers, extra_inputs=()):
-        archive = self.node(graph, output)
+    def assert_archive(self, graph, output, members, producers, extra_inputs=(), *, variant_object=None):
+        output_path = f"$(B)/{PROJECT}/{output}"
+        if variant_object is None:
+            archive = self.node(graph, output)
+        else:
+            object_uid = self.node(graph, variant_object)["uid"]
+            archive, = [node for node in graph["graph"] if output_path in node["outputs"] and object_uid in node["deps"]]
         args, = [command["cmd_args"] for command in archive["cmds"]
                  if any(arg.endswith("/build/scripts/link_lib.py") for arg in command["cmd_args"])]
         args = [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for arg in args]
         self.assertTrue(args[0].endswith("/bin/python3"), args)
         self.assertEqual(args[1], "$(S)/build/scripts/link_lib.py")
         self.assertTrue(args[2].endswith("/bin/llvm-ar"), args)
-        self.assertEqual(args[3:], ["LLVM_AR", "gnu", "$(B)", "None", "--", "--", f"$(B)/{PROJECT}/{output}", *members])
+        self.assertEqual(args[3:], ["LLVM_AR", "gnu", "$(B)", "None", "--", "--", output_path, *members])
         self.assertCountEqual(archive["inputs"], ["$(S)/build/scripts/link_lib.py", *members, *extra_inputs])
 
-        fixture_nodes = {node["uid"] for node in graph["graph"]
+        fixture_nodes = {node["uid"]: node["outputs"] for node in graph["graph"]
                          if any(f"/{PROJECT}/" in path for path in node["outputs"])}
-        self.assertCountEqual([uid for uid in archive["deps"] if uid in fixture_nodes],
-                              [self.node(graph, file)["uid"] for file in producers])
+        deps = [uid for uid in archive["deps"] if uid in fixture_nodes]
+        unique_deps = set(deps)
+        expected = []
+        for path in self.paths(*producers):
+            matches = [uid for uid in unique_deps if path in fixture_nodes[uid]]
+            self.assertEqual(len(matches), 1, f"{output}: expected one dependency producing {path}")
+            expected.extend(matches)
+        self.assertCountEqual(deps, expected)
 
     @staticmethod
     def paths(*members):
@@ -59,16 +70,22 @@ SRCS(GLOBAL registration.cpp)""")
 
     def test_explicit_source_members_have_separate_paths_from_generated_members(self):
         self.generator()
-        self.sources("z.cpp", "a.cpp")
+        self.sources("library/z.cpp", "library/a.cpp", "shared/consumer.cpp")
+        self.write("ya.make", "RECURSE(library shared)\n")
+        self.write("shared/ya.make", f"DLL(consumer)\nNO_PLATFORM()\nPEERDIR({PROJECT}/library)\nSRCS(consumer.cpp)\nEND()\n")
         for file in ("hook.pyplugin", "unlisted.pyplugin", "seed.o", "seed.a"):
-            self.write(file, "source file\n")
+            self.write(f"library/{file}", "source file\n")
         self.library("""SRCS(z.cpp hook.pyplugin seed.o)
-RUN_PYTHON3(generate.py OUT hook.pyplugin generated.pyplugin)
-SRCS(a.cpp seed.a)""")
+RUN_PYTHON3(../generate.py OUT hook.pyplugin generated.pyplugin)
+SRCS(a.cpp seed.a)""", "library/")
         graph = self.graph(LINUX)
-        sources = [f"$(S)/{PROJECT}/{file}" for file in ("hook.pyplugin", "seed.o", "seed.a")]
-        self.assert_archive(graph, "libanswer.a", [*sources, *self.paths("hook.pyplugin", "generated.pyplugin", "z.cpp.o", "a.cpp.o")],
-                            ("hook.pyplugin", "z.cpp.o", "a.cpp.o"))
+        sources = [f"$(S)/{PROJECT}/library/{file}" for file in ("hook.pyplugin", "seed.o", "seed.a")]
+
+        for suffix in (".o", ".pic.o"):
+            with self.subTest(suffix=suffix):
+                objects = (f"library/z.cpp{suffix}", f"library/a.cpp{suffix}")
+                self.assert_archive(graph, "library/libanswer.a", [*sources, *self.paths("library/hook.pyplugin", "library/generated.pyplugin", *objects)],
+                                    ("library/hook.pyplugin", *objects), variant_object=objects[0])
 
     def test_output_matching_a_module_extension_can_be_the_only_member(self):
         self.generator()
@@ -97,18 +114,21 @@ ENDIF()""", "ignored/")
         self.write("tool/ya.make", "PROGRAM(generator)\nNO_PLATFORM()\nSRCS(main.cpp)\nEND()\n")
         self.write("tool/main.cpp", "int main() { return 0; }\n")
         self.write("seed.tar", "archive input\n")
+        self.write("layout.in", "configured linker script\n")
         self.sources("value.cpp")
         self.library(f"""SRCS(value.cpp)
 RUN_PROGRAM({PROJECT}/tool second.a first.pyplugin OUT first.pyplugin second.a OUT_NOAUTO unused.cpp last.pyplugin STDOUT_NOAUTO quiet.ld)
 FROM_ARCHIVE(seed.tar OUT unpacked.pyplugin OUT_NOAUTO unpacked.a)
 FROM_SANDBOX(123456 OUT fetched.pyplugin OUT_NOAUTO fetched.o)
+CONFIGURE_FILE(layout.in configured.ld)
 ARCHIVE(NAME wrapped.a seed.tar)""")
         graph = self.graph(LINUX)
 
         self.assert_archive(graph, "libanswer.a", self.paths(
             "second.a", "first.pyplugin", "last.pyplugin", "quiet.ld", "unpacked.pyplugin", "unpacked.a",
-            "fetched.pyplugin", "fetched.o", "wrapped.a", "value.cpp.o"),
-            ("second.a", "unpacked.pyplugin", "fetched.pyplugin", "wrapped.a", "value.cpp.o"))
+            "fetched.pyplugin", "fetched.o", "configured.ld", "wrapped.a", "value.cpp.o"),
+            ("second.a", "unpacked.pyplugin", "fetched.pyplugin", "configured.ld", "wrapped.a", "value.cpp.o"),
+            (f"$(S)/{PROJECT}/layout.in",))
 
     def test_global_outputs_use_global_extension_rules(self):
         self.generator()
