@@ -17,7 +17,7 @@ func (e *EmitContext) goTestSuites(goRef NodeRef, output VFS, globals []Resource
 	env := Environment{s: &e.frame.ifEnv}
 	suites := e.goFmtSuites(globals)
 
-	if env.is(envGoVetAddCheck, strYes) && policy.allows(e.instance.Path) {
+	if env.bool(envGoVetAddCheck) && policy.allows(e.instance.Path) {
 		vetReport := build(output.relString(), env.expandVariableView(env.string(envGoVetReportExt)))
 		suites = append(suites, e.goVetSuite(vetReport, globals))
 	}
