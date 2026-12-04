@@ -2741,19 +2741,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	arNameFn = func(dir string) string { return e.arName(dir, d.unit.ARPrefix, archiveName) }
 	globalArNameFn = func(dir string) string { return e.globalArName(dir, d.unit.ARPrefix, archiveName) }
 
-	selfPeerAddInclGlobal := filterBuildRootSelfPaths(instance.Path.rel(), peerAddInclGlobal, dedupedAddIncl)
-
-	if d.moduleStmt.Name == tokProtoLibrary {
-		selfPeerAddInclGlobal = peerAddInclGlobal
-	} else if d.multimodule == tokRosLibrary && instance.Language == LangRosBindings {
-		selfPeerAddInclGlobal = peerAddInclGlobal
-	}
-
 	dedupedAddIncl = ctx.na.vfsList(dedupedAddIncl...)
 	vfsScratches.put(addInclScratch)
-	selfPeerAddInclGlobal = ctx.na.vfsList(selfPeerAddInclGlobal...)
-
-	fullPeerAddInclGlobal := ctx.na.vfsList(peerAddInclGlobal...)
+	// Upstream TModuleIncDirs deduplicates own and propagated paths separately.
+	compilePeerIncludes := ctx.na.vfsList(peerAddInclGlobal...)
 
 	if value := d.setVars.get(envPchFlagsGlobal.str()); !value.isEmpty() {
 		pchFlagsGlobal = append(pchFlagsGlobal, ctx.varWords(value)...)
@@ -2767,7 +2758,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		PchFlagsGlobal:       pchFlagsGlobal,
 		InclArgs:             ctx.inclArgs,
 		AddIncl:              dedupedAddIncl,
-		PeerAddInclGlobal:    selfPeerAddInclGlobal,
+		PeerAddInclGlobal:    compilePeerIncludes,
 		ProtoInclude:         effectiveProtoInclude,
 		ProtoIncludePeers:    peerProtoInclude,
 		SwigInclude:          moduleSwigInclude,
@@ -2818,8 +2809,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	frame.peerCtx = PeerContext{
 		Modules:           modulePeers,
 		GlobalSources:     globalSources,
-		SelfAddInclGlobal: selfPeerAddInclGlobal,
-		PeerAddInclGlobal: fullPeerAddInclGlobal,
+		PeerAddInclGlobal: compilePeerIncludes,
 		ResourceGlobals:   resourceGlobalsClosure,
 		ProtoInclude:      peerProtoInclude,
 	}
@@ -2851,7 +2841,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.cc.ProtoInclude = dedup(d.protoAddInclGlobal, d.protoAddIncl, effectiveProtoInclude)
 	}
 
-	d.scanCtx = newModuleScanContext(ctx, instance, d, d.cc.AddIncl, d.cc.PeerAddInclGlobal, fullPeerAddInclGlobal, d.cc.ProtoInclude)
+	d.scanCtx = newModuleScanContext(ctx, instance, d, d.cc.AddIncl, compilePeerIncludes, compilePeerIncludes, d.cc.ProtoInclude)
 
 	if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 		d.scanCtx.protoInclude = ctx.na.vfsList(e.pyProtoIncludePlan()...)
@@ -3221,42 +3211,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	ctx.memoPut(instance, result)
 
 	return result
-}
-
-func filterBuildRootSelfPaths(instancePath STR, peer, own []VFS) []VFS {
-	if len(peer) == 0 {
-		return peer
-	}
-
-	ownPrefix := instancePath.build()
-	out := peer
-
-	dedupers.with(func(deduper *DeDuper) {
-		matched := false
-
-		for _, p := range own {
-			if p.isBuild() && (p == ownPrefix || strings.HasPrefix(p.relString(), ownPrefix.relString()+"/")) {
-				deduper.add(p.strID())
-				matched = true
-			}
-		}
-
-		if !matched {
-			return
-		}
-
-		out = make([]VFS, 0, len(peer))
-
-		for _, p := range peer {
-			if deduper.has(p.strID()) {
-				continue
-			}
-
-			out = append(out, p)
-		}
-	})
-
-	return out
 }
 
 func (ctx *GenCtx) reportToolDir(modulePath ARG) string {

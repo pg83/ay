@@ -2115,176 +2115,93 @@ func parseStructCodegen(prefix ANY, line int) *BaseCodegenStmt {
 	}
 }
 
-func scAddInclArgument(args []ANY, start int) (path, scope ANY, end int, ok bool) {
-	sc := false
-
-	for i := start; i < len(args); i++ {
-		switch args[i] {
-		case kwGLOBAL.any(), kwONE_LEVEL.any():
-			scope = args[i]
-		case kwLOCAL.any():
-		case kwFOR.any():
-			if i+1 >= len(args) || args[i+1] != strSc.any() {
-				return 0, 0, start, false
-			}
-
-			sc = true
-			i++
-		default:
-			if sc {
-				return args[i], scope, i, true
-			}
-
-			return 0, 0, start, false
-		}
-	}
-
-	return 0, 0, start, false
-}
-
 func splitAddInclPaths(args []ANY) *AddInclStmt {
-	var globalPaths, oneLevelPaths, ownPaths, cythonPaths, cythonGlobalPaths, asmPaths, protoPaths, protoGlobalPaths, protoAllPaths, flatcPaths, flatcGlobalPaths, swigPaths, swigGlobalPaths, scPaths, scGlobalPaths, scExportPaths, userGlobalPaths, allPaths []ANY
+	var globalPaths, oneLevelPaths, ownPaths, userGlobalPaths, allPaths []ANY
+	var cythonPaths, cythonGlobalPaths, asmPaths []ANY
+	var protoPaths, protoGlobalPaths, protoAllPaths []ANY
+	var flatcPaths, flatcGlobalPaths, swigPaths, swigGlobalPaths []ANY
+	var scPaths, scGlobalPaths, scExportPaths []ANY
 
-	for i := 0; i < len(args); i++ {
-		if path, scope, end, ok := scAddInclArgument(args, i); ok {
-			scPaths = append(scPaths, path)
+	var scope, language ANY
+	expectLanguage := false
+
+	for _, arg := range args {
+		switch {
+		case arg == kwFOR.any():
+			expectLanguage = true
+
+			continue
+		case expectLanguage:
+			language, expectLanguage = arg, false
+
+			continue
+		case arg == kwGLOBAL.any() || arg == kwONE_LEVEL.any():
+			scope = arg
+
+			continue
+		case arg == kwLOCAL.any():
+			// LOCAL leaves any pending scope unchanged.
+			continue
+		}
+
+		global := scope == kwGLOBAL.any()
+
+		switch language {
+		case 0, strC6.any():
+			allPaths = append(allPaths, arg)
 
 			switch scope {
 			case kwGLOBAL.any():
-				scGlobalPaths = append(scGlobalPaths, path)
-				scExportPaths = append(scExportPaths, path)
+				globalPaths = append(globalPaths, arg)
+				userGlobalPaths = append(userGlobalPaths, arg)
 			case kwONE_LEVEL.any():
-				scExportPaths = append(scExportPaths, path)
+				oneLevelPaths = append(oneLevelPaths, arg)
+				userGlobalPaths = append(userGlobalPaths, arg)
+				ownPaths = append(ownPaths, arg)
+			default:
+				ownPaths = append(ownPaths, arg)
+			}
+		case strCython.any():
+			cythonPaths = append(cythonPaths, arg)
+
+			if global {
+				cythonGlobalPaths = append(cythonGlobalPaths, arg)
+			}
+		case strAsm.any():
+			asmPaths = append(asmPaths, arg)
+		case strProto2.any():
+			protoAllPaths = append(protoAllPaths, arg)
+
+			if global {
+				protoGlobalPaths = append(protoGlobalPaths, arg)
+			} else {
+				protoPaths = append(protoPaths, arg)
+			}
+		case strFlatc.any():
+			flatcPaths = append(flatcPaths, arg)
+
+			if global {
+				flatcGlobalPaths = append(flatcGlobalPaths, arg)
+			}
+		case strSwig.any():
+			swigPaths = append(swigPaths, arg)
+
+			if global {
+				swigGlobalPaths = append(swigGlobalPaths, arg)
+			}
+		case strSc.any():
+			scPaths = append(scPaths, arg)
+
+			if global {
+				scGlobalPaths = append(scGlobalPaths, arg)
 			}
 
-			i = end
-
-			continue
+			if global || scope == kwONE_LEVEL.any() {
+				scExportPaths = append(scExportPaths, arg)
+			}
 		}
 
-		if args[i] == kwONE_LEVEL.any() {
-			i++
-
-			if i < len(args) {
-				oneLevelPaths = append(oneLevelPaths, args[i])
-				ownPaths = append(ownPaths, args[i])
-				userGlobalPaths = append(userGlobalPaths, args[i])
-				allPaths = append(allPaths, args[i])
-			}
-
-			continue
-		}
-
-		if args[i] == kwFOR.any() {
-			if i+2 < len(args) && args[i+1] == strProto2.any() {
-				protoPaths = append(protoPaths, args[i+2])
-				protoAllPaths = append(protoAllPaths, args[i+2])
-				i += 2
-
-				continue
-			}
-
-			if i+2 < len(args) && args[i+1] == strFlatc.any() {
-				flatcPaths = append(flatcPaths, args[i+2])
-				i += 2
-
-				continue
-			}
-
-			if i+2 < len(args) && args[i+1] == strCython.any() {
-				cythonPaths = append(cythonPaths, args[i+2])
-				i += 2
-
-				continue
-			}
-
-			if i+2 < len(args) && args[i+1] == strAsm.any() {
-				asmPaths = append(asmPaths, args[i+2])
-				i += 2
-
-				continue
-			}
-
-			if i+2 < len(args) && args[i+1] == strSwig.any() {
-				swigPaths = append(swigPaths, args[i+2])
-				i += 2
-
-				continue
-			}
-
-			if i+1 < len(args) && args[i+1] == strC6.any() {
-				i++
-
-				continue
-			}
-
-			i += 2
-
-			continue
-		}
-
-		if args[i] == kwGLOBAL.any() {
-			i++
-
-			if i < len(args) && args[i] == kwFOR.any() {
-				if i+2 < len(args) && args[i+1] == strFlatc.any() {
-					flatcPaths = append(flatcPaths, args[i+2])
-					flatcGlobalPaths = append(flatcGlobalPaths, args[i+2])
-					i += 2
-
-					continue
-				}
-
-				if i+2 < len(args) && args[i+1] == strCython.any() {
-					cythonPaths = append(cythonPaths, args[i+2])
-					cythonGlobalPaths = append(cythonGlobalPaths, args[i+2])
-					i += 2
-
-					continue
-				}
-
-				if i+2 < len(args) && args[i+1] == strAsm.any() {
-					asmPaths = append(asmPaths, args[i+2])
-					i += 2
-
-					continue
-				}
-
-				if i+2 < len(args) && args[i+1] == strProto2.any() {
-					protoGlobalPaths = append(protoGlobalPaths, args[i+2])
-					protoAllPaths = append(protoAllPaths, args[i+2])
-					i += 2
-
-					continue
-				}
-
-				if i+2 < len(args) && args[i+1] == strSwig.any() {
-					swigPaths = append(swigPaths, args[i+2])
-					swigGlobalPaths = append(swigGlobalPaths, args[i+2])
-					i += 2
-
-					continue
-				}
-
-				if i+1 < len(args) && args[i+1] != strC6.any() {
-					i += 2
-
-					continue
-				}
-
-				i++
-				i++
-			}
-
-			if i < len(args) {
-				globalPaths = append(globalPaths, args[i])
-				userGlobalPaths = append(userGlobalPaths, args[i])
-				allPaths = append(allPaths, args[i])
-			}
-		} else {
-			ownPaths = append(ownPaths, args[i])
-			allPaths = append(allPaths, args[i])
-		}
+		scope, language = 0, 0
 	}
 
 	return &AddInclStmt{

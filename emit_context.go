@@ -8,7 +8,6 @@ import (
 type PeerContext struct {
 	Modules           []VFS
 	GlobalSources     []VFS
-	SelfAddInclGlobal []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
 	ProtoInclude      []VFS
