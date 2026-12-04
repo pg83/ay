@@ -122,6 +122,24 @@ class JavaDependenciesTest(MakeTest):
         outputs = {path for node in graph["graph"] for path in node["outputs"]}
         self.assertTrue(any(f"/{COMMONS}/3.12.0/" in path and path.endswith(".jar") for path in outputs))
 
+    def test_nearest_version_wins_in_preorder_classpath(self):
+        self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({PROJECT}/first {PROJECT}/second)\nEND()\n")
+        self.write("Main.java", "public class Main {}\n")
+        for directory, peer in (
+            ("first", f"{PROJECT}/bridge"),
+            ("bridge", f"{COMMONS}/3.12.0"),
+            ("second", f"{COMMONS}/3.10"),
+        ):
+            self.write(f"{directory}/ya.make", f"JAVA_LIBRARY({directory})\nJDK_VERSION(17)\nJAVA_SRCS(Value.java)\nPEERDIR({peer})\nEND()\n")
+            self.write(f"{directory}/Value.java", f"package {directory}; public class Value {{}}\n")
+
+        node = self.node(self.graph(), "answer.run.cp.jar")
+        classpath, = [arg.removeprefix("CLASSPATH=") for command in node["cmds"]
+                      for arg in command["cmd_args"] if arg.startswith("CLASSPATH=")]
+        expected = ["first.jar", "bridge.jar", "second.jar", "commons-lang3-3.10.jar"]
+        relevant = [jar for jar in classpath.split("::") if jar in expected or jar == "commons-lang3-3.12.0.jar"]
+        self.assertEqual(relevant, expected)
+
     def test_excluded_transitive_dependency(self):
         self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({PROJECT}/lib)\nEXCLUDE({COMMONS})\nEND()\n")
         self.write("Main.java", "public class Main { public static void main(String[] args) {} }\n")

@@ -157,6 +157,30 @@ class JavaCompileEnvironmentTest(MakeTest):
             with self.subTest(compiler=compiler):
                 self.assertEqual(self.compile_env(node, compiler).get("JAVA_COMPILE_MODULE"), module)
 
+    def test_kotlin_and_kapt_share_a_resource_exported_by_two_peers(self):
+        config = (self.root / JAVA_CONF).read_text()
+        self.write_tree(JAVA_CONF, self.replace_recipe_text(
+            config, COMPILE_KT + LOCALE,
+            "COMPILE_MODELS_ENV=JAVA_COMPILE_MODELS=${COMPILE_MODELS_RESOURCE_GLOBAL}/payload\n"
+            + COMPILE_KT + "${env:COMPILE_MODELS_ENV} " + LOCALE,
+        ))
+        self.library(kapt=True, extra=f"PEERDIR({self.project_name}/left {self.project_name}/right)\n")
+        for directory in ("left", "right"):
+            self.write(f"{directory}/ya.make", f"RESOURCES_LIBRARY()\nPEERDIR({self.project_name}/models)\nEND()\n")
+        self.write("models/ya.make", "RESOURCES_LIBRARY()\nDECLARE_EXTERNAL_RESOURCE(COMPILE_MODELS sbr:123456789)\nEND()\n")
+
+        graph = self.graph()
+        node = self.node(graph, "answer.jar")
+        models, = {self.compile_env(node, compiler)["JAVA_COMPILE_MODELS"] for compiler in ("kotlin", "kapt")}
+        self.assertTrue(models.endswith("/payload"))
+        root = models.removesuffix("/payload")
+        if root.startswith("$(B)/"):
+            self.assertEqual(root, "$(B)/resources/COMPILE_MODELS")
+            fetch, = [entry for entry in graph["graph"] if root in entry["outputs"]]
+            self.assertEqual(node["deps"].count(fetch["uid"]), 1)
+        else:
+            self.assertIn(root[2:-1], {item["pattern"] for item in graph["conf"]["resources"]})
+
     def test_legacy_recipes_keep_their_compile_environment(self):
         config = (self.root / JAVA_CONF).read_text()
         config, count = re.subn(r"(?m)^YA_JAVAC_DAEMON=yes\n_YA_JAVAC_DAEMON_ENV__NO_UID__=\nwhen [^\n]+\n[^\n]+\n}\n", "", config)
