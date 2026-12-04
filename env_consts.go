@@ -448,7 +448,6 @@ var (
 	envUnix                                   = internEnv("UNIX")
 	envUnprivateVars                          = internEnv("_UNPRIVATE_VARS")
 	envUseAllSrcs                             = internEnv("USE_ALL_SRCS")
-	envUseCow                                 = internEnv("USE_COW")
 	envUseDynamicCuda                         = internEnv("USE_DYNAMIC_CUDA")
 	envUseLocalTools                          = internEnv("USE_LOCAL_TOOLS")
 	envUseNasmAssembler                       = internEnv("USE_NASM_ASSEMBLER")
