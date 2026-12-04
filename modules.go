@@ -1893,7 +1893,11 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		return
 	}
 
-	applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
+	if call.Name == tokGenerateImplib {
+		d.addImplib(platform.conf, call.Args)
+	} else {
+		applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
+	}
 }
 
 func (d *ModuleData) expandBodyAtParse(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, macro STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) {
@@ -3396,7 +3400,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					applyLargeFiles(fs, ctx.scannerForPlatform(platform).codegen, modulePath, expanded, d, onWarn)
 					recordHandledMacro(expanded.Name, expanded.Args)
 				} else {
-					if !applyUnknownStmt(fs, modulePath, expanded, d, env, onWarn) {
+					handled := true
+
+					if expanded.Name == tokGenerateImplib {
+						d.addImplib(platform.conf, expanded.Args)
+					} else {
+						handled = applyUnknownStmt(fs, modulePath, expanded, d, env, onWarn)
+					}
+
+					if !handled {
 						if v.Expanded {
 							collectStmts(ctx, modulePath, kind, language, v.Body, env, d, onWarn, platform)
 						} else {
@@ -5065,13 +5077,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 				}
 			}
 		}
-	case tokGenerateImplib:
-		implib := parseImplib(v.Args)
-
-		implib.DeclSeq = d.nextDeclSeq()
-
-		d.implibs = append(d.implibs, implib)
-		d.linkExcludeLibraries = append(d.linkExcludeLibraries, v.Args[0])
 	case tokLinkExcludeLibraries:
 		d.linkExcludeLibraries = append(d.linkExcludeLibraries, v.Args...)
 	case tokCudaSrcs:

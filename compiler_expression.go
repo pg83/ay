@@ -98,7 +98,7 @@ func commandArgumentExpression(text string, resolve func(string, bool) ([]ANY, s
 		if ch == '\\' {
 			end := min(i+2, len(text))
 
-			scratch.word = appendCompilerFlagLiteral(scratch.word, text[i:end], quote != 0)
+			scratch.word = appendCommandLiteral(scratch.word, text[i:end], quote != 0)
 			i = end
 		} else if ch == quote {
 			quote = 0
@@ -114,7 +114,7 @@ func commandArgumentExpression(text string, resolve func(string, bool) ([]ANY, s
 					i += end + 1
 				}
 
-				scratch.word = appendCompilerFlagLiteral(scratch.word, text[start:i], quote != 0)
+				scratch.word = appendCommandLiteral(scratch.word, text[start:i], quote != 0)
 			} else {
 				braced := i < len(text) && text[i] == '{'
 
@@ -159,7 +159,7 @@ func commandArgumentExpression(text string, resolve func(string, bool) ([]ANY, s
 						if name == "comma" {
 							scratch.word = append(scratch.word, ',')
 						} else {
-							scratch.word = appendCompilerFlagLiteral(scratch.word, value, true)
+							scratch.word = appendCommandLiteral(scratch.word, value, true)
 						}
 
 						i++
@@ -271,32 +271,6 @@ func commandSeparatorTail(text string) bool {
 
 		text = text[2:]
 	}
-}
-
-func appendCompilerFlagLiteral(value []byte, text string, quoted bool) []byte {
-	if !strings.ContainsRune(text, '\\') {
-		return append(value, text...)
-	}
-
-	for i := 0; i < len(text); i++ {
-		if text[i] == '\\' {
-			i++
-
-			if i == len(text) {
-				break
-			}
-
-			ch := text[i]
-
-			if quoted && ch != '\'' && ch != '"' && ch != '\\' && ch != '/' {
-				value = append(value, '\\')
-			}
-		}
-
-		value = append(value, text[i])
-	}
-
-	return value
 }
 
 func (e *EmitContext) bindCompilerFlagResources(globals []ResourceDecl) {

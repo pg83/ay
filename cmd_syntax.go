@@ -81,6 +81,32 @@ func cmdNoopEnd(text string, i int) int {
 	return i + 1
 }
 
+func appendCommandLiteral(value []byte, text string, quoted bool) []byte {
+	if !strings.ContainsRune(text, '\\') {
+		return append(value, text...)
+	}
+
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\\' {
+			i++
+
+			if i == len(text) {
+				break
+			}
+
+			ch := text[i]
+
+			if quoted && ch != '\'' && ch != '"' && ch != '\\' && ch != '/' {
+				value = append(value, '\\')
+			}
+		}
+
+		value = append(value, text[i])
+	}
+
+	return value
+}
+
 func cmdSyntaxError(text string) string {
 	unknown := ""
 

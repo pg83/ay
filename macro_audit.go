@@ -36,6 +36,9 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 
 	tokArchiveAsm: {},
 
+	// GENERATE_IMPLIB validates its arguments against the configured signature.
+	tokGenerateImplib: {},
+
 	tokTaskletReg:    {},
 	tokTaskletRegExt: {},
 

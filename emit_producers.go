@@ -439,11 +439,12 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		outEnd := len(backing)
 
-		if entry.FromBundle {
-			if v := runInputBuildCandidate(module, entry.Path); v != 0 {
+		command, scope := e.configuredImplib(entry)
+		scope.visitInputs(command, func(operand ANY) {
+			if v := runInputBuildCandidateOf(module, operand); v != 0 {
 				backing = append(backing, v)
 			}
-		}
+		})
 
 		push(prodImplib, i, start, outEnd)
 	}

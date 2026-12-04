@@ -2,50 +2,39 @@ package main
 
 import (
 	"path/filepath"
-	"strings"
+	"slices"
 )
 
 var implibKV = KV{P: pkIL, PC: pcYellow}
 
 type ImplibStmt struct {
-	DeclSeq    int
-	Path       string
-	Soname     string
-	Callback   string
-	FromBundle bool
+	DeclSeq int
+	Path    string
+	Locals  []confMacroBinding
 }
 
-func parseImplib(args []ANY) ImplibStmt {
-	if len(args) < 2 {
-		throwFmt("GENERATE_IMPLIB requires a library name and path")
+func (d *ModuleData) addImplib(conf *Conf, args []ANY) {
+	macro := conf.alias(tokGenerateImplib.str())
+
+	if macro == nil || len(macro.sig.positional) < 2 {
+		throwFmt("GENERATE_IMPLIB: missing configured library name and path parameters")
 	}
 
-	s := ImplibStmt{Path: args[1].string(), Callback: "_"}
+	binding := conf.state.bind(macro, args)
 
-	for i := 2; i < len(args); i++ {
-		switch args[i] {
-		case kwFROM_BUNDLE.any():
-			s.FromBundle = true
-		case kwSONAME.any(), kwDLOPEN_CALLBACK.any():
-			key := args[i].string()
-
-			i++
-
-			if i == len(args) {
-				throwFmt("GENERATE_IMPLIB: %s requires a value", key)
-			}
-
-			if key == "SONAME" {
-				s.Soname = args[i].string()
-			} else {
-				s.Callback = args[i].string()
-			}
-		default:
-			throwFmt("GENERATE_IMPLIB: unexpected argument %q", args[i].string())
-		}
+	if binding.failure != "" {
+		throwFmt("GENERATE_IMPLIB: %s", binding.failure)
 	}
 
-	return s
+	positional := binding.locals[len(macro.sig.keywords):]
+
+	d.implibs = append(d.implibs, ImplibStmt{
+		DeclSeq: d.nextDeclSeq(),
+		Path:    positional[1].values[0].string(),
+		Locals:  binding.locals,
+	})
+	d.linkExcludeLibraries = append(d.linkExcludeLibraries, positional[0].values[0])
+	recordHandledMacro(tokGenerateImplib, args)
 }
 
 func implibOutputs(module, path string) []VFS {
@@ -54,118 +43,72 @@ func implibOutputs(module, path string) []VFS {
 	return []VFS{build(module, "/", base, ".init.c"), build(module, "/", base, ".tramp.S")}
 }
 
-func implibConditional(text string, open int, bundled bool) (string, int) {
-	body := text[open+1:]
-	end := macroArgsEnd(body)
-
-	if end == 0 {
-		throwFmt("GENERATE_IMPLIB: unclosed IF in configured command")
-	}
-
-	args := strings.Fields(body[:end-1])
-
-	if len(args) != 5 || args[0] != "${parse_bool:FROM_BUNDLE}" || args[1] != "THEN" || args[3] != "ELSE" {
-		throwFmt("GENERATE_IMPLIB: unsupported IF in configured command: %s", body[:end-1])
-	}
-
-	if bundled {
-		return args[2], open + 1 + end
-	}
-
-	return args[4], open + 1 + end
-}
-
-func implibCommandWord(value string) string {
-	return string(appendResolvedMacroPath(nil, value, modQuoteEach, false))
-}
-
-func (e *EmitContext) implibCommand(stmt ImplibStmt) (Cmd, VFS, VFS, NodeRef) {
-	command := e.instance.Platform.conf.program.commands[tokGenerateImplib.string()]
+func (e *EmitContext) configuredImplib(stmt ImplibStmt) (structuredCommand, commandBindings) {
+	conf := e.instance.Platform.conf
+	command := conf.program.commands[tokGenerateImplib.string()]
 
 	if command == nil || command.cmd == "" {
 		throwFmt("GENERATE_IMPLIB: missing configured command")
 	}
 
-	var toolRef NodeRef
-	var toolPath, libInput VFS
+	return conf.state.structuredCommand(command), commandBindings{locals: stmt.Locals, env: Environment{s: &e.frame.ifEnv}}
+}
+
+func (e *EmitContext) implibCommand(stmt ImplibStmt) (Cmd, InputChunks, []NodeRef) {
+	command, scope := e.configuredImplib(stmt)
+
 	var resources []STR
+	var toolStorage, inputStorage [2]VFS
+	var refStorage [2]NodeRef
+	tools, files, refs := toolStorage[:0], inputStorage[:0], refStorage[:0]
 
-	env := Environment{s: &e.frame.ifEnv, resourceUses: &resources}
+	scope.env.resourceUses = &resources
+	scope.resolve = func(flags macroFlags, operand ANY) ANY {
+		if flags&modTool != 0 {
+			ref, path := e.tool(internArg(operand.string()))
 
-	policy := substPolicy{command: true, rewrite: func(text string, ref macroRef) (string, int) {
-		switch {
-		case ref.flags&modHide != 0:
-			return "", ref.end
-		case ref.flags&modTool != 0 && ref.raw:
-			toolRef, toolPath = e.tool(internArg(ref.name))
-
-			return implibCommandWord(toolPath.string()), ref.end
-		case ref.name == "IF" && ref.end < len(text) && text[ref.end] == '(':
-			return implibConditional(text, ref.end, stmt.FromBundle)
-		case ref.name == "Path" && ref.flags&modInput != 0:
-			libInput = e.runProgramInputVFS(stmt.Path)
-
-			return implibCommandWord(libInput.string()), ref.end
-		case ref.name == "Path":
-			return implibCommandWord(stmt.Path), ref.end
-		case ref.name == "DLOPEN_CALLBACK":
-			return implibCommandWord(stmt.Callback), ref.end
-		case ref.name == "SONAME":
-			if stmt.Soname == "" {
-				return "", ref.end
+			if !slices.Contains(tools, path) {
+				tools, refs = append(tools, path), append(refs, ref)
 			}
 
-			return ref.prefix + implibCommandWord(stmt.Soname), ref.end
+			return path.any()
 		}
 
-		return "", 0
-	}}
+		path := e.runProgramInputVFSOf(operand)
 
-	text := substMacroDeeply(command.cmd, nil, env, nil, &policy)
-
-	var words [16]ANY
-
-	args := words[:0]
-
-	valid := eachShellToken(text, 0, true, func(word STR) {
-		if word == 0 {
-			throwFmt("GENERATE_IMPLIB: expected a single configured command")
+		if !slices.Contains(files, path) {
+			files = append(files, path)
 		}
 
-		args = append(args, pathAny(word))
-	})
-
-	if !valid {
-		throwFmt("GENERATE_IMPLIB: unclosed quote in configured command")
+		return path.any()
 	}
 
-	if toolPath == 0 {
+	var words [16]ANY
+	args := scope.appendArgs(words[:0], command)
+
+	if len(tools) == 0 {
 		throwFmt("GENERATE_IMPLIB: missing tool in configured command")
 	}
 
 	na := e.ctx.na
+	var chunks [2][]VFS
+	inputs := na.inputList(na.vfsList(tools...), appendRootInputRuns(chunks[:0], na.vfsList(files...))...)
 
-	return Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS, Resources: resources}, toolPath, libInput, toolRef
+	return Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS, Resources: resources}, inputs, na.refList(refs...)
 }
 
 func (e *EmitContext) emitImplib(stmt ImplibStmt) {
 	na := e.ctx.na
-	cmd, toolPath, libInput, toolRef := e.implibCommand(stmt)
+	cmd, inputs, tools := e.implibCommand(stmt)
 	outs := na.vfsList(implibOutputs(e.instance.Path.relString(), stmt.Path)...)
 	ref := e.ctx.emit.reserve()
 
 	pending := e.pendingEmit(func() {
-		inputs := na.inputList(na.vfsList(toolPath))
-
-		if libInput != 0 {
-			inputs = na.inputList(na.vfsList(toolPath), na.vfsList(libInput))
-		}
-
 		e.emitReservedNode(NodeSpec{Node: Node{Platform: e.instance.Platform,
 			Cmds: na.cmdList(cmd),
 			Env:  envVarsVCS, Inputs: inputs, Outputs: outs,
 			KV:             &implibKV,
-			ForeignDepRefs: na.refList(toolRef)}, input: InputSpec{roots: inputs[1:]},
+			ForeignDepRefs: tools}, input: InputSpec{roots: inputs[1:]},
 		}, ref)
 	})
 
