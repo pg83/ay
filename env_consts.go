@@ -110,6 +110,7 @@ var (
 	envDISABLE_INSTRUCTION_SETS               = internEnv("DISABLE_INSTRUCTION_SETS")
 	envDYLD_LIBRARY_PATH                      = internEnv("DYLD_LIBRARY_PATH")
 	envDarwin                                 = internEnv("DARWIN")
+	envDebugInfoFlags                         = internEnv("DEBUG_INFO_FLAGS")
 	envDefaultAllocator                       = internEnv("DEFAULT_ALLOCATOR")
 	envDefaultJdkSelection                    = internEnv("_JDK_VERSION")
 	envDefaultLinkerId                        = internEnv("_DEFAULT_LINKER_ID")
