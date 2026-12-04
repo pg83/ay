@@ -122,3 +122,11 @@ END()
                 result = self.make("-DSANITIZER_TYPE=undefined")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
+
+    def test_fat_archive_is_not_a_peerdir_library(self):
+        self.write("ya.make", f"PROGRAM(driver)\nSRCS(main.cpp)\nPEERDIR({self.project_name}/fat)\nEND()\n")
+        self.write("main.cpp", "int main() { return 0; }\n")
+        self.write("fat/ya.make", "YQL_INTERNALIZED_LIBRARY_FAT(abi)\nYQL_EXPORT_SYMBOLS(first)\nEND()\n")
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("module types are incompatible", result.stderr)
