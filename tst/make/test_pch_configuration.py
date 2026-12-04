@@ -88,7 +88,7 @@ END()
         self.assertIn(tool["uid"], pch["deps"])
         self.assertIn(f"$(B)/{PROJECT}/driver/pch_driver", pch["inputs"])
         self.assertEqual(pch["cmds"][0]["env"], pch["env"])
-        self.assertIn("x86_64-linux-gnu", pch["env"]["DYLD_LIBRARY_PATH"])
+        self.assertRegex(pch["env"]["DYLD_LIBRARY_PATH"], r"/lib:.+/usr/lib/x86_64-linux-gnu$")
 
     def test_native_wrapper_binds_declared_inputs_for_each_source(self):
         self.tool("adapter", "wrapper")
@@ -128,6 +128,7 @@ END()
             self.assertIn(f"$(B)/{PROJECT}/adapter/wrapper", node["inputs"])
             self.assertIn(pch_path, node["inputs"])
             self.assertIn(header_path, node["inputs"])
+            self.assertIn(f"$(S)/{PROJECT}/prefix/detail.h", node["inputs"])
         tool = self.node(graph, "adapter/wrapper")
         pch = self.node(graph, "prefix/cache.bin")
         for output in sources.values():
