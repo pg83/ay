@@ -3119,14 +3119,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	arBaseName := arNameFn(instance.Path.relString())
 	arInstance := instance
 
-	var arPluginVFS *VFS
-
-	if d.arPlugin != nil {
-		v := source(instance.Path.relString(), "/", d.arPlugin.string())
-
-		arPluginVFS = &v
-	}
-
 	var arPath *VFS
 
 	var ownSbomRef *NodeRef
@@ -3145,11 +3137,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		arPath = ptr(goPath)
 	} else if len(local.refs) > 0 && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
-			arRef = e.emitCudaDeviceLink(arBaseName, local, arPluginVFS)
+			arRef = e.emitCudaDeviceLink(arBaseName, local)
 		} else if perModuleCCTag != 0 {
-			arRef = e.emitARNamedTagged(arInstance, arBaseName, perModuleCCTag, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitARNamedTagged(arInstance, arBaseName, perModuleCCTag, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
 		} else {
-			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
 		}
 
 		p := ctx.emit.nodeArenas().vfs.one()

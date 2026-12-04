@@ -318,7 +318,7 @@ type ModuleData struct {
 	exportsScript           *ANY
 	linkerScripts           []ANY
 	ldPlugins               []ANY
-	arPlugin                *ANY
+	arPlugin                STR
 	hasFbs                  bool
 	hasFbs64                bool
 	defaultVars             map[STR]STR
@@ -1131,8 +1131,8 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.bisonGenExt = env.str(envBisonGenExt)
 
-	if plugin := env.string(envArPlugin); plugin != "" {
-		d.arPlugin = ptr(internStr(plugin).any())
+	if plugin := env.str(envArPlugin); plugin != strEmpty {
+		d.arPlugin = configuredArchivePlugin(env, plugin)
 	}
 
 	if env.bool(envPY3_PROTO) && instance.Language == LangPy {

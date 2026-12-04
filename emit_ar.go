@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var (
 	arKV               = KV{P: pkAR, PC: pcLightRed, ShowOut: true}
@@ -14,18 +17,31 @@ const (
 	arFormatGNU = "gnu"
 )
 
+func configuredArchivePlugin(env Environment, plugin STR) STR {
+	// LINK_LIB and GLOBAL_LINK_LIB share _LD_ARCHIVER. Its active command
+	// determines whether the final _AR_PLUGIN value is an archive input.
+	command := substMacroDeeply(env.string(envLdArchiver), nil, env, nil, &substPolicy{command: true, keepModifiers: true})
+
+	for ref := range macroRefs(command) {
+		if !ref.raw && ref.flags&(modInput|modHide) == modInput && ref.name == envArPlugin.string() {
+			return env.expandVariableSTR(plugin.string())
+		}
+	}
+
+	return 0
+}
+
 func (e *EmitContext) emitARNamed(
 	instance ModuleInstance,
 	archiveBaseName string,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPluginPath, tc, hostP, emit.nodeArenas())
+	node := e.composeARNode(instance, archivePath, objRefs, objPaths, tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -45,12 +61,11 @@ func (e *EmitContext) emitARNamedTagged(
 	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, arPluginPath, tc, hostP, emit)
+	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, tc, hostP, emit)
 }
 
 func (e *EmitContext) emitARGlobalNamedTagged(
@@ -67,7 +82,7 @@ func (e *EmitContext) emitARGlobalNamedTagged(
 
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
 
-	return e.emitARNode(instance, archivePath, tag, objRefs, objPaths, nil, tc, hostP, emit)
+	return e.emitARNode(instance, archivePath, tag, objRefs, objPaths, tc, hostP, emit)
 }
 
 func archiveTailFor(moduleDir string) string {
@@ -176,12 +191,11 @@ func (e *EmitContext) emitARNode(
 	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPluginPath, tc, hostP, emit.nodeArenas())
+	node := e.composeARNode(instance, archivePath, objRefs, objPaths, tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -194,16 +208,23 @@ func (e *EmitContext) emitARNode(
 	return ref
 }
 
-func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPluginPath *VFS, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
+func (e *EmitContext) composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
 	if instance.Platform.MSVC {
 		return composeMSVCLibNode(instance, archivePath, objRefs, objPaths, tc, na)
+	}
+
+	var plugin VFS
+
+	if name := e.d.arPlugin; name != 0 {
+		plugin = e.resolveModuleSourceVFS(name.any(), e.d.srcDirs)
+		plugin = e.requireProducedInput("AR_PLUGIN", name.string(), plugin)
 	}
 
 	cmdEnv := hostP.toolEnv()
 	tail := na.anys.alloc(4 + len(objPaths))[:0]
 
-	if arPluginPath != nil {
-		tail = append(tail, argPlugin.any(), (*arPluginPath).any())
+	if plugin != 0 {
+		tail = append(tail, argPlugin.any(), plugin.any())
 	}
 
 	tail = append(tail, arg2.any(), archivePath.any())
@@ -219,8 +240,8 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 
 	inputTail = append(inputTail, buildScriptsLinkLibPy)
 
-	if arPluginPath != nil {
-		inputTail = append(inputTail, *arPluginPath)
+	if plugin != 0 && !slices.Contains(objPaths, plugin) {
+		inputTail = append(inputTail, plugin)
 	}
 
 	na.vfs.commit(len(inputTail))
@@ -230,6 +251,13 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 	objInputs := na.vfsList(objPaths...)
 	topEnv := hostP.toolEnv()
 	deps := na.refList(na.objectBuildRefs(objRefs, objPaths)...)
+
+	if plugin.isBuild() {
+		// Keep the producer among the archive's direct build dependencies.
+		if info := e.codegen.lookup(plugin); info != nil && info.ProducerRef != 0 && !slices.Contains(deps, info.ProducerRef) {
+			deps = na.refsJoined(deps, []NodeRef{info.ProducerRef})
+		}
+	}
 
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: cmdArgs,

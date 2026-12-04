@@ -216,6 +216,7 @@ var (
 	envLSAN_OPTIONS                           = internEnv("LSAN_OPTIONS")
 	envLSAN_SYMBOLIZER_PATH                   = internEnv("LSAN_SYMBOLIZER_PATH")
 	envLcAll                                  = internEnv("LC_ALL")
+	envLdArchiver                             = internEnv("_LD_ARCHIVER")
 	envLdflags                                = internEnv("LDFLAGS")
 	envLinkerIcf                              = internEnv("LINKER_ICF")
 	envLinkerId                               = internEnv("_LINKER_ID")
