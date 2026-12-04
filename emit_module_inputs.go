@@ -74,6 +74,24 @@ func (e *EmitContext) modulePeerInputs(peers []VFS) InputChunks {
 func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
+	// ymake follows module-to-file Search2 edges for global sources when
+	// reporting required tools. Peer search inputs are appended separately.
+	if useGlobals && len(e.moduleGlobals) > 0 {
+		refs := nodeRefScratches.get()
+
+		for _, input := range e.moduleGlobals {
+			if info := e.codegen.lookup(input); info != nil {
+				refs = append(refs, info.ProducerRef)
+			}
+		}
+
+		if len(refs) > 0 {
+			buildDeps = e.ctx.na.uniqueRefs(buildDeps, refs)
+		}
+
+		nodeRefScratches.put(refs)
+	}
+
 	var peers []VFS
 
 	if e.peers != nil {
