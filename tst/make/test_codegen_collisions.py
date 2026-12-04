@@ -28,6 +28,31 @@ END()
         self.assertIn(f"$(S)/{PROJECT}/template.cpp.in", source["inputs"])
         self.assertFalse(any(f"$(B)/{PROJECT}/rejected.cpp" in node["outputs"] for node in graph["graph"]))
 
+    def test_unselected_output_does_not_conflict_with_another_action(self):
+        config = "build/ymake.core.conf"
+        prefix, run_python = (self.root / config).read_text().split("macro RUN_PYTHON3(", 1)
+        operand = "${hide;output:OUT}"
+        self.assertIn(operand, run_python)
+        self.write_tree(config, prefix + "macro RUN_PYTHON3(" + run_python.replace(
+            operand, "$IF(${parse_bool:DECLARE_OPTIONAL_OUTPUT} THEN " + operand + ")", 1,
+        ))
+        self.write("ya.make", """\
+LIBRARY()
+SET(DECLARE_OPTIONAL_OUTPUT no)
+COPY_FILE(template.cpp.in claimed.cpp AUTO)
+RUN_PYTHON3(generate.py OUT claimed.cpp STDOUT generated.cpp)
+END()
+""")
+        self.write("template.cpp.in", "int answer() { return 42; }\n")
+        self.write("generate.py", "print('int generated() { return 42; }')\n")
+        graph = self.graph()
+        for output in ("claimed.cpp", "generated.cpp"):
+            with self.subTest(output=output):
+                generated = self.node(graph, output)
+                self.assertEqual(generated["outputs"], [f"$(B)/{PROJECT}/{output}"])
+                compiled = self.node(graph, output + ".o")
+                self.assertIn(generated["uid"], compiled["deps"])
+
     def test_unused_peer_generator_does_not_conflict_with_a_shared_header(self):
         self.write("ya.make", f"PROGRAM(answer)\nADDINCL(${{ARCADIA_BUILD_ROOT}}/{PROJECT})\nSRCS(main.cpp)\nPEERDIR({PROJECT}/first {PROJECT}/second)\nEND()\n")
         self.write("main.cpp", '#include "shared.h"\nint main() { return VALUE; }\n')
