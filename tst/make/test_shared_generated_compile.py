@@ -187,7 +187,17 @@ END()
                     self.assertEqual(flags, [expected], output)
 
     def test_other_language_variant_can_name_a_generated_native_source(self):
-        self.write("ya.make", """\
+        self.explicit_generated_native_source("")
+        self.assert_explicit_generated_native_source(self.graph(), "")
+
+    def test_other_language_variant_can_name_a_generated_native_source_of_a_peer(self):
+        self.explicit_generated_native_source("proto/")
+        self.write("ya.make", f"PROGRAM()\nPEERDIR({PROJECT}/proto)\nSRCS(main.cpp)\nEND()\n")
+        self.write("main.cpp", "int main() { return 0; }\n")
+        self.assert_explicit_generated_native_source(self.graph(), "proto/")
+
+    def explicit_generated_native_source(self, directory):
+        self.write(directory + "ya.make", """\
 PROTO_LIBRARY()
 ONLY_TAGS(CPP_PROTO GO_PROTO)
 IF (MODULE_TAG == CPP_PROTO)
@@ -200,12 +210,16 @@ IF (MODULE_TAG == GO_PROTO)
 ENDIF()
 END()
 """)
-        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
-        graph = self.graph()
-        generated = self.node(graph, "answer.pb.cc")
-        compiled = self.node(graph, "answer.pb.cc.o")
+        self.write(directory + "answer.proto", 'syntax = "proto3"; message Answer {}\n')
+
+    def assert_explicit_generated_native_source(self, graph, directory):
+        generated = self.node(graph, directory + "answer.pb.cc")
+        compiled = self.node(graph, directory + "answer.pb.cc.o")
         self.assertIn(generated["uid"], compiled["deps"])
-        flags = {arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"] if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}}
+        flags = {
+            arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+            if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}
+        }
         self.assertEqual(flags, {"-DOTHER_OWNER"})
 
     def test_shared_source_rule_uses_the_declaring_variant(self):
