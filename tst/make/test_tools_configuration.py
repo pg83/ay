@@ -68,13 +68,16 @@ class ToolsConfigurationTest(MakeTest):
     def test_tools_configuration_checks_selected_names(self):
         if not ya_tools_conf_supports_tools(self.root):
             self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
-        self.write("ya.make", f"PY3_LIBRARY()\nYA_TOOLS_CONF({PROJECT}/conf TOOLS missing nested/tool)\nEND()\n")
         self.write("conf/README", "")
-        result = self.make()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing.tool.json", result.stderr)
-        self.assertIn("Tool name", result.stderr)
-        self.assertIn("must not contain path separators", result.stderr)
+        for name, message in (
+            ("missing", "missing.tool.json"),
+            ("nested/tool", "must not contain path separators"),
+        ):
+            with self.subTest(tool=name):
+                self.write("ya.make", f"PY3_LIBRARY()\nYA_TOOLS_CONF({PROJECT}/conf TOOLS {name})\nEND()\n")
+                result = self.make()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
     def test_empty_tool_selection_collects_all_tool_definitions(self):
         if not ya_tools_conf_supports_tools(self.root):
