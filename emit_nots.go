@@ -620,13 +620,7 @@ func (e *EmitContext) notsRequirements() *Requirements {
 }
 
 func (e *EmitContext) emitNotsNode(n NodeSpec, toolInputs ...VFS) NodeRef {
-	if sbomActive(e.ctx, e.instance) {
-		if ref, file := pythonToolchainSbomComponent(e.ctx, e.instance.Platform); ref != nil && file != nil {
-			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(*file))
-			n.DepRefs = e.ctx.na.refList(append(slices.Clone(n.DepRefs), *ref)...)
-		}
-	}
-
+	e.addNotsPythonSBOM(&n.Node)
 	e.resolveNodeCodegenDeps(&n)
 
 	if len(toolInputs) != 0 {
@@ -637,7 +631,20 @@ func (e *EmitContext) emitNotsNode(n NodeSpec, toolInputs ...VFS) NodeRef {
 		n.Inputs = na.inputList(na.vfsList(toolInputs...), n.Inputs...)
 	}
 
-	ref := e.ctx.emit.emitNodePtr(&n.Node)
+	return e.emitNotsOutput(&n.Node)
+}
+
+func (e *EmitContext) addNotsPythonSBOM(n *Node) {
+	if sbomActive(e.ctx, e.instance) {
+		if ref, file := pythonToolchainSbomComponent(e.ctx, e.instance.Platform); ref != nil && file != nil {
+			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(*file))
+			n.DepRefs = e.ctx.na.refList(append(slices.Clone(n.DepRefs), *ref)...)
+		}
+	}
+}
+
+func (e *EmitContext) emitNotsOutput(n *Node) NodeRef {
+	ref := e.ctx.emit.emitNodePtr(n)
 
 	for _, out := range n.Outputs {
 		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: n.Outputs[0]})
@@ -923,9 +930,14 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	prepare := e.genPeerModule(instance)
 
 	if info := e.codegen.use(output); info != nil {
-		result := notsResult(output, info.ProducerRef, c, info.nots().Globals)
+		state := info.nots()
+		result := notsResult(output, info.ProducerRef, c, state.Globals)
 
-		result.TestSuites = e.notsBuildSuites(dir, info.nots(), e.notsBuildFiles(dir))
+		if files, ok := e.notsBuildFiles(dir); ok {
+			result.TestSuites = e.notsBuildSuites(dir, state, files)
+		} else {
+			result.TestSuites = e.notsFailedBuildSuites(dir, state)
+		}
 
 		return result
 	}
@@ -1071,7 +1083,11 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		}
 	}
 
-	sourceFiles := e.notsBuildFiles(dir)
+	sourceFiles, ok := e.notsBuildFiles(dir)
+
+	if !ok {
+		return e.emitFailedNotsBuild(output, state, globals, lateOutputs)
+	}
 
 	inputs = append(inputs, sourceFiles...)
 	buildFrom = append(buildFrom, sourceFiles...)
@@ -1125,6 +1141,180 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	return result
 }
 
+func (e *EmitContext) emitFailedNotsBuild(output VFS, state *NotsPrepared, globals []ResourceDecl, lateOutputs []VFS) *ModuleEmitResult {
+	na := e.ctx.na
+	node := e.configuredFailModule(output)
+
+	if len(node.Cmds) == 0 {
+		return &ModuleEmitResult{}
+	}
+
+	if len(node.Resources) != 0 {
+		e.addNotsPythonSBOM(&node.Node)
+	}
+
+	e.resolveNodeCodegenDeps(&node)
+
+	// The failed command keeps the module's peer outputs, including the
+	// preparation variant's late workspace output. Their producers are known.
+	var peerInputs []VFS
+	var peerRefs []NodeRef
+
+	for _, path := range dedup(lateOutputs) {
+		if info := e.codegen.use(path); info != nil {
+			peerInputs = append(peerInputs, path)
+			peerRefs = append(peerRefs, info.ProducerRef)
+		}
+	}
+
+	peerInputs = na.vfsList(peerInputs...)
+	peerRefs = na.uniqueRefs(peerRefs)
+
+	if len(peerInputs) != 0 {
+		node.setRegularInputs(len(node.regularInputs()) + 1)
+		node.Inputs = na.inputList(peerInputs, node.Inputs...)
+		node.DepRefs = na.uniqueRefs(peerRefs, node.DepRefs)
+	}
+
+	ref := e.emitNotsOutput(&node.Node)
+	info := e.codegen.mustInfo(output)
+	builtState := *state
+	builtState.Globals = e.notsTestGlobals(globals)
+	dir := e.instance.Path.relString()
+
+	if e.ctx.testMode && len(e.d.nots.Checks) != 0 {
+		builtState.BaseArgs, _, builtState.Nodejs = e.notsBaseArgs(builtState.Globals)
+	}
+
+	info.attributes.nots.put(info.id, &builtState)
+	info.GeneratorRefs = peerRefs
+	info.attributes.notsInputs.put(info.id, peerInputs)
+	info.rareFields().LateOutputs = lateOutputs
+
+	result := notsResult(output, ref, e.d.nots, builtState.Globals)
+	result.TestSuites = e.notsFailedBuildSuites(dir, &builtState)
+
+	return result
+}
+
+func (e *EmitContext) notsFailedBuildSuites(dir string, state *NotsPrepared) []*TestSuite {
+	if !e.ctx.testMode || len(e.d.nots.Checks) == 0 {
+		return nil
+	}
+
+	c := e.d.nots
+
+	// The suite can still run under keep-going with individual source files.
+	return e.notsBuildSuites(dir, state, e.notsFiles(dir, c.Outputs, c.Excludes))
+}
+
+func (e *EmitContext) configuredFailModule(output VFS) NodeSpec {
+	na := e.ctx.na
+	env := Environment{s: &e.frame.ifEnv}
+	var inputs []VFS
+	var resources []STR
+	var kv KV
+	var extra *NodeExtra
+	valid := true
+
+	policy := substPolicy{command: true, emptyUnknown: true, literal: rootVar, rewrite: func(_ string, ref macroRef) (string, int) {
+		switch {
+		case ref.flags&modInput != 0:
+			values := []string{ref.name}
+
+			if !ref.raw {
+				values = splitShellWords(env.expandVariable(env.string(internEnv(ref.name))))
+			}
+
+			var words []string
+
+			for _, value := range values {
+				file := e.notsToolInput(env.expandVariable(value))
+
+				if ref.flags&modDirAllowed == 0 && e.ctx.fs.isSourceDirectory(file) {
+					e.reportDirectoryInput("[unspecified macro]", "", file)
+					valid = false
+
+					break
+				}
+
+				inputs = append(inputs, file)
+
+				if ref.flags&modHide == 0 {
+					words = append(words, strconv.Quote(file.string()))
+				}
+			}
+
+			return strings.Join(words, " "), ref.end
+		case ref.flags&modKeyValue != 0:
+			value := ref.name
+
+			if !ref.raw {
+				value = env.expand(env.string(internEnv(ref.name)))
+			}
+
+			key, value, _ := strings.Cut(value, " ")
+
+			switch key {
+			case "p":
+				if index := slices.Index(procKindStr[:], value); index >= 0 {
+					kv.P = ProcKind(index)
+
+					return "", ref.end
+				}
+			case "pc":
+				if index := slices.Index(pColorStr[:], value); index >= 0 {
+					kv.PC = PColor(index)
+
+					return "", ref.end
+				}
+			}
+
+			if extra == nil {
+				extra = &NodeExtra{}
+			}
+
+			extra.KVExts = append(extra.KVExts, KVExt{Key: key, Val: value})
+
+			return "", ref.end
+		case ref.flags&modHide != 0:
+			return "", ref.end
+		case !ref.raw && ref.name == "TARGET":
+			return strconv.Quote(output.string()), ref.end
+		case !ref.raw && ref.name == "YMAKE_PYTHON3":
+			resources = usesPython3
+
+			return wrapccPython3STR.string(), ref.end
+		default:
+			return "", 0
+		}
+	}}
+	command := substMacroDeeply(env.string(internEnv("FAIL_MODULE_CMD")), nil, env, nil, &policy)
+	var cmds []Cmd
+	var args []ANY
+	flush := func() {
+		if len(args) != 0 {
+			cmds = append(cmds, Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS})
+			args = args[:0]
+		}
+	}
+
+	if !valid || !eachShellToken(command, 0, true, func(word STR) {
+		if word == 0 {
+			flush()
+		} else {
+			args = append(args, pathAny(word))
+		}
+	}) {
+		return NodeSpec{}
+	}
+
+	flush()
+
+	return NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS,
+		Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(output), KV: &kv, Extra: extra, Resources: resources}}
+}
+
 func notsEscapeSpaces(value string) string {
 	const root = "${ARCADIA_ROOT}/"
 
@@ -1154,18 +1344,18 @@ func notsEscapeSpaces(value string) string {
 	return escaped.String()
 }
 
-func (e *EmitContext) notsBuildFiles(dir string) []VFS {
+func (e *EmitContext) notsBuildFiles(dir string) ([]VFS, bool) {
 	c := e.d.nots
 
 	if !c.ConfiguredInputs {
-		return e.notsFiles(dir, c.Outputs, c.Excludes)
+		return e.notsFiles(dir, c.Outputs, c.Excludes), true
 	}
 
 	env := Environment{s: &e.frame.ifEnv}
 	value := env.expandVariable(env.string(envTsGlobFiles))
 
 	if value == "" {
-		return nil
+		return nil, true
 	}
 
 	files := make([]VFS, 0, strings.Count(value, " ")+1)
@@ -1178,18 +1368,15 @@ func (e *EmitContext) notsBuildFiles(dir string) []VFS {
 		}
 	}
 
-	add := func(word string) {
+	add := func(word string) bool {
 		file, rooted := moduleRootedVFS(dir, word)
+		var isDir bool
 
 		if !rooted {
-			resolved := resolveSource(e.ctx, e.instance, word, e.d.srcDirs)
-			file = resolved.withGenerated(e.codegen, word, e.d.srcDirs)
-
-			if file.isSource() && !resolved.Existing {
-				declareProducers()
-				file = resolved.withGenerated(e.codegen, word, e.d.srcDirs)
-			}
-		} else if file.isBuild() && e.codegen.lookup(file) == nil {
+			file, isDir = e.notsRelativeTextInput(word, declareProducers)
+		} else if file.isSource() {
+			isDir = e.ctx.fs.isSourceDirectory(file)
+		} else if e.codegen.lookup(file) == nil {
 			declareProducers()
 
 			if e.codegen.lookup(file) == nil {
@@ -1197,29 +1384,99 @@ func (e *EmitContext) notsBuildFiles(dir string) []VFS {
 			}
 		}
 
-		if file.isSource() && (file == srcRootDirVFS || file.relString() == ".") {
-			e.ctx.onWarn(Warn{
-				Kind: WarnMisconfiguration, Where: makeFileWhere(dir),
-				Error: "input dependency in [unspecified macro] $L/TEXT/$S points to a directory and cannot be processed. Please provide a file path instead.",
-			})
+		if isDir {
+			e.reportDirectoryInput("[unspecified macro]", "$L/TEXT/", file)
 
-			return
+			return false
 		}
 
 		files = append(files, file)
+
+		return true
 	}
 
 	if strings.ContainsAny(value, `\'"`) {
-		eachQuotedWord(value, 0, func(word STR) { add(word.string()) })
+		ok := true
+
+		eachQuotedWord(value, 0, func(word STR) {
+			if ok {
+				ok = add(word.string())
+			}
+		})
+
+		if !ok {
+			return nil, false
+		}
 	} else {
 		for word := range strings.FieldsFuncSeq(value, func(r rune) bool {
 			return r == ' ' || r == '\t' || r == '\r' || r == '\n'
 		}) {
-			add(word)
+			if !add(word) {
+				return nil, false
+			}
 		}
 	}
 
-	return files
+	return files, true
+}
+
+func (e *EmitContext) notsRelativeTextInput(name string, declareProducers func()) (VFS, bool) {
+	// Command inputs resolve the first existing entry before checking its type.
+	resolveIn := func(dir VFS) (VFS, bool) {
+		if dir.isBuild() {
+			file := buildJoinClean(dir.relString(), name)
+
+			if e.codegen.lookup(file) == nil {
+				declareProducers()
+
+				if e.codegen.lookup(file) == nil {
+					return 0, false
+				}
+			}
+
+			return file, false
+		}
+
+		present, isDir := e.ctx.fs.exists(dir.rel(), name)
+
+		if !present {
+			return 0, false
+		}
+
+		file := sourceJoinClean(dir.relString(), name)
+
+		if !isDir {
+			e.ctx.fs.noteFile(file)
+		}
+
+		return file, isDir
+	}
+
+	module := e.instance.Path
+
+	if file, isDir := resolveIn(module); file != 0 {
+		return file, isDir
+	}
+
+	for _, dir := range e.d.srcDirs {
+		if file, isDir := resolveIn(dir); file != 0 {
+			return file, isDir
+		}
+	}
+
+	if file, isDir := resolveIn(srcRootDirVFS); file != 0 {
+		return file, isDir
+	}
+
+	if file, _ := resolveIn(module.rel().build()); file != 0 {
+		return file, false
+	}
+
+	if file, _ := resolveIn(bldRootDirVFS); file != 0 {
+		return file, false
+	}
+
+	return sourceJoinClean(module.relString(), name), false
 }
 
 func (e *EmitContext) emitNotsTest() *ModuleEmitResult {

@@ -145,20 +145,30 @@ func (e *EmitContext) copyLoopSources(dst VFS) []VFS {
 
 func (e *EmitContext) skipDirectoryInput(macro, link string, inputs []VFS) bool {
 	for _, v := range inputs {
-		if !v.isSource() || e.ctx.fs.isFileVFSAny(v) {
+		if !e.ctx.fs.isSourceDirectory(v) {
 			continue
 		}
 
-		if present, isDir := e.ctx.fs.existsID(srcRootRel, v.rel()); present && isDir {
-			dir := e.instance.Path.relString()
-			where := makeFileWhere(dir)
+		dir := e.instance.Path.relString()
 
-			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "$S/" + dir + ": skip processing macro " + macro + " due to unallowed input."})
-			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "input dependency in " + macro + " " + link + ymakeVFS(v) + " points to a directory and cannot be processed. Please provide a file path instead."})
+		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: "$S/" + dir + ": skip processing macro " + macro + " due to unallowed input."})
+		e.reportDirectoryInput(macro, link, v)
 
-			return true
-		}
+		return true
 	}
 
 	return false
+}
+
+func (e *EmitContext) reportDirectoryInput(macro, link string, input VFS) {
+	path := "$S"
+
+	if rel := cleanRel(input.relString()); rel != "" {
+		path += "/" + rel
+	}
+
+	e.ctx.onWarn(Warn{
+		Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()),
+		Error: "input dependency in " + macro + " " + link + path + " points to a directory and cannot be processed. Please provide a file path instead.",
+	})
 }

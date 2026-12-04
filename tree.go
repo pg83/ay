@@ -347,6 +347,16 @@ func (fs *Tree) isFileVFSAny(v VFS) bool {
 	return fs.isFile(srcRootRel, v.relString())
 }
 
+func (fs *Tree) isSourceDirectory(v VFS) bool {
+	if !v.isSource() || fs.isFileVFSAny(v) {
+		return false
+	}
+
+	present, isDir := fs.existsID(srcRootRel, v.rel())
+
+	return present && isDir
+}
+
 func (fs *Tree) noteFile(v VFS) {
 	fs.knownFiles.add(uint32(v.rel()))
 }

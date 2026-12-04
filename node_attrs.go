@@ -32,6 +32,7 @@ var procKindStr = [...]string{
 	pkSM:  "SM",
 	pkCI:  "CI",
 	pkFA:  "FA",
+	pkER:  "ER",
 	pkIL:  "IL",
 	pkTR:  "TR", pkDL: "DL",
 	pkCL: "CL",
@@ -169,6 +170,7 @@ const (
 	pkPO
 	pkP2
 	pkNots
+	pkER
 )
 
 const (
