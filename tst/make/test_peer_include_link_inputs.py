@@ -186,6 +186,58 @@ END()
         self.assert_search_inputs(compiled, unpack, False)
         self.assert_search_inputs(archive, unpack, True)
 
+    def test_build_from_search_follows_a_peer_include_resolved_by_compilation(self):
+        self.write("ya.make", f"""\
+PROGRAM(driver)
+NO_PLATFORM()
+PEERDIR({PROJECT}/bundle)
+SRCS(driver.cpp)
+END()
+""")
+        self.write("driver.cpp", "int main() { return 0; }\n")
+        self.write("bundle/ya.make", f"""\
+LIBRARY()
+NO_PLATFORM()
+PEERDIR({PROJECT}/bundle/api)
+SRCS(use.cpp)
+RUN_PYTHON3(generate.py OUT api/generated.cpp api/facade.hpp OUT_NOAUTO api/spare.hpp)
+END()
+""")
+        self.write("bundle/generate.py", "# Graph-only generator\n")
+        self.write("bundle/api/api.cpp", "int api;\n")
+        self.write("bundle/api/api.hpp", f"#include <{PROJECT}/bundle/api/facade.hpp>\n")
+
+        for declared, compiled in ((False, True), (True, False), (True, True)):
+            with self.subTest(declared=declared, compiled=compiled):
+                header = " api.hpp" if declared else ""
+                self.write("bundle/api/ya.make", f"""\
+LIBRARY()
+NO_PLATFORM()
+SRCS(api.cpp{header})
+END()
+""")
+                include = f"#include <{PROJECT}/bundle/api/api.hpp>\n" if compiled else ""
+                self.write("bundle/use.cpp", include + "int use;\n")
+                graph = self.graph("--target-platform=default-linux-x86_64")
+                output = f"$(B)/{PROJECT}/bundle/api"
+                source, facade, spare = (f"{output}/{name}" for name in ("generated.cpp", "facade.hpp", "spare.hpp"))
+                producer = self.node(graph, "bundle/api/facade.hpp")
+                self.assertEqual(producer["outputs"], [source, facade, spare])
+                obj = self.node(graph, "bundle/use.cpp.o")
+                self.assertEqual(facade in obj["inputs"], compiled)
+                self.assertEqual(producer["uid"] in obj["deps"], compiled)
+
+                link = self.node(graph, "driver")
+                included = declared and compiled
+                self.assertEqual(
+                    (source in link["inputs"], facade in link["inputs"], producer["uid"] in link["deps"]),
+                    (included, included, included),
+                )
+                self.assertNotIn(spare, link["inputs"])
+                for command in link["cmds"]:
+                    args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
+                    self.assertFalse(any(source in arg or facade in arg for arg in args))
+
     def test_udf_build_from_uses_the_peer_proto_producer(self):
         self.write("ya.make", f"""\
 YQL_UDF(driver)
