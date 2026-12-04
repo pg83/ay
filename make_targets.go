@@ -26,6 +26,17 @@ func selectMakeTargets(fs *Tree, args []string, onWarn func(Warn)) MakeTargets {
 			path = parent
 		}
 
+		canonical, err := fs.backend.targetPath(path)
+
+		switch err {
+		case nil:
+			path = canonical
+		case errTargetOutsideRoot:
+			throwFmt("target %q is outside the source root", arg)
+		default:
+			throwFmt("Directory of user target '%s' not found", path)
+		}
+
 		dir := source(path)
 		_, isDir := fs.existsRel(path)
 
@@ -40,8 +51,7 @@ func selectMakeTargets(fs *Tree, args []string, onWarn func(Warn)) MakeTargets {
 			dir = source(parent)
 		}
 
-		// A failed listing leaves the makefile to the normal reader so it can report the error.
-		if fs.listdir(dir.rel()).listable() && !fs.isFileID(dir.rel(), strYaMake) {
+		if !fs.hasTargetMakefile(dir.rel()) {
 			if isDir {
 				onWarn(unbuildableTarget(path))
 			}
@@ -56,6 +66,21 @@ func selectMakeTargets(fs *Tree, args []string, onWarn func(Warn)) MakeTargets {
 	}
 
 	return targets
+}
+
+func (fs *Tree) hasTargetMakefile(dir STR) bool {
+	view := fs.listdir(dir)
+
+	// When listing fails, let the makefile reader report the access error.
+	if view.listable() {
+		present, isDir := fs.dirHasID(view, strYaMake)
+
+		if !present || isDir {
+			return false
+		}
+	}
+
+	return !fs.backend.isSymlink(joinRel(dir.string(), "ya.make"))
 }
 
 func unbuildableTarget(path string) Warn {

@@ -1,8 +1,14 @@
 package main
 
+import "errors"
+
+var errTargetOutsideRoot = errors.New("target is outside the source root")
+
 type Backend interface {
 	readFile(rel string) [][]byte
 	readDir(dir STR, rel string) DirView
+	targetPath(rel string) (string, error)
+	isSymlink(rel string) bool
 	pathExists(rel string) bool
 	nonSymlinkExists(rel string) bool
 	confRoot() string

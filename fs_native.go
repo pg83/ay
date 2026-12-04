@@ -76,6 +76,63 @@ func (b *DirBackend) closeFile(fd int) {
 	}
 }
 
+func evalTargetPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+
+	// Match the filesystem's existence check for link chains, including its limit.
+	if err == nil && resolved != path {
+		_, err = os.Stat(path)
+	}
+
+	return resolved, err
+}
+
+func (b *DirBackend) targetPath(rel string) (string, error) {
+	root, err := filepath.Abs(b.fs.srcRoot)
+
+	if err != nil {
+		return "", err
+	}
+
+	full := filepath.Join(root, rel)
+	resolved, err := evalTargetPath(full)
+
+	// A generated target can exist in the graph even when its leaf is absent on disk.
+	if err != nil {
+		resolved, err = evalTargetPath(filepath.Dir(full))
+
+		if err != nil {
+			return "", err
+		}
+
+		resolved = filepath.Join(resolved, filepath.Base(full))
+	}
+
+	if resolved == full {
+		return rel, nil
+	}
+
+	root, err = filepath.EvalSymlinks(root)
+
+	if err != nil {
+		return "", err
+	}
+
+	rel, err = filepath.Rel(root, resolved)
+
+	if err == nil && pathEscapesRoot(rel) {
+		return "", errTargetOutsideRoot
+	}
+
+	return cleanDir(rel), err
+}
+
+func (b *DirBackend) isSymlink(rel string) bool {
+	var st syscall.Stat_t
+
+	return b.lstat(&b.pathBuf, rel, &st) && st.Mode&syscall.S_IFMT == syscall.S_IFLNK
+}
+
 func (b *DirBackend) pathExists(rel string) bool {
 	_, err := os.Stat(filepath.Join(b.fs.srcRoot, rel))
 

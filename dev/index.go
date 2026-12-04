@@ -27,6 +27,7 @@ const (
 	kindFileOut  = 1
 	kindDirOut   = 2
 	modeSymlink  = 1 << 16
+	modeLinkText = 1 << 17
 	align        = 4096
 	maxLinkDepth = 40
 )
@@ -158,58 +159,65 @@ func (t *tree) lookup(p string, depth int) *node {
 		return nil
 	}
 
-	n := t.root
-	done := ""
+	stack := []*node{t.root}
 
-	var parts []string
-
-	if p != "" {
-		parts = strings.Split(p, "/")
-	}
-
-	for i, part := range parts {
+	for p != "" {
+		n := stack[len(stack)-1]
 		if n.kind != kindDir {
 			return nil
 		}
 
-		child := n.get(part)
+		part, rest, more := strings.Cut(p, "/")
 
-		if child == nil {
-			return nil
+		if more && rest == "" {
+			rest = "."
 		}
 
-		here := join(done, part)
-
-		switch child.kind {
-		case kindSymlink:
-			target := child.link
-
-			if strings.HasPrefix(target, "/") {
+		switch part {
+		case "", ".":
+		case "..":
+			if len(stack) == 1 {
 				return nil
 			}
 
-			joined := join(done, target)
+			stack = stack[:len(stack)-1]
+		default:
+			child := n.get(part)
 
-			if strings.HasPrefix(path.Clean(joined), "..") {
+			if child == nil {
 				return nil
 			}
 
-			resolved := clean(joined)
-			rest := strings.Join(parts[i+1:], "/")
+			switch child.kind {
+			case kindSymlink:
+				depth++
 
-			if rest != "" {
-				return t.lookup(join(resolved, rest), depth+1)
+				if depth > maxLinkDepth || child.link == "" || child.link[0] == '/' {
+					return nil
+				}
+
+				p = child.link
+
+				if rest != "" {
+					p = join(p, rest)
+				}
+
+				continue
+			case kindHardlink:
+				child = t.lookup(child.link, depth+1)
+
+				if child == nil {
+					return nil
+				}
 			}
 
-			return t.lookup(resolved, depth+1)
-		case kindHardlink:
-			return t.lookup(child.link, depth+1)
+			stack = append(stack, child)
 		}
 
-		n, done = child, here
+		p = rest
 	}
 
-	return n
+	return stack[len(stack)-1]
 }
 
 func (t *tree) findRoot(marker string) string {
@@ -280,7 +288,6 @@ func final(n *node) *node {
 type slot struct {
 	node *node
 	name string
-	link bool
 }
 
 func layout(top *node) []slot {
@@ -295,8 +302,7 @@ func layout(top *node) []slot {
 			children := make([]slot, 0, len(dir.names))
 
 			for _, name := range dir.names {
-				child := dir.children[name]
-				children = append(children, slot{node: final(child), name: name, link: child.kind == kindSymlink})
+				children = append(children, slot{node: dir.children[name], name: name})
 			}
 
 			sort.SliceStable(children, func(i, j int) bool { return children[i].name < children[j].name })
@@ -305,10 +311,11 @@ func layout(top *node) []slot {
 
 			for _, child := range children {
 				order = append(order, child)
+				n := final(child.node)
 
-				if child.node.kind == kindDir && !queued[child.node] {
-					queued[child.node] = true
-					following = append(following, child.node)
+				if n.kind == kindDir && !queued[n] {
+					queued[n] = true
+					following = append(following, n)
 				}
 			}
 		}
@@ -416,8 +423,8 @@ func main() {
 	reachable := map[*node]bool{}
 
 	for _, s := range order {
-		if s.node.kind == kindFile {
-			reachable[s.node] = true
+		if n := final(s.node); n.kind == kindFile {
+			reachable[n] = true
 		}
 	}
 
@@ -438,28 +445,29 @@ func main() {
 
 	for _, s := range order {
 		offset := len(names)
-
 		names = append(names, s.name...)
+		n := final(s.node)
+		mode := n.mode
 
-		mode := s.node.mode
-
-		if s.link {
-			mode |= modeSymlink
+		if s.node.kind == kindSymlink {
+			mode |= modeSymlink | modeLinkText
+			names = binary.LittleEndian.AppendUint32(names, uint32(len(s.node.link)))
+			names = append(names, s.node.link...)
 		}
 
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(offset))
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(s.name)))
 
-		if s.node.kind == kindDir {
+		if n.kind == kindDir {
 			entries = binary.LittleEndian.AppendUint32(entries, kindDirOut)
 			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.first))
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.count))
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.first))
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.count))
 		} else {
 			entries = binary.LittleEndian.AppendUint32(entries, kindFileOut)
 			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.offset))
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.size))
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.offset))
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.size))
 		}
 	}
 

@@ -19,12 +19,13 @@ const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
 `
 
 const (
-	header      = 64
-	entrySize   = 32
-	kindFile    = 1
-	kindDir     = 2
-	modeSymlink = 1 << 16
-	align       = 4096
+	header       = 64
+	entrySize    = 32
+	kindFile     = 1
+	kindDir      = 2
+	modeSymlink  = 1 << 16
+	modeLinkText = 1 << 17
+	align        = 4096
 )
 
 var magic = []byte("AYIDX\x00\x00\x01")
@@ -51,6 +52,7 @@ type input struct {
 	path      string
 	file      *os.File
 	entries   []entry
+	links     map[int]string
 	dataOff   int64
 	canonical map[uint64]int
 	merged    map[uint64]*dir
@@ -109,11 +111,38 @@ func (in *input) load() {
 	for i := range in.entries {
 		e := raw[i*entrySize:]
 		off, size := binary.LittleEndian.Uint32(e), binary.LittleEndian.Uint32(e[4:])
+		mode := binary.LittleEndian.Uint32(e[12:])
+
+		if mode&modeLinkText != 0 {
+			end := int(off) + int(size)
+
+			if end+4 > len(names) {
+				in.err = fmt.Errorf("%s: corrupt link text", in.path)
+
+				return
+			}
+
+			length := int(binary.LittleEndian.Uint32(names[end:]))
+			end += 4
+
+			if length > len(names)-end {
+				in.err = fmt.Errorf("%s: corrupt link text", in.path)
+
+				return
+			}
+
+			if in.links == nil {
+				in.links = map[int]string{}
+			}
+
+			in.links[i] = string(names[end : end+length])
+			mode &^= modeLinkText
+		}
 
 		in.entries[i] = entry{
 			name: string(names[off : off+size]),
 			kind: binary.LittleEndian.Uint32(e[8:]),
-			mode: binary.LittleEndian.Uint32(e[12:]),
+			mode: mode,
 			a:    binary.LittleEndian.Uint64(e[16:]),
 			b:    binary.LittleEndian.Uint64(e[24:]),
 		}
@@ -141,6 +170,7 @@ type child struct {
 	dir  *dir
 	file *ref
 	mode uint32
+	link uint32
 }
 
 type dir struct {
@@ -159,11 +189,13 @@ type alias struct {
 	name   string
 	target uint64
 	mode   uint32
+	link   uint32
 }
 
 type merger struct {
 	inputs []*input
 	refs   map[[3]uint64]*ref
+	links  []string
 }
 
 func (m *merger) fileRef(in int, off, size uint64) *ref {
@@ -190,16 +222,32 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 	for k := int(e.a); k < int(e.a+e.b); k++ {
 		c := in.entries[k]
 		at := where + "/" + c.name
+		var link uint32
+
+		if c.mode&modeSymlink != 0 {
+			if text := in.links[k]; text != "" {
+				m.links = append(m.links, text)
+				link = uint32(len(m.links))
+			}
+		}
 
 		if c.kind != kindDir {
 			have, ok := into.children[c.name]
 
 			switch {
 			case !ok || have.file != nil && have.file.size == 0 && c.b > 0:
-				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode}
+				if link == 0 && have.mode == c.mode {
+					link = have.link
+				}
+
+				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode, link: link}
 			case have.file == nil:
 				die("%s: %s disagrees with an earlier input", in.path, at)
 			case c.b == 0 || have.file.size == c.b && have.mode == c.mode:
+				if have.mode == c.mode && have.link == 0 && link != 0 {
+					have.link = link
+					into.children[c.name] = have
+				}
 			default:
 				die("%s: %s disagrees with an earlier input", in.path, at)
 			}
@@ -208,7 +256,7 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 		}
 
 		if c.b > 0 && in.canonical[c.a] != k {
-			*aliases = append(*aliases, alias{parent: into, name: c.name, target: c.a, mode: c.mode})
+			*aliases = append(*aliases, alias{parent: into, name: c.name, target: c.a, mode: c.mode, link: link})
 
 			continue
 		}
@@ -217,10 +265,13 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 
 		switch {
 		case !ok:
-			have = child{dir: newDir(c.mode), mode: c.mode}
+			have = child{dir: newDir(c.mode), mode: c.mode, link: link}
 			into.children[c.name] = have
 		case have.dir == nil || have.mode != c.mode:
 			die("%s: %s disagrees with an earlier input", in.path, at)
+		case have.link == 0 && link != 0:
+			have.link = link
+			into.children[c.name] = have
 		}
 
 		m.walk(i, in, k, have.dir, at, aliases)
@@ -344,13 +395,18 @@ func main() {
 			have, ok := a.parent.children[a.name]
 
 			if !ok {
-				a.parent.children[a.name] = child{dir: target, mode: a.mode}
+				a.parent.children[a.name] = child{dir: target, mode: a.mode, link: a.link}
 
 				continue
 			}
 
 			if have.dir != target || have.mode != a.mode {
 				die("%s: link %s disagrees with an earlier input", in.path, a.name)
+			}
+
+			if have.link == 0 && a.link != 0 {
+				have.link = a.link
+				a.parent.children[a.name] = have
 			}
 		}
 	}
@@ -409,15 +465,23 @@ func main() {
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(names)))
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(s.name)))
 		names = append(names, s.name...)
+		mode := s.c.mode
+
+		if s.c.link != 0 {
+			text := m.links[s.c.link-1]
+			mode |= modeLinkText
+			names = binary.LittleEndian.AppendUint32(names, uint32(len(text)))
+			names = append(names, text...)
+		}
 
 		if s.c.dir != nil {
 			entries = binary.LittleEndian.AppendUint32(entries, kindDir)
-			entries = binary.LittleEndian.AppendUint32(entries, s.c.mode)
+			entries = binary.LittleEndian.AppendUint32(entries, mode)
 			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.first))
 			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.count))
 		} else {
 			entries = binary.LittleEndian.AppendUint32(entries, kindFile)
-			entries = binary.LittleEndian.AppendUint32(entries, s.c.mode)
+			entries = binary.LittleEndian.AppendUint32(entries, mode)
 			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.outOff)
 			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.size)
 		}

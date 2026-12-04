@@ -14,6 +14,7 @@ const (
 	indexedEntrySize    = 32
 	indexedKindDir      = 2
 	indexedModeLink     = 1 << 16
+	indexedModeLinkText = 1 << 17
 	indexedReleaseBytes = 256 << 20
 )
 
@@ -107,6 +108,31 @@ func (t *IndexedTree) name(i int) string {
 	e := &t.entries[i]
 
 	return unsafe.String(unsafe.SliceData(t.names[e.nameOff:]), e.nameLen)
+}
+
+// New archives store a length-prefixed link destination immediately after the name.
+// The entry still points to the resolved payload for older readers.
+func (t *IndexedTree) linkText(i int) string {
+	e := &t.entries[i]
+
+	if e.mode&indexedModeLinkText == 0 {
+		return ""
+	}
+
+	start := int(e.nameOff) + int(e.nameLen)
+
+	if start+4 > len(t.names) {
+		return ""
+	}
+
+	size := int(binary.LittleEndian.Uint32(t.names[start:]))
+	start += 4
+
+	if size > len(t.names)-start {
+		return ""
+	}
+
+	return bytesString(t.names[start : start+size])
 }
 
 func (t *IndexedTree) mode(i int) uint32 {
