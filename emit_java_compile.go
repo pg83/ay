@@ -7,11 +7,12 @@ import (
 
 var (
 	envCompileKt       = internEnv("COMPILE_KT")
+	envKotlincOpts     = internEnv("KOTLINC_OPTS_VALUE")
 	envRealPrjName     = internEnv("REALPRJNAME")
 	javaJavacRecipe    = commandRef{macroRef: macroRef{name: "COMPILE_JAVA_SRCLIST"}}
 	javaExternalRecipe = commandRef{macroRef: macroRef{name: "COMPILE_JAVA"}}
 	javaJavacOptsRef   = commandRef{macroRef: macroRef{name: "JAVAC_OPTS"}}
-	javaKotlincOptsVar = internStr("KOTLINC_OPTS_VALUE")
+	javaKotlincOptsRef = commandRef{macroRef: macroRef{name: envKotlincOpts.string()}, nameID: envKotlincOpts.str(), envID: envKotlincOpts}
 )
 
 type javaKotlinCompile struct {
@@ -44,15 +45,35 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 	env.setString(envRealPrjName, jm.name)
 
 	d := jm.data
+	external := jm.unit.kind == juExternal
 	conf := jm.instance.Platform.conf
 	scope := commandBindings{conf: conf, env: env}
 	scope.env.resourceUses = &d.javacOpts.Resources
 
 	var javac [24]ANY
 	d.javacOpts.Args = ctx.na.anyList(scope.appendRef(javac[:0], &javaJavacOptsRef)...)
-	d.compileEnv = ctx.bindJavaCompileEnvironment(scope, jm.unit.kind == juExternal)
+	d.compileEnv = ctx.bindJavaCompileEnvironment(scope, external)
 
-	if jm.unit.kind != juJar || !d.withKotlin {
+	if !(jm.unit.kind == juJar && d.withKotlin || external && len(d.kotlincOpts.cur) != 0) {
+		return
+	}
+
+	if d.kotlincOpts.hasCommandText {
+		env.setString(envKotlincOpts, strings.Join(d.kotlincOpts.cur, " "))
+	} else {
+		var opts [16]ANY
+		local := confMacroBinding{name: envKotlincOpts.str(), values: appendInternAnys(opts[:0], d.kotlincOpts.cur), bound: true}
+		locals := []confMacroBinding{local}
+		scope.locals, scope.moduleVars = locals, locals
+	}
+
+	if external {
+		opts := new(CompilerFlagValue)
+		scope.env.resourceUses = &opts.Resources
+		var args [16]ANY
+		opts.Args = ctx.na.anyList(scope.appendRef(args[:0], &javaKotlincOptsRef)...)
+		d.externalKotlincOpts = opts
+
 		return
 	}
 
@@ -60,15 +81,6 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 	// processor classpath and plugin arguments.
 	kt := new(javaKotlinCompile)
 	d.kotlinCompile = kt
-
-	if d.kotlincOpts.hasCommandText {
-		env.setString(internEnvSTR(javaKotlincOptsVar), strings.Join(d.kotlincOpts.cur, " "))
-	} else {
-		var opts [16]ANY
-		local := confMacroBinding{name: javaKotlincOptsVar, values: appendInternAnys(opts[:0], d.kotlincOpts.cur), bound: true}
-		locals := []confMacroBinding{local}
-		scope.locals, scope.moduleVars = locals, locals
-	}
 	scope.env.resourceUses = &kt.resources
 	scope.resolve = func(flags macroFlags, operand ANY) ANY {
 		var input VFS
@@ -158,7 +170,7 @@ func (b *javaNodeBuilder) compileCommand(args []ANY, environment *javaCompileEnv
 	b.cmds[len(b.cmds)-1].Resources = environment.resources
 }
 
-func (b *javaNodeBuilder) appendJavacOpts(args []ANY, opts CompilerFlagValue) []ANY {
+func (b *javaNodeBuilder) appendCompileFlags(args []ANY, opts CompilerFlagValue) []ANY {
 	for _, resource := range opts.Resources {
 		b.useResource(resource)
 	}

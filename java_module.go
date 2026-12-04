@@ -284,6 +284,7 @@ type JavaData struct {
 	serialization          bool
 	detekt                 bool
 	kotlincOpts            javaCondVar
+	externalKotlincOpts    *CompilerFlagValue
 	javacOpts              CompilerFlagValue
 	compileEnv             *javaCompileEnvironment
 	kotlinCompile          *javaKotlinCompile

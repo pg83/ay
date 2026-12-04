@@ -692,7 +692,7 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	}
 
 	args = append(args, strDelim.any())
-	args = b.appendJavacOpts(args, d.javacOpts)
+	args = b.appendCompileFlags(args, d.javacOpts)
 	args = append(args, strSource.any(), str11.any(), strTarget.any(), str11.any(), strDelim.any())
 
 	for e := range closure {
@@ -700,7 +700,11 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	}
 
 	args = append(args, strDelim.any(), strNoStdlib.any(), strModuleName.any(), internStr(jm.name).any())
-	args = append(args, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
+
+	if d.externalKotlincOpts != nil {
+		args = b.appendCompileFlags(args, *d.externalKotlincOpts)
+	}
+
 	args = append(args, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any(), strYaEndCommandFile.any())
 
 	b.compileCommand(args, d.compileEnv)
@@ -1008,32 +1012,6 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, scanCtx *ScanContext, recipe 
 			ProducerMainOut: out,
 			OnUse:           pending,
 		})
-	}
-
-	return out
-}
-
-func (b *javaNodeBuilder) renderKotlincOpts(globals map[STR]VFS, opts []string) []ANY {
-	out := make([]ANY, 0, len(opts))
-
-	for _, o := range opts {
-		if strings.Contains(o, javaKotlinCompilerGlobal) {
-			kc := b.resourcePath(globals, "KOTLIN_COMPILER", "")
-
-			o = strings.ReplaceAll(o, javaKotlinCompilerGlobal, kc.string())
-		}
-
-		if !strings.ContainsRune(o, '$') {
-			out = append(out, internStr(o).any())
-
-			continue
-		}
-
-		values, _ := commandArgumentExpression(o, func(name string, _ bool) ([]ANY, string) {
-			return nil, ""
-		})
-
-		out = append(out, values...)
 	}
 
 	return out
