@@ -186,6 +186,28 @@ END()
                     flags = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg.startswith(("-DNATIVE_OWNER", "-DOTHER_OWNER"))]
                     self.assertEqual(flags, [expected], output)
 
+    def test_other_language_variant_can_name_a_generated_native_source(self):
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO GO_PROTO)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == GO_PROTO)
+    SRCS(${ARCADIA_BUILD_ROOT}/${MODDIR}/answer.pb.cc)
+    CFLAGS(-DOTHER_OWNER)
+ENDIF()
+END()
+""")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        graph = self.graph()
+        generated = self.node(graph, "answer.pb.cc")
+        compiled = self.node(graph, "answer.pb.cc.o")
+        self.assertIn(generated["uid"], compiled["deps"])
+        flags = {arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"] if arg in {"-DNATIVE_OWNER", "-DOTHER_OWNER"}}
+        self.assertEqual(flags, {"-DOTHER_OWNER"})
+
     def test_shared_source_rule_uses_the_declaring_variant(self):
         config = "build/internal/conf/project_specific/apphost.conf"
         content = (self.root / config).read_text()
