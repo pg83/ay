@@ -108,10 +108,14 @@ class TypescriptTests(MakeTest):
             self.skipTest("no matching Node.js in the configured catalog")
         return max(versions, key=lambda version: tuple(map(int, version.split("."))))
 
+    def plugin_function(self, name):
+        plugin = (self.root / NOTS_PLUGIN).read_text()
+        function = next(node for node in ast.parse(plugin).body
+                        if isinstance(node, ast.FunctionDef) and node.name == name)
+        return plugin, function
+
     def check_plugin_calls(self):
-        plugin = ast.parse((self.root / "build/plugins/nots.py").read_text())
-        configure = next(node for node in plugin.body
-                         if isinstance(node, ast.FunctionDef) and node.name == "_TS_CHECK_CONFIGURE")
+        _, configure = self.plugin_function("_TS_CHECK_CONFIGURE")
         return {ast.unparse(node.func) for node in ast.walk(configure) if isinstance(node, ast.Call)}
 
     def suite_args(self, graph, output):
@@ -133,9 +137,7 @@ class TypescriptTests(MakeTest):
         return {arg.replace("$(SOURCE_ROOT)", "$(S)") for i, arg in enumerate(args) if i and args[i - 1] == "--test-related-path"}
 
     def edit_plugin_function(self, name, edit):
-        plugin = (self.root / NOTS_PLUGIN).read_text()
-        function = next(node for node in ast.parse(plugin).body
-                        if isinstance(node, ast.FunctionDef) and node.name == name)
+        plugin, function = self.plugin_function(name)
         body = ast.get_source_segment(plugin, function)
         updated = edit(body)
         self.assertNotEqual(body, updated)
@@ -207,13 +209,15 @@ class TypescriptTests(MakeTest):
                 self.assertIn(producer["uid"], self.node(graph, output)["deps"])
 
     def test_equivalent_recipe_variable_assignment(self):
-        if 'user_recipes = unit.get_subst("TEST_RECIPES_VALUE").strip()' not in (self.root / NOTS_PLUGIN).read_text():
+        plugin, configure = self.plugin_function("_TS_CHECK_CONFIGURE")
+        assignment = 'unit.set(["TEST_RECIPES_VALUE", ""])'
+        if assignment not in ast.get_source_segment(plugin, configure):
             self.skipTest("the check plugin does not save and reset user recipes")
         self.stub_nots_builder()
         recipe = self.user_recipe()
         self.script_checks(self.node_version(needs_libatomic=False), f"DEPENDS({PROJECT}/recipe)\nUSE_RECIPE({recipe} user)")
         self.edit_plugin_function("_TS_CHECK_CONFIGURE", lambda body: body.replace(
-            'unit.set(["TEST_RECIPES_VALUE", ""])',
+            assignment,
             'recipes_var = "TEST_RECIPES_VALUE"\n    empty = ""\n    unit.set([recipes_var, empty])',
         ))
         graph = self.graph("-k", "-t", *LINUX)
