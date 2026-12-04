@@ -344,7 +344,6 @@ type ScanContext struct {
 	scInclude           []VFS
 	flatcInclude        []VFS
 	goAsmIncl           []VFS
-	cythonSys           []VFS
 	protoOutRoot        VFS
 	dontResolveIncludes bool
 }
@@ -370,7 +369,7 @@ func (ctx *ScanContext) modulePaths(domain ScanDomain) (own, peer []VFS) {
 	case scanDomainAsm:
 		return ctx.asmAddIncl, nil
 	case scanDomainCython:
-		return dedup(ctx.cythonAddIncl, ctx.cythonSys), ctx.cythonPeerIncl
+		return ctx.cythonAddIncl, ctx.cythonPeerIncl
 	case scanDomainProto:
 		return ctx.parsers.protoScanOwnPaths(ctx.protoOutRoot, ctx.protoInclude), nil
 	case scanDomainAux:

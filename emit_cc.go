@@ -67,7 +67,6 @@ type ModuleCCInputs struct {
 	*ModuleCompileEnv
 
 	PerSourceCFlags []ANY
-	AddIncl         []VFS
 	CFlags          []ANY
 	CCBlocks        *CcModuleArgBlocks
 	FlatOutput      bool
@@ -83,7 +82,6 @@ type ModuleCCInputs struct {
 func newModuleCCInputs(env *ModuleCompileEnv) ModuleCCInputs {
 	return ModuleCCInputs{
 		ModuleCompileEnv: env,
-		AddIncl:          env.AddIncl,
 		CFlags:           env.CFlags,
 		CCBlocks:         &env.CCBlocks,
 		ObjSuf:           env.ObjSuf,
@@ -109,25 +107,13 @@ func (e *EmitContext) ccInputsFor(compile CompileSpec) ModuleCCInputs {
 		in.Variant = &variant
 	}
 
-	envDelta := false
-
-	if compile.EnvAddIncl != nil {
-		in.AddIncl = compile.EnvAddIncl
-		envDelta = true
-	}
-
 	if compile.EnvCFlags != nil {
 		in.CFlags = compile.EnvCFlags
-		envDelta = true
-	}
-
-	if envDelta {
 		env := d.cc
 
-		env.AddIncl = in.AddIncl
 		env.CFlags = in.CFlags
 
-		blocks := composeCCModuleArgBlocks(ctx.na, instance.Platform, &env)
+		blocks := bindCCModuleArgBlocks(ctx.na, instance.Platform, &env, d.cc.CCBlocks.includes)
 
 		in.CCBlocks = &blocks
 	}
@@ -701,7 +687,10 @@ func composeCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv)
 
 	na.anys.commit(k)
 
-	includes := incl[:k:k]
+	return bindCCModuleArgBlocks(na, p, in, incl[:k:k])
+}
+
+func bindCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv, includes []ANY) CcModuleArgBlocks {
 	binding := na.flagBlocks.one()
 
 	*binding = compilerFlagBlocks{arena: na, platform: p, input: *in}

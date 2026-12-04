@@ -1457,7 +1457,6 @@ func newModuleScanContext(ctx *GenCtx, instance ModuleInstance, d *ModuleData, c
 	scanCtx.cythonAddIncl = ctx.na.vfsList(d.cythonAddIncl...)
 	scanCtx.protoInclude = ctx.na.vfsList(protoInclude...)
 	scanCtx.swigInclude = ctx.na.vfsList(d.cc.SwigInclude...)
-	scanCtx.cythonSys = cythonSysIncludes(d)
 	scanCtx.goAsmIncl = instance.Platform.Go.AsmIncludeDirs
 
 	if root := protoCPPOutRootID(d); root != 0 {
@@ -2820,6 +2819,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		NoOptimize:  d.noOptimize,
 		TC:          d.tc,
 
+		MainOutInducedInputs: len(d.cythonCpp) > 0,
 		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
 	}
 
@@ -2864,15 +2864,13 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	e = newEmitContextIn(frame, ctx, instance, d, &frame.peerCtx)
 
-	scanAddIncl := e.cythonAdjustModuleCCBlocks()
-
 	e.sprotoAdjustProtoEnv()
 
 	if len(d.protoAddIncl) > 0 {
 		d.cc.ProtoInclude = dedup(d.protoAddInclGlobal, d.protoAddIncl, effectiveProtoInclude)
 	}
 
-	d.scanCtx = newModuleScanContext(ctx, instance, d, scanAddIncl, d.cc.PeerAddInclGlobal, fullPeerAddInclGlobal, d.cc.ProtoInclude)
+	d.scanCtx = newModuleScanContext(ctx, instance, d, d.cc.AddIncl, d.cc.PeerAddInclGlobal, fullPeerAddInclGlobal, d.cc.ProtoInclude)
 
 	if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 		d.scanCtx.protoInclude = ctx.na.vfsList(e.pyProtoIncludePlan()...)

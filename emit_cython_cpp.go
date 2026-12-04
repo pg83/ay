@@ -6,19 +6,9 @@ import (
 )
 
 var (
-	cythonCppKV          = KV{P: pkCY, PC: pcYellow}
-	cythonPy2SysIncludes = []VFS{contribToolsCythonPy2CythonIncludes}
-	cythonPy3SysIncludes = []VFS{contribToolsCythonCythonIncludes}
-	cythonInducedInputs  [2][2]cythonInducedInputsEntry
+	cythonCppKV         = KV{P: pkCY, PC: pcYellow}
+	cythonInducedInputs [2][2]cythonInducedInputsEntry
 )
-
-var cythonNumpyAddIncl = []VFS{
-	source("contrib/python/numpy/include/numpy/core/include"),
-	source("contrib/python/numpy/include/numpy/core/include/numpy"),
-	source("contrib/python/numpy/include/numpy/core/src/common"),
-	source("contrib/python/numpy/include/numpy/core/src/npymath"),
-	source("contrib/python/numpy/include/numpy/distutils/include"),
-}
 
 var py3CythonOutputIncludes = []VFS{
 	source("contrib/tools/cython/generated_c_headers.h"),
@@ -177,7 +167,7 @@ func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, en
 
 	var bound [2]bool
 	var tools [2]*CythonToolCommand
-	var seen []STR
+	var seen, argumentBodies []STR
 
 	modulePath := instance.Path.relString()
 	platform := instance.Platform
@@ -198,27 +188,43 @@ func (d *ModuleData) bindCythonCommands(ctx *GenCtx, instance ModuleInstance, en
 
 		stmt.Tool = tools[variant]
 
-		// Explicit BUILDWITH_CYTHON calls already contribute their directories
-		// through ordinary macro expansion. Model the calls made by SRCS and PY_SRCS.
-		if stmt.Tool == nil || stmt.Native == nil && !stmt.InitialPath {
+		if stmt.Native == nil && !stmt.InitialPath {
 			continue
 		}
 
 		name := stmt.configuredMacro()
+		first := !slices.Contains(seen, name)
 
-		if slices.Contains(seen, name) {
-			continue
+		// SRC and BUILDWITH_CYTHON expand their bodies at the declaration.
+		// PY_SRCS invokes the configured Cython action during module completion.
+		if stmt.InitialPath && (first || slices.Contains(argumentBodies, name)) {
+			if macro := platform.conf.alias(name); macro != nil {
+				perSource := !first || macro.bodyUsesArguments(env)
+
+				if first && perSource {
+					argumentBodies = append(argumentBodies, name)
+				}
+
+				var scratch [16]ANY
+				src := internAny(stmt.Src)
+				args := append(scratch[:0], src, src)
+
+				if perSource {
+					if _, ok := resolveCythonPxd(ctx, instance, stmt.Pxd); ok {
+						args[1] = internAny(stmt.Pxd)
+					}
+
+					args = d.appendCythonOptions(args, ctx.fs, instance.Path, stmt)
+				}
+
+				d.bodyDirCall(ctx, modulePath, instance.Kind, instance.Language, name, macro, args, env, onWarn, platform)
+			}
 		}
 
-		seen = append(seen, name)
-
-		if macro := platform.conf.alias(name); macro != nil {
-			src := internAny(stmt.Src)
-
-			d.bodyDirCall(ctx, modulePath, instance.Kind, instance.Language, name, macro, []ANY{src, src}, env, onWarn, platform)
+		if first {
+			seen = append(seen, name)
+			d.statementCommandDirs(ctx, modulePath, instance.Kind, instance.Language, &UnknownStmt{Raw: name}, env, onWarn, platform)
 		}
-
-		d.statementCommandDirs(ctx, modulePath, instance.Kind, instance.Language, &UnknownStmt{Raw: name}, env, onWarn, platform)
 	}
 }
 
@@ -449,13 +455,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 		}
 
 		cmdArgs = append(cmdArgs, options...)
-		cmdArgs = appendInternAnys(cmdArgs, stmt.Options)
-
-		if stmt.InitialPath {
-			cmdArgs = appendInternAnys(cmdArgs, []string{"-X", "set_initial_path=" + e.cythonRootRelArcSrc(stmt.Src)})
-		}
-
-		cmdArgs = appendInternAnys(cmdArgs, stmt.Directives)
+		cmdArgs = d.appendCythonOptions(cmdArgs, ctx.fs, instance.Path, stmt)
 
 		if !stmt.CMode {
 			cmdArgs = append(cmdArgs, argCplus.any())
@@ -466,19 +466,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			argIS.any(),
 		)
 
-		includes := d.cythonAddIncl
-
-		if legacyTool {
-			cythonIncludes := contribToolsCythonCythonIncludes
-
-			if stmt.usesPython2(d) {
-				cythonIncludes = contribToolsCythonPy2CythonIncludes
-			}
-
-			includes = dedup(includes, []VFS{cythonIncludes})
-		}
-
-		cmdArgs = appendCythonAddIncl(cmdArgs, includes, ctx.inclArgs)
+		cmdArgs = appendCythonAddIncl(cmdArgs, d.cythonAddIncl, ctx.inclArgs)
 		cmdArgs = appendCythonAddIncl(cmdArgs, e.peers.CythonInclude, ctx.inclArgs)
 
 		cmdArgs = append(cmdArgs,
@@ -668,51 +656,6 @@ func appendCythonAddIncl(cmdArgs []ANY, addIncl []VFS, memo InclArgMemo) []ANY {
 	return cmdArgs
 }
 
-func (e *EmitContext) cythonAdjustModuleCCBlocks() []VFS {
-	ctx, instance, d := e.ctx, e.instance, e.d
-
-	if len(d.cythonCpp) == 0 {
-		return d.cc.AddIncl
-	}
-
-	d.cc.MainOutInducedInputs = true
-
-	sysIncludes := cythonSysIncludes(d)
-
-	if len(sysIncludes) == 0 {
-		return d.cc.AddIncl
-	}
-
-	cy := d.cc
-
-	cy.AddIncl = appendCythonCCAddIncl(ctx.na, d.cc.AddIncl)
-	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &cy)
-
-	return appendCythonScanAddIncl(cy.AddIncl, d.cythonAddIncl, sysIncludes, nil)
-}
-
-func cythonSysIncludes(d *ModuleData) []VFS {
-	var legacy bool
-
-	for _, stmt := range d.cythonCpp {
-		if stmt.Tool != nil {
-			continue
-		}
-
-		legacy = true
-
-		if stmt.usesPython2(d) {
-			return cythonPy2SysIncludes
-		}
-	}
-
-	if legacy {
-		return cythonPy3SysIncludes
-	}
-
-	return nil
-}
-
 func (stmt *CythonStmt) usesPython2(d *ModuleData) bool {
 	return d.usePython2 || stmt.Native != nil && !d.usePython3 && !stmt.Python3
 }
@@ -725,45 +668,34 @@ func cythonOutExt(cMode bool) string {
 	return ".cpp"
 }
 
-func appendCythonCCAddIncl(na *NodeArenas, addIncl []VFS) []VFS {
-	out := na.vfs.alloc(len(addIncl) + len(cythonNumpyAddIncl))[:0]
+func (d *ModuleData) appendCythonOptions(args []ANY, fs *Tree, module VFS, stmt *CythonStmt) []ANY {
+	args = appendInternAnys(args, stmt.Options)
 
-	defer func() {
-		na.vfs.commit(len(out))
-	}()
+	if stmt.InitialPath {
+		rel := d.cythonRootRelArcSrc(fs, module, stmt.Src)
 
-	out = append(out, addIncl...)
-	out = append(out, cythonNumpyAddIncl...)
-	out = dedupInPlace(out)
+		args = append(args, internAny("-X"), internV("set_initial_path=", rel).any())
+	}
 
-	return out[:len(out):len(out)]
+	return appendInternAnys(args, stmt.Directives)
 }
 
-func appendCythonScanAddIncl(addIncl []VFS, cythonAddIncl []VFS, sysIncludes, peerIncludes []VFS) []VFS {
-	out := make([]VFS, 0, len(addIncl)+len(cythonAddIncl)+len(sysIncludes)+len(peerIncludes)+1+len(cythonNumpyAddIncl))
-
-	out = append(out, addIncl...)
-	out = append(out, cythonAddIncl...)
-	out = append(out, sysIncludes...)
-	out = append(out, peerIncludes...)
-	out = append(out, contribLibsCxxsuppLibcxxInclude)
-	out = append(out, cythonNumpyAddIncl...)
-
-	return dedup(out)
-}
-
-func (e *EmitContext) cythonRootRelArcSrc(src string) string {
-	if rooted, ok := moduleRootedVFS(e.instance.Path.relString(), src); ok {
+func (d *ModuleData) cythonRootRelArcSrc(fs *Tree, module VFS, src string) string {
+	if rooted, ok := moduleRootedVFS(module.relString(), src); ok {
 		return rooted.relString()
 	}
 
-	for _, dir := range e.d.srcDirs {
-		if dir.isSource() && e.ctx.fs.isFile(dir.rel(), src) {
+	if fs.isFile(module.rel(), src) {
+		return sourceJoinClean(module.relString(), src).relString()
+	}
+
+	for _, dir := range d.srcDirs {
+		if dir != module && dir.isSource() && fs.isFile(dir.rel(), src) {
 			return sourceJoinClean(dir.relString(), src).relString()
 		}
 	}
 
-	if e.ctx.fs.isFile(srcRootRel, src) {
+	if fs.isFile(srcRootRel, src) {
 		return sourceClean(src).relString()
 	}
 

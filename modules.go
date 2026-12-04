@@ -419,7 +419,6 @@ type CompileSpec struct {
 	Variant         STR
 	ObjSuf          STR
 	ForceCxx        bool
-	EnvAddIncl      []VFS
 	EnvCFlags       []ANY
 }
 
@@ -1310,6 +1309,10 @@ func filterInvalidAddIncl(fs *Tree, d *ModuleData, modulePath string, onWarn fun
 	d.addInclGlobal = filterOwnAddIncl(fs, d.addInclGlobal, modulePath, onWarn)
 	d.cythonAddIncl = filterOwnAddIncl(fs, d.cythonAddIncl, modulePath, onWarn)
 	d.asmAddIncl = filterOwnAddIncl(fs, d.asmAddIncl, modulePath, onWarn)
+
+	if len(d.cythonAddIncl) > 1 {
+		d.cythonAddIncl = dedupInPlace(d.cythonAddIncl)
+	}
 
 	if len(d.cythonAddInclGlobal) == 0 && len(d.addInclUserGlobal) == 0 {
 		return

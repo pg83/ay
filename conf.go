@@ -3088,6 +3088,33 @@ type ConfMacro struct {
 	expansions *IntMap[*confMacroExpansion]
 }
 
+func (m *ConfMacro) bodyUsesArguments(env Environment) bool {
+	if len(m.locals) > 0 {
+		return true
+	}
+
+	for _, call := range m.calls {
+		for ref := range macroRefs(call.args.string()) {
+			if ref.raw {
+				continue
+			}
+
+			name := interned(ref.name)
+
+			if name != 0 && (name == m.sig.vararg || slices.Contains(m.sig.positional, name) || m.sig.keyword(name.any()) >= 0) {
+				return true
+			}
+
+			// Nested expansions may refer to a formal of this call.
+			if strHasDollar(env.str(internedEnv(ref.name)).any()) || strings.Contains(ref.prefix, "$") || strings.Contains(ref.suffix, "$") {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 type confMacroLocal struct {
 	name  STR
 	value ANY
