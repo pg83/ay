@@ -212,6 +212,93 @@ Path(sys.argv[2]).write_text('int main() { return 0; }\\n')
         self.assert_leaf_inputs(compiled)
         self.assert_leaf_inputs(generated, *self.templates)
 
+    def test_generated_text_inputs_across_build_from_edges(self):
+        project = self.project_name
+        archive = f"${{ARCADIA_BUILD_ROOT}}/{project}/leaf/libleaf.a"
+        middle_archive = f"${{ARCADIA_BUILD_ROOT}}/{project}/middle/libmiddle.a"
+        self.write("ya.make", f"""PROGRAM(consumer)
+RUN_PYTHON3(generate.py {archive} ${{BINDIR}}/generated.cpp main IN {archive} OUT generated.cpp)
+RUN_PYTHON3(generate.py {middle_archive} ${{BINDIR}}/indirect.cpp helper IN {middle_archive} OUT indirect.cpp)
+PEERDIR({project}/top {project}/leaf)
+END()
+""")
+        self.write("generate.py", """from pathlib import Path
+import sys
+
+with open(sys.argv[1], 'rb') as archive:
+    assert archive.read(8) == b'!<arch>\\n'
+Path(sys.argv[2]).write_text(f'int {sys.argv[3]}() {{ return 0; }}\\n')
+""")
+        self.crate("top", "top", f"PEERDIR({project}/middle)")
+        self.crate("middle", "middle", f"PEERDIR({project}/leaf)")
+        self.crate("leaf", "leaf", """CRATE_INPUTS(generated.in config.h.in payload.txt)
+COPY_FILE(seed.in step.in)
+COPY_FILE(${BINDIR}/step.in generated.in)
+COPY_FILE(seed.txt payload.txt)""")
+        self.write("leaf/seed.in", '#include "private.h"\n')
+        self.write("leaf/config.h.in", '#include "private.h"\n')
+        self.write("leaf/private.h", "#pragma once\n")
+        self.write("leaf/seed.txt", "42\n")
+
+        graph = self.graph()
+        leaf = self.node(graph, "leaf/libleaf.a")
+        middle = self.node(graph, "middle/libmiddle.a")
+        top = self.node(graph, "top/libtop.a")
+        generator = self.node(graph, "generated.cpp")
+        indirect = self.node(graph, "indirect.cpp")
+        template = self.node(graph, "leaf/generated.in")
+        step = self.node(graph, "leaf/step.in")
+        payload = self.node(graph, "leaf/payload.txt")
+        self.assertIn(step["uid"], template["deps"])
+        self.assertIn(payload["uid"], leaf["deps"])
+        self.assertIn(payload["outputs"][0], leaf["inputs"])
+        self.assertIn(leaf["uid"], generator["deps"])
+        self.assertIn(leaf["outputs"][0], generator["inputs"])
+        self.assertIn(middle["uid"], indirect["deps"])
+        self.assertIn(middle["outputs"][0], indirect["inputs"])
+
+        for node, sources in ((leaf, ("src/lib.rs", "config.h.in", "seed.in")),
+                              (middle, ("config.h.in", "seed.in")), (top, ()),
+                              (generator, ("config.h.in", "seed.in")), (indirect, ())):
+            self.assert_leaf_inputs(node, *sources)
+            for producer in (template, step):
+                self.assertIn(producer["uid"], node["deps"], node["outputs"][0])
+                self.assertIn(producer["outputs"][0], node["inputs"], node["outputs"][0])
+            if node is not leaf:
+                self.assertNotIn(payload["uid"], node["deps"], node["outputs"][0])
+                self.assertNotIn(payload["outputs"][0], node["inputs"], node["outputs"][0])
+
+    def test_generated_text_input_from_peer_producer(self):
+        project = self.project_name
+        self.consumer("middle")
+        self.crate("middle", "middle", f"PEERDIR({project}/leaf)")
+        self.crate("leaf", "leaf", f"""PEERDIR({project}/assets)
+CRATE_INPUTS(${{ARCADIA_BUILD_ROOT}}/{project}/assets/generated.in ordinary.txt)""")
+        self.write("leaf/ordinary.txt", "42\n")
+        self.write("assets/ya.make", """GEN_LIBRARY(assets)
+RUN_PYTHON3(render.py ${CURDIR}/seed.in ${BINDIR}/generated.in IN seed.in OUT generated.in)
+END()
+""")
+        self.write("assets/render.py", """from pathlib import Path
+import sys
+
+Path(sys.argv[2]).write_bytes(Path(sys.argv[1]).read_bytes())
+""")
+        self.write("assets/seed.in", '#include "private.h"\n')
+        self.write("assets/private.h", "#pragma once\n")
+
+        graph = self.graph()
+        producer = self.node(graph, "assets/generated.in")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        middle = self.node(graph, "middle/libmiddle.a")
+        self.assert_leaf_inputs(leaf, "ordinary.txt", "src/lib.rs")
+        self.assert_leaf_inputs(middle)
+        prefix = f"$(S)/{project}/assets/"
+        for node in (leaf, middle):
+            self.assertIn(producer["uid"], node["deps"], node["outputs"][0])
+            self.assertIn(producer["outputs"][0], node["inputs"], node["outputs"][0])
+            self.assertEqual({p for p in node["inputs"] if p.startswith(prefix)}, {prefix + "seed.in"})
+
     def test_memory_sanitizer_runtime_peer(self):
         self.host_fixture()
         graph = self.graph("-DSANITIZER_TYPE=memory")
