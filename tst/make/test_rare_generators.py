@@ -11,7 +11,13 @@ class RareGeneratorsTest(MakeTest):
     def test_cuda_device_sources(self):
         self.write("ya.make", "CUDA_DEVICE_LINK_LIBRARY()\nSRCS(answer.cu)\nNVCC_DEVICE_LINK(answer.cu)\nEND()\n")
         self.write("answer.cu", "__global__ void answer(int* value) { *value = 42; }\n")
-        self.node(self.graph(), "devlink.o")
+        archive = self.node(self.graph(), "devlink.o")
+        device_link = f"$(B)/{PROJECT}/devlink.o"
+        args, = [command["cmd_args"] for command in archive["cmds"]
+                 if any(arg.endswith("/build/scripts/link_lib.py") for arg in command["cmd_args"])]
+        args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in args]
+        self.assertEqual(args.count(device_link), 1, args)
+        self.assertNotIn(device_link, archive["inputs"])
 
     def test_antlr_split_grammar(self):
         self.write("ya.make", f"LIBRARY()\nADDINCL({PROJECT})\nRUN_ANTLR4_CPP_SPLIT(AnswerLexer.g4 AnswerParser.g4 -Werror OUTPUT_INCLUDES extra.h VISITOR LISTENER)\nEND()\n")
