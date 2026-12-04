@@ -140,12 +140,20 @@ func internFlags(flags map[string]string) map[ENV]STR {
 }
 
 func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[string]string, root *ConfFile, pc PlatformConf, cflagsEnv, cxxflagsEnv string) *Platform {
-	rebaseToolchainRoot(flags, tc)
-
 	clangVer := flags["COMPILER_VERSION"]
 
 	if clangVer == "" {
 		throwFmt("ymake conf: %s printed no COMPILER_VERSION", ymakeConfScript)
+	}
+
+	var rebaseToolchainRoot *strings.Replacer
+
+	if tc.ToolVar != "" {
+		rebaseToolchainRoot = strings.NewReplacer("$("+tc.ToolVar+")", "$(B)/resources/"+tc.MatchRoot+clangVer)
+
+		for key, value := range flags {
+			flags[key] = rebaseToolchainRoot.Replace(value)
+		}
 	}
 
 	var linkPreludeExtra []string
@@ -235,7 +243,7 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.Go = newGoStd(goStdVersion)
 	p.ifEnv = buildPlatformIfEnv(p)
 	p.Linker = pc.Linker.flags(p)
-	p.conf = loadConf(pc.Parsers, root, p.ifEnv)
+	p.conf = loadConf(pc.Parsers, root, p.ifEnv, rebaseToolchainRoot)
 	p.Sysincl = p.conf.sysincl()
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
 	if p.ifEnv.hasBindingID(envPeerToPolicyOverride) {
@@ -276,21 +284,6 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	}
 
 	return p
-}
-
-func rebaseToolchainRoot(flags map[string]string, tc *Toolchain) {
-	if tc.ToolVar == "" {
-		return
-	}
-
-	marker := "$(" + tc.ToolVar + ")"
-	mount := "$(B)/resources/" + tc.MatchRoot + flags["COMPILER_VERSION"]
-
-	for k, v := range flags {
-		if strings.Contains(v, marker) {
-			flags[k] = strings.ReplaceAll(v, marker, mount)
-		}
-	}
 }
 
 func buildPlatformIfEnv(p *Platform) Environment {

@@ -72,12 +72,7 @@ type ConfState struct {
 	tables     []*confTables
 	written    []bool
 	original   []bool
-	selected   EnvStore
-	all        EnvStore
-	needed     BitSet
-	seen       BitSet
-	keys       []ENV
-	used       []bool
+	globals    EnvStore
 	args       DenseMap[STR, []ANY]
 	bindings   *BumpAllocator[confMacroBinding]
 	expansions *BumpAllocator[confMacroExpansion]
@@ -2661,7 +2656,7 @@ type confRecalc struct {
 	value    ConfValue
 }
 
-func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment) *Conf {
+func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment, rebaseToolchainRoot *strings.Replacer) *Conf {
 	program := pm.confProgram(root, nil)
 
 	if program.commandVars == nil {
@@ -2670,97 +2665,46 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 		program.markCommandVars()
 	}
 
-	stmts := program.stmts
-	scratch := pm.cache.conf
+	// Imports and generated assignments, including the preset epilogue,
+	// share one parse order. Begin without the flattened generator values:
+	// an earlier default or append must see only preceding assignments.
+	globals := Environment{s: &pm.cache.conf.globals}
+	clear(globals.s.kind)
 
-	commands := [...]ENV{
-		envComma, envImportMaskVariable, envDefaultAllocator,
-		envCAsCxxFlags, envYqlPythonDir, envPmScript,
-		envSetTsInputsBaseExcludes, envNotsTool, envPeerdirsRulesPath,
-	}
-
-	needed := &scratch.needed
-
-	clear(needed.words.s)
-
-	neededKeys := append(scratch.keys[:0], envSYSINCL)
-
-	neededKeys = append(neededKeys, commands[:]...)
-
-	for _, key := range neededKeys {
-		needed.add(uint32(key))
-	}
-
-	scratch.used = slices.Grow(scratch.used[:0], len(stmts))[:len(stmts)]
-
-	used := scratch.used
-
-	clear(used)
-
-	need := func(key ENV) {
-		if !needed.has(uint32(key)) {
-			needed.add(uint32(key))
-			neededKeys = append(neededKeys, key)
+	for _, r := range program.stmts {
+		if r.stmt.branch == 0 {
+			applyConfStmt(globals, *r.stmt, false)
 		}
 	}
 
-	for grown := true; grown; {
-		grown = false
+	for i, kind := range globals.s.kind {
+		if kind != envAbsent {
+			key := ENV(i)
+			confEnvValue(globals, key).apply(platformEnv, key)
+		}
+	}
 
-		for i, r := range stmts {
-			if used[i] || !needed.has(uint32(r.stmt.name)) {
+	// Ymake runs the queued conditions once the global assignments are read.
+	tables := pm.cache.conf.tablesFor(program)
+	for _, r := range tables.source {
+		if r.file.holds(r.stmt.branch, platformEnv) {
+			applyConfStmt(platformEnv, *r.stmt, true)
+		}
+	}
+
+	if rebaseToolchainRoot != nil {
+		for i, kind := range platformEnv.s.kind {
+			if kind != envStr && kind != envVFS {
 				continue
 			}
 
-			used[i], grown = true, true
-			confValueVars(r.stmt.value, func(name string) { need(internEnv(name)) })
-			r.file.condVars(r.stmt.branch, need)
+			key := ENV(i)
+			value := platformEnv.string(key)
+
+			if rebased := rebaseToolchainRoot.Replace(value); rebased != value {
+				platformEnv.setString(key, rebased)
+			}
 		}
-	}
-
-	scratch.keys = neededKeys
-
-	env := platformEnv.cloneInto(&scratch.selected)
-
-	for _, key := range neededKeys {
-		env.unbind(key)
-	}
-
-	for i, r := range stmts {
-		if used[i] && r.stmt.branch == 0 {
-			applyConfStmt(env, *r.stmt, false)
-		}
-	}
-
-	for i, r := range stmts {
-		if used[i] && r.stmt.branch != 0 && r.file.holds(r.stmt.branch, env) {
-			applyConfStmt(env, *r.stmt, true)
-		}
-	}
-
-	all := platformEnv.cloneInto(&scratch.all)
-
-	for _, r := range stmts {
-		if r.stmt.branch == 0 {
-			applyConfStmt(all, *r.stmt, false)
-		}
-	}
-
-	for _, r := range stmts {
-		if r.stmt.branch != 0 && r.file.holds(r.stmt.branch, all) {
-			applyConfStmt(all, *r.stmt, true)
-		}
-	}
-
-	for _, r := range stmts {
-		if key := r.stmt.name; r.stmt.name != 0 && (r.file == root && r.stmt.branch != 0 || !platformEnv.hasBindingID(key)) && all.hasBindingID(key) {
-			confStringBinding(all, key).apply(platformEnv, key)
-		}
-	}
-
-	for _, key := range commands {
-		clear(scratch.seen.words.s)
-		bindConfCommandVariable(key, env, platformEnv, &scratch.seen)
 	}
 
 	// The default style peer uses the platform's latest version. A module may
@@ -2769,10 +2713,9 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 		platformEnv.setFromSTR(envJdkLatestPeerdir, platformEnv.expandVariableSTR(peer))
 	}
 
-	tables := pm.cache.conf.tablesFor(program)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
 
-	c.sysinclList = strings.Fields(env.expandVariable(env.string(envSYSINCL)))
+	c.sysinclList = strings.Fields(platformEnv.expandVariable(platformEnv.string(envSYSINCL)))
 
 	c.conditional = make([]confConditionalState, len(tables.targets))
 
@@ -2781,19 +2724,6 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 	}
 
 	return c
-}
-
-func bindConfCommandVariable(key ENV, values, target Environment, seen *BitSet) {
-	if seen.has(uint32(key)) {
-		return
-	}
-
-	seen.add(uint32(key))
-
-	if values.hasBindingID(key) {
-		confStringBinding(values, key).apply(target, key)
-		confValueVars(values.string(key), func(dependency string) { bindConfCommandVariable(internEnv(dependency), values, target, seen) })
-	}
 }
 
 func (c *Conf) sysincl() []string {
