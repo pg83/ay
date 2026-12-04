@@ -147,6 +147,7 @@ GO_MODULE_FILES = [
     "$(S)/go.mod",
     "$(S)/go.sum",
     "$(S)/nots_dart.py",
+    "$(S)/nots_lockfile_contract.py",
     "$(S)/perf_darts_data.txt",
 ]
 
