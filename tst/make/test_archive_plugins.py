@@ -240,6 +240,39 @@ END()
         for output in ("libanswer.a", "libanswer.global.a"):
             self.assertEqual(self.node(graph, output)["deps"].count(producer["uid"]), 1)
 
+    def test_nested_archive_recipe_uses_each_modules_options(self):
+        self.configure_archives(
+            ("_LD_ARCHIVER_KV_PLUGIN=\n", 'ARCHIVE_OPTIONS=\n'
+             'macro ARCHIVE_OPTIONS_ARGS(Options) {\n'
+             '    .CMD=--options=${input:Options} "archive policy"\n'
+             '}\n'
+             '_LD_ARCHIVER_KV_PLUGIN=\n'),
+            ("$_LD_AR_PLUGIN -- $_LD_ARCHIVER_KV_PLUGIN --",
+             "$_LD_AR_PLUGIN -- $IF(${not;empty:ARCHIVE_OPTIONS} THEN "
+             "$ARCHIVE_OPTIONS_ARGS($ARCHIVE_OPTIONS)) --"),
+        )
+        self.write("ya.make", "RECURSE(first plain last)\n")
+        for directory in ("first", "plain", "last"):
+            options = "" if directory == "plain" else f"{directory}.txt"
+            self.library(f"SET(ARCHIVE_OPTIONS {options})", directory=f"{directory}/")
+            if options:
+                self.write(f"{directory}/{options}", "format=gnu\n")
+
+        graph = self.graph(LINUX)
+        for directory in ("first", "plain", "last"):
+            options = []
+            inputs = []
+            if directory != "plain":
+                path = f"$(S)/{PROJECT}/{directory}/{directory}.txt"
+                options = [f"--options={path}", "archive policy"]
+                inputs = [path]
+            for output, member in (("libanswer.a", "value.cpp.o"),
+                                   ("libanswer.global.a", "registration.cpp.o")):
+                with self.subTest(directory=directory, output=output):
+                    archive = self.node(graph, f"{directory}/{output}")
+                    obj = self.node(graph, f"{directory}/{member}")
+                    self.assert_archive_recipe(archive, archive["outputs"][0], obj["outputs"][0], options, inputs)
+
     def check_archive_recipe_scope(self, *, regular):
         regular_options = "$_LD_ARCHIVER_KV_PLUGIN " if regular else ""
         global_options = "" if regular else "$_LD_ARCHIVER_KV_PLUGIN "
