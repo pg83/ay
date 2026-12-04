@@ -558,10 +558,23 @@ func appendPyJSONUnicode(buf []byte, r rune) []byte {
 func (e *EmitContext) emitPyResfsPack(name, flag string, items []PyResfsItem, records []string, tool VFS, toolRefs []NodeRef, selective bool) {
 	na := e.ctx.na
 	out := buildJoined(e.instance.Path.relString(), "pyres_"+name+".pyres")
+	selective = selective && e.d.pyResfs.selectivePack
+	macro := pyResfsPackMacro
+	if selective {
+		macro = "_PY3_RESFS_PACK_SELECTIVE"
+	}
 
 	if info := e.codegen.lookup(out); info != nil {
-		if info.OwnerModule == e.instance.Path && info.OwnerSerial == e.frame.serial {
-			e.ctx.onWarn(Warn{Kind: WarnDupSrc, Where: makeFileWhere(e.instance.Path.relString()), Error: ymakeVFS(out) + " was already added in this project. Skip command: 0"})
+		if info.OwnerModule != e.instance.Path || !e.checkOutputOwner(macro, out) {
+			return
+		}
+
+		// QueueCommandOutputs handles an accepted sibling action in each submodule.
+		e.recordSubmittedOutput(out)
+		if e.archiveAction {
+			e.registerArchiveInput(info)
+		} else {
+			e.collectStandaloneActionOutput(info)
 		}
 
 		return
@@ -623,17 +636,13 @@ func (e *EmitContext) emitPyResfsPack(name, flag string, items []PyResfsItem, re
 	node := NodeSpec{Node: Node{Platform: e.instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(args[:len(args):len(args)]), Env: env}), Env: env,
 		Inputs: na.rootInputList(inputs[:len(inputs):len(inputs)]), Outputs: na.vfsList(out), ForeignDepRefs: toolRefs,
-		KV: &pyResfsPackKV, Extra: na.selectivePyExtra(selective && e.d.pyResfs.selectivePack),
+		KV: &pyResfsPackKV, Extra: na.selectivePyExtra(selective),
 	}}
 
 	e.resolveNodeCodegenRefs(&node)
 
 	ref := e.ctx.emit.emitNodePtr(&node.Node)
 
-	macro := pyResfsPackMacro
-	if selective && e.d.pyResfs.selectivePack {
-		macro = "_PY3_RESFS_PACK_SELECTIVE"
-	}
 	flags := e.configuredOutputFlags(macro, "OUT", out, outputGlobal|outputNoAuto)
 	info := e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, GeneratorRefs: toolRefs, OutputFlags: flags})
 	if !e.archiveAction {
