@@ -123,9 +123,12 @@ func (e *EmitContext) bindNativeCommand(command structuredCommand, bindings comm
 }
 
 func (e *EmitContext) configuredCommandInput(operand ANY) VFS {
-	path := resolveSourceOrGeneratedANY(e.ctx, e.instance, operand, e.d.srcDirs)
-
-	return e.requireProducedInput("command input", operand.string(), path)
+	resolved := resolveSourceANY(e.ctx, e.instance, operand, e.d.srcDirs)
+	path := resolved.withGenerated(e.codegen, operand.string(), e.d.srcDirs)
+	if path.isBuild() {
+		return e.requireProducedInput("command input", operand.string(), path)
+	}
+	return path
 }
 
 func (c *configuredNativeCommand) attribute(flags macroFlags, value string) {

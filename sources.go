@@ -170,8 +170,8 @@ func resolveSourceIDInDirs(ctx *GenCtx, srcInstance ModuleInstance, src STR, src
 		}
 	}
 
-	if present, isDir := ctx.fs.existsID(srcRootRel, src); present && !isDir {
-		return ResolvedSource{Path: src.source(), Existing: true, GeneratedDirs: generatedDirs}
+	if rooted := src.source(); ctx.fs.isFileVFS(rooted) {
+		return ResolvedSource{Path: rooted, Existing: true, GeneratedDirs: generatedDirs}
 	}
 
 	return ResolvedSource{Path: joinedSource(moduleRel, src), GeneratedDirs: generatedDirs}

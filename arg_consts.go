@@ -182,7 +182,6 @@ var (
 	argNoVisitor                                            = internArg("-no-visitor")
 	argNoWarnings                                           = internArg("--no-warnings")
 	argNodeTimeout                                          = internArg("--node-timeout")
-	argNone                                                 = internArg("None")
 	argNostdlib                                             = internArg("-nostdlib")
 	argNs                                                   = internArg("--ns")
 	argO0                                                   = internArg("-O0")

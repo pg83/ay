@@ -8,8 +8,6 @@ import (
 var (
 	arKV                   = KV{P: pkAR, PC: pcLightRed, ShowOut: true}
 	archiveNameScratch     []byte
-	strArTypeLLVM          = internStr(arTypeLLVM)
-	strArFormatGNU         = internStr(arFormatGNU)
 	envLinkLib             = internEnv("LINK_LIB")
 	envGlobalLinkLib       = internEnv("GLOBAL_LINK_LIB")
 	strArchiveTarget       = internStr("TARGET")
@@ -21,23 +19,17 @@ var (
 	strArchiveTool         = internStr("AR_TOOL")
 )
 
-const (
-	arTypeLLVM  = "LLVM_AR"
-	arFormatGNU = "gnu"
-)
-
 func (e *EmitContext) emitARNamed(
 	instance ModuleInstance,
-	archiveBaseName string,
+	archivePath VFS,
 	objRefs []NodeRef,
 	objPaths []VFS,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
 	node := e.composeARNode(instance, archivePath, false, objRefs, objPaths, tc, hostP, emit.nodeArenas())
-	buildDeps := e.ctx.na.refList(node.DepRefs...)
+	buildDeps := node.DepRefs
 
 	e.includeNodeInputs(&node)
 	e.appendModuleOutputs(&node)
@@ -48,19 +40,6 @@ func (e *EmitContext) emitARNamed(
 	e.codegen.moduleBuildDeps.put(ref, buildDeps)
 
 	return ref
-}
-
-func (e *EmitContext) emitARNamedTagged(
-	instance ModuleInstance,
-	archiveBaseName string,
-	tag STR,
-	objRefs []NodeRef,
-	objPaths []VFS,
-	tc ModuleToolchain,
-	hostP *Platform,
-	emit *StreamingEmitter,
-) NodeRef {
-	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, tc, hostP, emit)
 }
 
 func (e *EmitContext) emitARGlobalNamedTagged(
@@ -191,7 +170,7 @@ func (e *EmitContext) emitARNode(
 	emit *StreamingEmitter,
 ) NodeRef {
 	node := e.composeARNode(instance, archivePath, true, objRefs, objPaths, tc, hostP, emit.nodeArenas())
-	buildDeps := e.ctx.na.refList(node.DepRefs...)
+	buildDeps := node.DepRefs
 
 	e.includeNodeInputs(&node)
 	e.resolveNodeCodegenRefs(&node)
@@ -209,8 +188,8 @@ func (e *EmitContext) composeARNode(instance ModuleInstance, archivePath VFS, gl
 	}
 
 	cmdEnv := hostP.toolEnv()
-	deps := na.refList(na.objectBuildRefs(objRefs, objPaths)...)
-	args, inputs, deps, tools := e.bindArchiveCommand(global, archivePath, objPaths, deps, tc, na)
+	deps := na.archiveBuildRefs(objRefs, objPaths)
+	args, inputs, deps, tools := e.bindArchiveCommand(global, archivePath, objPaths, deps, tc.Python3, tc.AR, na)
 	var inputChunks [4][]VFS
 	chunks := appendRootInputRuns(inputChunks[:0], inputs)
 	chunks = na.inputs.list(appendRootInputRuns(chunks, na.vfsList(objPaths...))...)
@@ -224,12 +203,96 @@ func (e *EmitContext) composeARNode(instance ModuleInstance, archivePath VFS, gl
 	}
 }
 
-func (e *EmitContext) bindArchiveCommand(global bool, archive VFS, objPaths []VFS, deps []NodeRef, tc ModuleToolchain, na *NodeArenas) (ArgChunks, []VFS, []NodeRef, []NodeRef) {
+func (na *NodeArenas) archiveBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
+	if len(refs) == 0 {
+		return nil
+	}
+
+	block := na.noderefs.alloc(len(refs))[:0:len(refs)]
+	var previous NodeRef
+	for i, path := range paths {
+		if !path.isSource() {
+			ref := refs[i]
+			if ref != 0 && ref != previous {
+				block = append(block, ref)
+			}
+			previous = ref
+		}
+	}
+	na.noderefs.commit(len(block))
+	return block[:len(block):len(block)]
+}
+
+type archiveCommandPlan struct {
+	plan       *commandPlan
+	configured bool
+}
+
+func (e *EmitContext) bindArchiveCommand(global bool, archive VFS, objPaths []VFS, deps []NodeRef, python ANY, archiver VFS, na *NodeArenas) (ArgChunks, []VFS, []NodeRef, []NodeRef) {
 	command, target := envLinkLib, strArchiveTarget
 	if global {
 		command, target = envGlobalLinkLib, strGlobalArchiveTarget
 	}
+	env := Environment{s: &e.frame.ifEnv}
+	conf := e.instance.Platform.conf
+	prepared := &conf.archiveCommands[btoi(global)]
+	if !prepared.configured {
+		toolVars := []STR{strArchivePython, strArchiveTool}
+		params := commandPlanParams{
+			scalars:        append(toolVars, target),
+			firstPerAction: len(toolVars),
+			files:          strArchiveAutoInput,
+			empty:          []STR{strArchiveGenerateMF, strArchiveToolchainEnv},
+		}
+		prepared.plan = conf.state.prepareCommand(env, command, params, modOutput)
+		prepared.configured = true
+	}
+	if p := prepared.plan; p.matches(env) {
+		var argvScratch [4]ANY
+		var inputScratch [4]VFS
+		var depScratch [4]NodeRef
+		argv := argvScratch[:0]
+		inputs := archiveCommandInputs{paths: inputScratch[:0], producers: depScratch[:0]}
+		for _, operand := range p.inputs {
+			argv = append(argv, inputs.resolveInput(e, operand, objPaths, deps))
+		}
+		scalars := [...]ANY{python, archiver.any(), archive.any()}
+		return p.bind(env, na, scalars[:], objPaths, argv), na.vfsList(inputs.paths...), inputs.buildDeps(na, deps), nil
+	}
+	return e.bindArchiveRecipe(command, target, archive, objPaths, deps, python, archiver, na)
+}
 
+type archiveCommandInputs struct {
+	paths     []VFS
+	producers []NodeRef
+	tools     []NodeRef
+}
+
+func (in *archiveCommandInputs) resolveInput(e *EmitContext, operand ANY, objPaths []VFS, deps []NodeRef) ANY {
+	path := e.configuredCommandInput(operand)
+	if info := e.codegen.lookup(path); info != nil && info.ProducerRef != 0 &&
+		!slices.Contains(deps, info.ProducerRef) && !slices.Contains(in.producers, info.ProducerRef) {
+		in.producers = append(in.producers, info.ProducerRef)
+	}
+	in.recordPath(path, objPaths)
+	return path.any()
+}
+
+func (in *archiveCommandInputs) recordPath(path VFS, objPaths []VFS) {
+	if !slices.Contains(in.paths, path) && !slices.Contains(objPaths, path) {
+		in.paths = append(in.paths, path)
+	}
+}
+
+func (in *archiveCommandInputs) buildDeps(na *NodeArenas, deps []NodeRef) []NodeRef {
+	if len(in.producers) != 0 {
+		// These producers are direct build dependencies, including hidden inputs.
+		return na.refsJoined(deps, in.producers)
+	}
+	return deps
+}
+
+func (e *EmitContext) bindArchiveRecipe(command ENV, target STR, archive VFS, objPaths []VFS, deps []NodeRef, python ANY, archiver VFS, na *NodeArenas) (ArgChunks, []VFS, []NodeRef, []NodeRef) {
 	var members [16]ANY
 	objects := slices.Grow(members[:0], len(objPaths))
 	for _, path := range objPaths {
@@ -238,13 +301,12 @@ func (e *EmitContext) bindArchiveCommand(global bool, archive VFS, objPaths []VF
 
 	var inputScratch [4]VFS
 	var depScratch, toolScratch [4]NodeRef
-	inputs, producers := inputScratch[:0], depScratch[:0]
-	tools := toolScratch[:0]
+	inputs := archiveCommandInputs{paths: inputScratch[:0], producers: depScratch[:0], tools: toolScratch[:0]}
 	locals := [...]confMacroBinding{
 		{name: target, values: []ANY{archive.any()}, bound: true},
 		{name: strArchiveAutoInput, values: objects, bound: true},
-		{name: strArchivePython, values: []ANY{tc.Python3}, bound: true},
-		{name: strArchiveTool, values: []ANY{tc.AR.any()}, bound: true},
+		{name: strArchivePython, values: []ANY{python}, bound: true},
+		{name: strArchiveTool, values: []ANY{archiver.any()}, bound: true},
 		// Archive emission supplies the tool environment and omits the manifest command.
 		{name: strArchiveGenerateMF, bound: true},
 		{name: strArchiveToolchainEnv, bound: true},
@@ -255,27 +317,17 @@ func (e *EmitContext) bindArchiveCommand(global bool, archive VFS, objPaths []VF
 		locals:     locals[:],
 		moduleVars: locals[:],
 		resolve: func(flags macroFlags, operand ANY) ANY {
-			var path VFS
-			if flags&modTool != 0 {
-				var producer NodeRef
-				producer, path = e.tool(internArgSTR(operand.relOrSelf()))
-				if !slices.Contains(tools, producer) {
-					tools = append(tools, producer)
-				}
-			} else {
-				path = e.configuredCommandInput(operand)
-				if info := e.codegen.lookup(path); info != nil && info.ProducerRef != 0 &&
-					!slices.Contains(deps, info.ProducerRef) && !slices.Contains(producers, info.ProducerRef) {
-					producers = append(producers, info.ProducerRef)
-				}
+			if flags&modTool == 0 {
+				return inputs.resolveInput(e, operand, objPaths, deps)
 			}
-
-			if !slices.Contains(inputs, path) && !slices.Contains(objPaths, path) {
-				inputs = append(inputs, path)
+			producer, path := e.tool(internArgSTR(operand.relOrSelf()))
+			if !slices.Contains(inputs.tools, producer) {
+				inputs.tools = append(inputs.tools, producer)
 			}
+			inputs.recordPath(path, objPaths)
 			return path.any()
 		},
-		effects: &commandEffects{attribute: func(flags macroFlags, _ ANY, value ANY) ANY {
+		effects: &commandEffects{attributeFlags: modOutput, attribute: func(flags macroFlags, _ ANY, value ANY) ANY {
 			if flags&modOutput != 0 {
 				return copyFileOutputVFS(e.instance.Path.relString(), value.string()).any()
 			}
@@ -285,17 +337,7 @@ func (e *EmitContext) bindArchiveCommand(global bool, archive VFS, objPaths []VF
 
 	var words [24]ANY
 	args := scope.appendRef(words[:0], &macroRef{name: command.string()})
-	if len(producers) != 0 {
-		// These producers are direct build dependencies, including hidden inputs.
-		deps = na.refsJoined(deps, producers)
-	}
+	chunks := na.chunkList(na.anyList(args...))
 
-	var chunks ArgChunks
-	if n := len(tc.ARCmdHead); len(args) >= n && slices.Equal(args[:n], tc.ARCmdHead) {
-		chunks = na.chunkList(tc.ARCmdHead, na.anyList(args[n:]...))
-	} else {
-		chunks = na.chunkList(na.anyList(args...))
-	}
-
-	return chunks, na.vfsList(inputs...), deps, na.refList(tools...)
+	return chunks, na.vfsList(inputs.paths...), inputs.buildDeps(na, deps), na.refList(inputs.tools...)
 }

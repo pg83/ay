@@ -335,10 +335,16 @@ type commandBindings struct {
 
 type commandEffects struct {
 	attribute      func(flags macroFlags, operand, value ANY) ANY
+	attributeFlags macroFlags // zero accepts all command attributes
 	inducedInclude func(kind STR, value ANY)
 	endCommand     func()
 	bindings       *BumpAllocator[confMacroBinding]
 	argCache       *commandArgCache
+}
+
+func (b commandBindings) usesAttribute(flags macroFlags) bool {
+	return b.effects != nil && b.effects.attribute != nil &&
+		(b.effects.attributeFlags == 0 || flags&b.effects.attributeFlags != 0)
 }
 
 // Some configured commands repeat a long, immutable list of search paths.
@@ -390,12 +396,14 @@ func (b commandBindings) operand(values macroValues, i int) ANY {
 		return internAny(values.single)
 	}
 
-	arg := values.list[i]
+	return commandOperand(b.env, values.list[i])
+}
 
+func commandOperand(env Environment, arg ANY) ANY {
 	if arg.vfs() == 0 && strHasDollar(arg) {
 		// Makefile operands can carry deferred resource variables. Expand the
 		// selected value as a scalar so it retains its argument boundary.
-		return internAny(b.env.expandVariable(arg.string()))
+		return internAny(env.expandVariable(arg.string()))
 	}
 
 	return arg
@@ -639,7 +647,7 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, arg
 
 func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	flags := ref.flags
-	attributes := b.effects != nil && b.effects.attribute != nil
+	attributes := b.usesAttribute(flags)
 	induced := !b.planning && flags&modInducedDeps != 0 && b.effects != nil && b.effects.inducedInclude != nil
 	expandValue := b.conf != nil && !ref.raw && flags&^modHide == 0
 	tracksInput := b.resolve != nil && (flags&modInput != 0 || !b.planning && flags&modTool != 0)
@@ -677,7 +685,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 				return out
 			}
 
-			if !strings.ContainsAny(text, "$ \\&\"'") && strings.IndexFunc(text, unicode.IsSpace) < 0 {
+			if plainCommandWord(text) {
 				if b.discardArgs {
 					return out
 				}
@@ -717,6 +725,10 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		}
 	}
 	return b.appendRefValues(out, ref, values, attributes, induced)
+}
+
+func plainCommandWord(text string) bool {
+	return !strings.ContainsAny(text, "$ \\&\"'") && strings.IndexFunc(text, unicode.IsSpace) < 0
 }
 
 func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes, induced bool) []ANY {

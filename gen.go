@@ -3132,7 +3132,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	var arRef NodeRef
 
 	arBaseName := arNameFn(instance.Path.relString())
-	arInstance := instance
+	archiveFile := buildJoined(instance.Path.relString(), arBaseName)
 
 	var arPath *VFS
 
@@ -3152,22 +3152,18 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		arRef = goRef
 		arPath = ptr(goPath)
 	} else if d.yqlPrebuiltInput != 0 {
-		out := buildJoined(instance.Path.relString(), arBaseName)
-
-		arRef = e.emitYqlPrebuiltCopy(d.yqlPrebuiltInput, out, false)
-		arPath = ptr(out)
+		arRef = e.emitYqlPrebuiltCopy(d.yqlPrebuiltInput, archiveFile, false)
+		arPath = ptr(archiveFile)
 	} else if keepArchive && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 			arRef = e.emitCudaDeviceLink(arBaseName, local)
-		} else if perModuleCCTag != 0 {
-			arRef = e.emitARNamedTagged(arInstance, arBaseName, perModuleCCTag, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
 		} else {
-			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitARNamed(instance, archiveFile, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
 		}
 
 		p := ctx.emit.nodeArenas().vfs.one()
 
-		*p = buildJoined(instance.Path.relString(), arBaseName)
+		*p = archiveFile
 		arPath = p
 	}
 
@@ -3181,7 +3177,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result = newResult()
 	result.ARRef = arRef
 	result.ARPath = arPath
-	result.ArchiveFile = buildJoined(instance.Path.relString(), arBaseName)
+	result.ArchiveFile = archiveFile
 	result.LDRef = arRef
 	result.LDPath = arPath
 	result.SbomComponentRef = ownSbomRef
@@ -3201,7 +3197,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	} else if len(globalRefs) > 0 {
 		globalBaseName := globalArNameFn(instance.Path.relString())
 		globalTag := d.unit.GlobalARTag
-		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalTag, globalRefs, globalOutputs, d.tc, ctx.host, ctx.emit)
+		globalRef := e.emitARGlobalNamedTagged(instance, globalBaseName, globalTag, globalRefs, globalOutputs, d.tc, ctx.host, ctx.emit)
 
 		result.GlobalRef = &globalRef
 		result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))

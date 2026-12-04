@@ -46,7 +46,6 @@ var (
 	buildScriptsGenJoinSrcsPy                = source("build/scripts/gen_join_srcs.py")
 	buildScriptsGenerateWinVfsPy             = source("build/scripts/generate_win_vfs.py")
 	buildScriptsKtCopyPy                     = source("build/scripts/kt_copy.py")
-	buildScriptsLinkLibPy                    = source("build/scripts/link_lib.py")
 	buildScriptsListPy                       = source("build/scripts/list.py")
 	buildScriptsMakeJavaClasspathFilePy      = source("build/scripts/make_java_classpath_file.py")
 	buildScriptsMakeManifestFromBfPy         = source("build/scripts/make_manifest_from_bf.py")

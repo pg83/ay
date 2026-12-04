@@ -438,7 +438,6 @@ type ModuleToolchain struct {
 	Objcopy       VFS
 	Strip         VFS
 	LLDRoot       VFS
-	ARCmdHead     []ANY
 	LLD           VFS
 	Python3       ANY
 }
@@ -497,22 +496,7 @@ func resolveModuleToolchain(ctx *GenCtx, globals []ResourceDecl, p *Platform) Mo
 		tc.Python3 = key.python3.any()
 	}
 
-	tc.ARCmdHead = []ANY{
-		tc.Python3,
-		buildScriptsLinkLibPy.any(),
-		tc.AR.any(),
-		strArTypeLLVM.any(),
-		strArFormatGNU.any(),
-		argB.any(),
-		argNone.any(),
-		arg2.any(),
-	}
-
 	ctx.tcMemo[key] = tc
-
-	if ownershipOn {
-		registerOwnedSlice(tc.ARCmdHead)
-	}
 
 	return tc
 }

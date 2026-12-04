@@ -318,6 +318,10 @@ func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistr
 	if len(refs) == 0 {
 		return
 	}
+	if slices.Equal(refs, node.DepRefs) {
+		nodeRefScratches.put(refs)
+		return
+	}
 
 	if len(node.DepRefs)+len(refs) <= 16 {
 		out := na.noderefs.alloc(len(node.DepRefs) + len(refs))
@@ -381,7 +385,9 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		node.setRegularInputs(len(node.Inputs))
 	}
 
-	e.checkDeclaredInputs(node)
+	if node.input.root == 0 || node.input.root != node.input.existingSource || len(node.input.roots) != 0 {
+		e.checkDeclaredInputs(node)
+	}
 
 	if node.input.root != 0 {
 		cl, _ := e.scanner.closure(node.input.root)

@@ -2535,6 +2535,8 @@ type Conf struct {
 	argMemo       map[STR][]*confArgsMemo
 	argVolatile   map[STR]bool
 	goVetCommands []goVetCommand
+
+	archiveCommands [2]archiveCommandPlan
 }
 
 type confArgsMemo struct {
