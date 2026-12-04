@@ -113,6 +113,65 @@ class JavaDependenciesTest(MakeTest):
                 self.assertEqual(f"$(B)/{COMMONS}/3.10/commons-lang3-3.10.jar" in outputs, not explicit)
                 self.assertEqual(f"$(B)/{PROJECT}/test-results/py3test/meta.json" in outputs, not explicit)
 
+    def test_java_depends_uses_each_programs_managed_versions(self):
+        self.write("ya.make", "# Test suites are explicit targets.\n")
+        for name, peer in (("left", f"{PROJECT}/middle"), ("middle", f"{COMMONS}/3.10"),
+                           ("right", f"{COMMONS}/3.12.0")):
+            self.write(f"{name}/ya.make", f"JAVA_CONTRIB({name})\nLOCAL_JAR({name}.jar)\nPEERDIR({peer})\nEND()\n")
+            (self.project / name / f"{name}.jar").write_bytes(b"PK\x05\x06" + bytes(18))
+
+        versions = {"legacy": "3.10", "modern": "3.12.0"}
+        for suite, peers in (("legacy", f"{PROJECT}/left"), ("modern", f"{PROJECT}/left {PROJECT}/right")):
+            self.write(f"{suite}/ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nDEPENDS({PROJECT}/{suite}_app)\nEND()\n")
+            self.write(f"{suite}/test_answer.py", "def test_answer(): assert True\n")
+            self.write(f"{suite}_app/ya.make", f"JAVA_PROGRAM({suite}_app)\nJDK_VERSION(17)\nUBERJAR()\n"
+                       f"JAVA_SRCS(Main.java)\nPEERDIR({peers})\nEND()\n")
+            self.write(f"{suite}_app/Main.java", "public class Main { public static void main(String[] args) {} }\n")
+
+        def jars(suites):
+            return {f"$(B)/{COMMONS}/{versions[suite]}/commons-lang3-{versions[suite]}{suffix}.jar"
+                    for suite in suites for suffix in ("", "-sources")}
+
+        for suites in (("modern",), ("modern", "legacy"), ("legacy", "modern")):
+            with self.subTest(suites=suites):
+                graph = self.graph("-t", "-k", "--dist", "--cache-tests", "--output-only-tests", "--add-modules-to-results",
+                                   "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64",
+                                   *(f"{PROJECT}/{suite}" for suite in suites))
+                by_uid = {node["uid"]: node for node in graph["graph"]}
+
+                def commons_jars(uids):
+                    return {output for uid in uids for output in by_uid[uid]["outputs"]
+                            if output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")}
+
+                for suite in suites:
+                    with self.subTest(suite=suite):
+                        test = self.node(graph, f"{suite}/test-results/py3test/meta.json")
+                        self.assertEqual(commons_jars(test["deps"]), jars((suite,)))
+                self.assertEqual(commons_jars(by_uid), jars(suites))
+                self.assertEqual(commons_jars(graph["result"]), jars(suites))
+
+    def test_java_depends_keeps_native_peers_of_selected_libraries(self):
+        self.write("ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nDEPENDS({PROJECT}/root)\nEND()\n")
+        self.write("test_answer.py", "def test_answer(): assert True\n")
+        self.write("root/ya.make", f"JAVA_LIBRARY_NON_SPLIT(root)\nJDK_VERSION(17)\nJAVA_SRCS(Root.java)\n"
+                   f"PEERDIR({PROJECT}/bridge)\nEND()\n")
+        self.write("root/Root.java", "public class Root {}\n")
+        self.write("bridge/ya.make", f"JAVA_LIBRARY_NON_SPLIT(bridge)\nJDK_VERSION(17)\nJAVA_SRCS(Bridge.java)\n"
+                   f"PEERDIR({PROJECT}/leaf {PROJECT}/native)\nEXCLUDE({COMMONS})\nEND()\n")
+        self.write("bridge/Bridge.java", "public class Bridge {}\n")
+        self.write("leaf/ya.make", f"JAVA_CONTRIB(leaf)\nLOCAL_JAR(leaf.jar)\nPEERDIR({COMMONS}/3.10)\nEND()\n")
+        (self.project / "leaf/leaf.jar").write_bytes(b"PK\x05\x06" + bytes(18))
+        self.write("native/ya.make", "DLL(native)\nSRCS(value.cpp)\nEND()\n")
+        self.write("native/value.cpp", 'extern "C" int value() { return 42; }\n')
+
+        graph = self.graph("-t", "-k", "--dist", "--cache-tests", "--output-only-tests", "--add-modules-to-results",
+                           "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64")
+        test = self.node(graph, "test-results/py3test/meta.json")
+        for output in ("root/root.jar", "bridge/bridge.jar", "leaf/leaf.jar", "native/libnative.so"):
+            self.assertIn(self.node(graph, output)["uid"], test["deps"], output)
+        self.assertFalse(any(output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")
+                             for node in graph["graph"] for output in node["outputs"]))
+
     def test_managed_version_replaces_transitive_version(self):
         self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({PROJECT}/lib)\nDEPENDENCY_MANAGEMENT({COMMONS}/3.12.0)\nEND()\n")
         self.write("Main.java", "public class Main { public static void main(String[] args) {} }\n")
