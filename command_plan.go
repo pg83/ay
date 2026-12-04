@@ -75,9 +75,8 @@ func (p *commandPlan) addReference(s *ConfState, env Environment, params command
 		return true
 	}
 	if ref.raw && ref.flags == modInput {
-		literal := commandLiteral(ref.name, true).literal
-		if !strings.ContainsRune(literal, '$') {
-			p.inputs = append(p.inputs, internAny(literal))
+		if !strings.ContainsRune(ref.name, '$') {
+			p.inputs = append(p.inputs, internAny(ref.name))
 			p.parts = append(p.parts, commandPlanPart{slot: -len(p.inputs)})
 			p.fixed++
 			return true
@@ -109,25 +108,25 @@ func (p *commandPlan) addReference(s *ConfState, env Environment, params command
 	if !slices.Contains(p.guards, guard) {
 		p.guards = append(p.guards, guard)
 	}
-	text, path, _ := env.lookupValueENV(id)
+	binding := env.lookupValueENV(id, false)
 	switch {
-	case path != 0:
-		p.addWord(path.any())
-	case text == "":
-	case plainCommandWord(text):
-		p.addWord(internAny(text))
+	case binding.vfs != 0:
+		p.addWord(binding.vfs.any())
+	case binding.single == "":
+	case plainCommandWord(binding.single):
+		p.addWord(internAny(binding.single))
 	default:
-		for _, arg := range s.structuredTemplate(text) {
+		for _, arg := range s.structuredTemplate(binding.single) {
 			if len(arg.terms) != 1 {
 				return false
 			}
 			term := arg.terms[0]
-			if term.call != nil || term.choice != nil || term.test.op != "" {
+			if term.call != nil || term.choice != nil || term.test.op != 0 {
 				return false
 			}
 			if term.ref == nil {
 				p.addWord(internAny(term.literal))
-			} else if !p.addReference(s, env, params, attributes, *term.ref, depth+1) {
+			} else if !p.addReference(s, env, params, attributes, term.ref.macroRef, depth+1) {
 				return false
 			}
 		}

@@ -5,9 +5,9 @@ import "slices"
 var (
 	envCompileKt       = internEnv("COMPILE_KT")
 	envRealPrjName     = internEnv("REALPRJNAME")
-	javaJavacRecipe    = macroRef{name: "COMPILE_JAVA_SRCLIST"}
-	javaExternalRecipe = macroRef{name: "COMPILE_JAVA"}
-	javaJavacOptsRef   = macroRef{name: "JAVAC_OPTS"}
+	javaJavacRecipe    = commandRef{macroRef: macroRef{name: "COMPILE_JAVA_SRCLIST"}}
+	javaExternalRecipe = commandRef{macroRef: macroRef{name: "COMPILE_JAVA"}}
+	javaJavacOptsRef   = commandRef{macroRef: macroRef{name: "JAVAC_OPTS"}}
 	javaKotlincOptsVar = internStr("KOTLINC_OPTS_VALUE")
 )
 

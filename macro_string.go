@@ -415,14 +415,22 @@ func (v macroValues) at(i int) string {
 	return v.list[i].string()
 }
 
+func macroLocalValues(id STR, locals []confMacroBinding) ([]ANY, bool) {
+	if id != 0 {
+		for i := range locals {
+			if locals[i].name == id && locals[i].bound {
+				return locals[i].values, true
+			}
+		}
+	}
+
+	return nil, false
+}
+
 func macroLookup(name string, locals []confMacroBinding, env Environment, constant *bool, policy *substPolicy) (macroValues, bool) {
 	if len(locals) != 0 {
-		if id := recentMacroLocals.interned(name); id != 0 {
-			for i := range locals {
-				if locals[i].name == id && locals[i].bound {
-					return macroValues{list: locals[i].values}, true
-				}
-			}
+		if values, ok := macroLocalValues(recentMacroLocals.interned(name), locals); ok {
+			return macroValues{list: values}, true
 		}
 	}
 
@@ -434,19 +442,9 @@ func macroLookup(name string, locals []confMacroBinding, env Environment, consta
 		*constant = false
 	}
 
-	id := internedEnvRecent(name)
+	values := env.lookupValueENV(internedEnvRecent(name), true)
 
-	if expansionMemo.tracing {
-		expansionMemo.note(env, id)
-	}
-
-	value, vfs, bound := env.lookupValueENV(id)
-
-	if !bound {
-		return macroValues{}, false
-	}
-
-	return macroValues{single: value, vfs: vfs, one: true}, true
+	return values, values.one
 }
 
 func (ref *macroRef) matchesExtension(value string) bool {

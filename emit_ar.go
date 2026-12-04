@@ -350,7 +350,8 @@ func (e *EmitContext) bindArchiveRecipe(command ENV, target STR, archive VFS, ob
 	}
 
 	var words [24]ANY
-	args := scope.appendRef(words[:0], &macroRef{name: command.string()})
+	recipe := commandRef{macroRef: macroRef{name: command.string()}, nameID: command.str(), envID: command}
+	args := scope.appendRef(words[:0], &recipe)
 	chunks := na.chunkList(na.anyList(args...))
 
 	return chunks, na.vfsList(inputs.paths...), inputs.buildDeps(na, deps), na.refList(inputs.tools...)

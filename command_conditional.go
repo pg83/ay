@@ -18,10 +18,17 @@ type commandArgument struct {
 
 type commandTerm struct {
 	literal string
-	ref     *macroRef
+	ref     *commandRef
 	call    *commandCall
 	choice  *commandIf
+	word    ANY
 	test    commandBool
+}
+
+type commandRef struct {
+	macroRef
+	nameID STR
+	envID  ENV
 }
 
 type commandCall struct {
@@ -36,9 +43,16 @@ type commandIf struct {
 }
 
 type commandBool struct {
-	op     string
+	op     commandBoolOp
 	invert bool
 }
+
+type commandBoolOp uint8
+
+const (
+	commandBoolEmpty commandBoolOp = iota + 1
+	commandBoolParse
+)
 
 type structuredCommandParser struct {
 	text  string
@@ -194,7 +208,11 @@ func (p *structuredCommandParser) term(quote byte, inCall bool) commandTerm {
 				return commandTerm{call: &commandCall{name: ref.name, args: args}}
 			}
 
-			return commandTerm{ref: &ref, test: parseCommandBool(p.text[start:ref.end])}
+			if ref.raw {
+				ref.name = commandLiteral(ref.name, true)
+			}
+
+			return commandTerm{ref: &commandRef{macroRef: ref}, test: parseCommandBool(p.text[start:ref.end])}
 		}
 	}
 
@@ -220,16 +238,16 @@ func (p *structuredCommandParser) term(quote byte, inCall bool) commandTerm {
 			p.pos = cmdNoopEnd(p.text, p.pos)
 		case ch == '$' && p.pos != start:
 			// The next term can be a variable, transformation or call.
-			return commandLiteral(p.text[start:p.pos], quote != 0)
+			return commandTerm{literal: commandLiteral(p.text[start:p.pos], quote != 0)}
 		default:
 			p.pos++
 		}
 	}
 
-	return commandLiteral(p.text[start:p.pos], quote != 0)
+	return commandTerm{literal: commandLiteral(p.text[start:p.pos], quote != 0)}
 }
 
-func commandLiteral(text string, quoted bool) commandTerm {
+func commandLiteral(text string, quoted bool) string {
 	if strings.ContainsRune(text, '\\') {
 		text = string(appendCommandLiteral(nil, text, quoted))
 	}
@@ -238,7 +256,7 @@ func commandLiteral(text string, quoted bool) commandTerm {
 		text = strings.ReplaceAll(text, "$(BUILD_ROOT)", "$(B)")
 	}
 
-	return commandTerm{literal: text}
+	return text
 }
 
 func splitCommandArgs(args []ANY) (section, rest []ANY) {
@@ -312,8 +330,10 @@ func parseCommandBool(text string) commandBool {
 	}
 
 	switch mods {
-	case "empty", "parse_bool":
-		return commandBool{op: mods, invert: invert}
+	case "empty":
+		return commandBool{op: commandBoolEmpty, invert: invert}
+	case "parse_bool":
+		return commandBool{op: commandBoolParse, invert: invert}
 	default:
 		return commandBool{}
 	}
@@ -363,17 +383,34 @@ type commandArgCache struct {
 	args   []ANY
 }
 
-func (b *commandBindings) value(ref *macroRef) macroValues {
+func (b *commandBindings) value(ref *commandRef) macroValues {
 	if ref.raw {
-		return macroValues{single: commandLiteral(ref.name, true).literal, one: true}
+		return macroValues{single: ref.name, one: true}
 	}
 
-	values, _ := macroLookup(ref.name, b.locals, b.env, nil, substCommand)
+	// Interned names are stable across bindings. Missing names can be
+	// introduced by a later module, so only reuse successful lookups.
+	if ref.nameID == 0 {
+		ref.nameID = interned(ref.name)
+	}
 
-	return values
+	if values, ok := macroLocalValues(ref.nameID, b.locals); ok {
+		return macroValues{list: values}
+	}
+
+	if b.env.s == nil {
+		return macroValues{}
+	}
+
+	if ref.envID == 0 && ref.nameID != 0 {
+		id, _ := envTable.ids.get(ref.nameID)
+		ref.envID = ENV(id)
+	}
+
+	return b.env.lookupValueENV(ref.envID, true)
 }
 
-func (b *commandBindings) lookup(ref *macroRef) macroValues {
+func (b *commandBindings) lookup(ref *commandRef) macroValues {
 	values := b.value(ref)
 
 	if !ref.raw && values.one && values.vfs == 0 {
@@ -424,7 +461,7 @@ func (b *commandBindings) condition(term *commandTerm) bool {
 		}
 	}
 
-	if term.test.op == "" {
+	if term.test.op == 0 {
 		throwFmt("IF expects a boolean condition")
 	}
 
@@ -435,7 +472,7 @@ func (b *commandBindings) boolean(term *commandTerm) bool {
 	values := b.lookup(term.ref)
 	n := values.count()
 
-	if term.test.op == "empty" {
+	if term.test.op == commandBoolEmpty {
 		return (n == 0 || n == 1 && b.operand(values, 0) == strEmpty.any()) != term.test.invert
 	}
 
@@ -539,10 +576,14 @@ func (b *commandBindings) appendTerm(out []ANY, term *commandTerm, inline bool) 
 		return b.appendCall(out, term.call)
 	case term.ref == nil:
 		if !b.discardArgs {
-			return append(out, internAny(term.literal))
+			if term.word == 0 {
+				term.word = internAny(term.literal)
+			}
+
+			return append(out, term.word)
 		}
 		return out
-	case term.test.op != "":
+	case term.test.op != 0:
 		if !b.discardArgs && b.boolean(term) {
 			return append(out, strEmpty.any())
 		}
@@ -652,7 +693,7 @@ func (b *commandBindings) appendMacroCommand(out []ANY, command *confCommand, ar
 	return scope.appendArgs(out, body)
 }
 
-func (b *commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
+func (b *commandBindings) appendRef(out []ANY, ref *commandRef) []ANY {
 	flags := ref.flags
 	attributes := b.usesAttribute(flags)
 	induced := !b.planning && flags&modInducedDeps != 0 && b.effects != nil && b.effects.inducedInclude != nil
@@ -727,7 +768,7 @@ func (b *commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			len(values.list) > 0 && len(values.list) == len(cache.values) && &values.list[0] == &cache.values[0] {
 			if cache.args == nil {
 				mark := len(out)
-				out = b.appendRefValues(out, ref, values, attributes, induced)
+				out = b.appendRefValues(out, &ref.macroRef, values, attributes, induced)
 				cache.args, cache.prefix = cache.arena.list(out[mark:]...), ref.prefix
 				return out
 			}
@@ -736,7 +777,7 @@ func (b *commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 			}
 		}
 	}
-	return b.appendRefValues(out, ref, values, attributes, induced)
+	return b.appendRefValues(out, &ref.macroRef, values, attributes, induced)
 }
 
 func plainCommandWord(text string) bool {

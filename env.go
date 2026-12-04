@@ -551,24 +551,28 @@ func (e Environment) lookupENV(id ENV) (string, bool) {
 	return v.string(), true
 }
 
-func (e Environment) lookupValueENV(id ENV) (string, VFS, bool) {
+func (e Environment) lookupValueENV(id ENV, trace bool) macroValues {
+	if trace && expansionMemo.tracing {
+		expansionMemo.note(e, id)
+	}
+
 	if id == 0 {
-		return "", 0, false
+		return macroValues{}
 	}
 
 	k, v := e.s.lookup(id)
 
 	if k == envAbsent {
-		return "", 0, false
+		return macroValues{}
 	}
 
 	e.recordResourceUse(id)
 
 	if k == envVFS {
-		return "", VFS(uint32(v)), true
+		return macroValues{vfs: VFS(uint32(v)), one: true}
 	}
 
-	return v.string(), 0, true
+	return macroValues{single: v.string(), one: true}
 }
 
 func (e Environment) setDefaultSTR(id ENV, v STR) {
