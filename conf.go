@@ -1086,9 +1086,12 @@ type confProgram struct {
 	expandBodies    BitSet
 	guardBodies     BitSet
 	dispatchCalls   BitSet
+	outputBindings  BitSet
+	outputBodies    BitSet
 }
 
 type confCommand struct {
+	macro   *ConfMacro
 	cmd     string
 	peerdir string
 	addincl string
@@ -1399,6 +1402,30 @@ func scanCommandRefs(text string, visit func(ident string, call bool)) {
 func (p *confProgram) markMacroBodies() {
 	var policyBodies []STR
 
+	// Find assignments to command output variables in modeled macro bodies.
+	for _, macro := range p.macros {
+		if macro == nil {
+			continue
+		}
+		for _, call := range macro.calls {
+			if !outputBindingAssignment(call.name) {
+				continue
+			}
+			args := call.args.string()
+			end := strings.IndexAny(args, " \t")
+			if end < 0 || !strings.Contains(args[end:], "output") {
+				continue
+			}
+			value := strings.ReplaceAll(args[end:], `\$`, `$`)
+			for ref := range macroRefs(value) {
+				if ref.flags&modOutput != 0 {
+					p.outputBindings.add(uint32(internStr(args[:end])))
+					break
+				}
+			}
+		}
+	}
+
 	for name, macro := range p.macros {
 		if macro == nil {
 			continue
@@ -1409,6 +1436,14 @@ func (p *confProgram) markMacroBodies() {
 		for _, call := range macro.calls {
 			dirs = dirs || dirStatement(call.name)
 			policy = policy || call.name == strPeerPolicy
+			if outputBindingAssignment(call.name) {
+				for key := range strings.FieldsSeq(call.args.string()) {
+					if p.outputBindings.has(uint32(interned(key))) {
+						p.outputBodies.add(uint32(name))
+					}
+					break
+				}
+			}
 		}
 
 		if dirs {
@@ -1428,6 +1463,15 @@ func (p *confProgram) markMacroBodies() {
 		grown = false
 
 		for name, versions := range p.specializations {
+			if !p.outputBodies.has(uint32(name)) {
+				for _, body := range versions {
+					if p.outputBodies.has(uint32(body)) {
+						p.outputBodies.add(uint32(name))
+						grown = true
+						break
+					}
+				}
+			}
 			if p.dispatchCalls.has(uint32(name)) {
 				continue
 			}
@@ -1458,10 +1502,16 @@ func (p *confProgram) markMacroBodies() {
 
 			expands := p.expandBodies.has(uint32(name))
 			guards := p.guardBodies.has(uint32(name))
+			bindsOutputs := p.outputBodies.has(uint32(name))
 
 			for _, call := range macro.calls {
-				if expands && guards {
+				if expands && guards && bindsOutputs {
 					break
+				}
+				if !bindsOutputs && p.outputBodies.has(uint32(call.name)) {
+					p.outputBodies.add(uint32(name))
+					bindsOutputs = true
+					grown = true
 				}
 
 				if !expands && p.callNeedsExpansion(call.name) {
@@ -1482,6 +1532,10 @@ func (p *confProgram) markMacroBodies() {
 	if len(policyBodies) != 0 {
 		p.markPeerPolicyCallers(policyBodies)
 	}
+}
+
+func outputBindingAssignment(name STR) bool {
+	return name == kwSET || name == kwDEFAULT || name == strSetAppend || name == strSetAppendWithGlobal
 }
 
 func (p *confProgram) markPeerPolicyCallers(pending []STR) {
@@ -3207,6 +3261,7 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 	sig, specialization, specialized := f.state.parseMacroSignature(f.rel, params)
 	key := internStr(strings.TrimSpace(name))
 	calls := body.calls
+	var recipe *confCommand
 
 	if body.lintersOK {
 		f.lintersOK = append(f.lintersOK, key)
@@ -3224,7 +3279,8 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		}
 
 		if _, ok := f.commands[command]; !ok {
-			f.commands[command] = &confCommand{cmd: body.cmd, peerdir: body.peerdir, addincl: body.addincl}
+			recipe = &confCommand{cmd: body.cmd, peerdir: body.peerdir, addincl: body.addincl}
+			f.commands[command] = recipe
 		}
 	}
 
@@ -3259,6 +3315,10 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 		f.macros = map[STR]*ConfMacro{}
 	}
 
+	macro := &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals, conditions: body.conditions, command: body.command, foreach: body.foreach, guard: internEnv("env" + key.string())}
+	if recipe != nil {
+		recipe.macro = macro
+	}
 	if specialized && len(calls) == 0 && !body.conditions {
 		// A command-only specialization still displaces the generic body.
 		f.macros[key] = nil
@@ -3267,7 +3327,7 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 	}
 
 	if _, ok := f.macros[key]; specialized || !ok {
-		f.macros[key] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals, conditions: body.conditions, command: body.command, foreach: body.foreach, guard: internEnv("env" + key.string())}
+		f.macros[key] = macro
 	}
 }
 
@@ -3673,7 +3733,9 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 
 	// The PCH recipe emits the action. Its body publishes flags and archive inputs.
 	configuresPch := v.Name == tokGenPchFile
-	if handled && !configuresPch && !program.expandBodies.has(uint32(v.Raw)) && !macro.peerPolicy {
+	bindsOutputs := program.outputBodies.has(uint32(v.Raw)) && d.confModule != nil &&
+		(d.confModule.sharesCompile || len(d.confModule.compileSiblings) != 0)
+	if handled && !configuresPch && !program.expandBodies.has(uint32(v.Raw)) && !macro.peerPolicy && !bindsOutputs {
 		if program.guardBodies.has(uint32(v.Raw)) {
 			d.deferBodyGuards(platform, macro, 0)
 		}
@@ -3688,7 +3750,8 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 			return
 		}
 
-		if baseMacro(name) && (handled && !configuresPch || d.interpreting) || dirStatement(name) && d.interpreting {
+		outputBinding := bindsOutputs && outputBindingAssignment(name) && len(args) != 0 && program.outputBindings.has(uint32(args[0].str()))
+		if !outputBinding && (baseMacro(name) && (handled && !configuresPch || d.interpreting) || dirStatement(name) && d.interpreting) {
 			return
 		}
 

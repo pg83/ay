@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-var envCppProtoSuffixes = internEnv("CPP_PROTO_SUFFIXES")
-
 const submittedProducer = -1
 
 const (
@@ -196,6 +194,11 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 	if class == srcExtRos {
 		return e.rosSourcePosition(meta)
 	}
+	if e.frame.entry.compileVariant != nil {
+		if outputs, configured := e.configuredSourceAutoOutputs(meta); configured {
+			return outputs, nil, int32(len(outputs))
+		}
+	}
 	if class == srcExtGettext {
 		input := meta.Resolved.Path
 		mark := len(e.prodVFS)
@@ -297,15 +300,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) (outs, ins []VFS, autoOutputs in
 				e.prodVFS = append(e.prodVFS, build(base, "__int", protoPythonVersion(d), "___pb2.pyi"))
 			}
 		} else {
-			if e.frame.entry.compileVariant != nil {
-				env := Environment{s: &e.frame.ifEnv}
-
-				for suffix := range strings.FieldsSeq(env.expand(env.string(envCppProtoSuffixes))) {
-					e.prodVFS = append(e.prodVFS, build(base, suffix))
-				}
-			} else {
-				e.prodVFS = append(e.prodVFS, build(base, ".pb.h"), build(base, ".pb.cc"))
-			}
+			e.prodVFS = append(e.prodVFS, build(base, ".pb.h"), build(base, ".pb.cc"))
 
 			if !protoTransitiveHeadersEnabled(d) {
 				e.prodVFS = append(e.prodVFS, build(base, ".deps.pb.h"))

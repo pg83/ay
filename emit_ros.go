@@ -317,7 +317,7 @@ func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit fu
 		expansion.outputs, expansion.includes = scratch.outputs[:0], scratch.includes[:0]
 		expansion.attributes, expansion.cwd = scratch.attrs[:0], 0
 		expansion.kv, expansion.exts, expansion.resources = KV{}, expansion.exts[:0], expansion.resources[:0]
-		argv := scope.appendMacroCommand(scratch.words[:0], command, conf.alias(internStr(name)), args, name)
+		argv := scope.appendMacroCommand(scratch.words[:0], command, args, name)
 		if !plan {
 			expansion.endCommand()
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"path"
 	"slices"
 	"strings"
 )
@@ -119,6 +120,63 @@ func (e *EmitContext) collectCompileVariant(frame *ModuleFrame, variant *confMod
 	d := collectModuleInto(ctx, instance, moduleStmts(ctx, instance.Path.relString()), env, func(Warn) {}, &frame.d, nil)
 
 	return newEmitContextIn(frame, ctx, instance, d, nil)
+}
+
+// Match the sibling's automatic source outputs to the producers already
+// registered for the makefile. An explicit SRCS can also name those outputs.
+func (e *EmitContext) configuredSourceAutoOutputs(meta SrcMeta) ([]VFS, bool) {
+	conf := e.instance.Platform.conf
+	source := e.sourceForEmission(meta).relString()
+	name := "_SRC:" + strings.TrimPrefix(path.Ext(source), ".")
+	command := conf.program.commands[name]
+	if command == nil || command.cmd == "" {
+		return nil, false
+	}
+
+	var args [12]ANY
+	var locals [24]confMacroBinding
+	bindings := BumpAllocator[confMacroBinding]{chunk: locals[:]}
+	start := len(e.prodVFS)
+	module, sourceDir := e.instance.Path.relString(), pathDir(source)
+	scope := commandBindings{
+		conf: conf, env: Environment{s: &e.frame.ifEnv}, planning: true, discardArgs: true,
+		effects: &commandEffects{bindings: &bindings, attribute: func(flags macroFlags, _, value ANY) ANY {
+			if flags&modOutput == 0 || flags&(modNoAuto|modTmp) != 0 || value == strEmpty.any() {
+				return value
+			}
+			name := value.string()
+			rooted, isRooted := moduleRootedVFS(module, name)
+			var rel STR
+			switch {
+			case flags&modModLocal != 0:
+				if isRooted {
+					name = rooted.relString()
+				}
+				rel = interned(cleanRel(joinRel(module+"/_l_", name)))
+			case isRooted:
+				rel = rooted.rel()
+			default:
+				dir := module
+				switch {
+				case flags&modNoRel != 0:
+					dir = sourceDir
+				case flags&modToBinDir == 0 && sourceDir != module:
+					dir = joinRel(module, pathDir(composeSrcDirOutputRel(module, source)))
+				}
+				if pathIsClean(name) {
+					rel = internedPrefixedJoined("", dir, name)
+				} else {
+					rel = interned(cleanRel(joinRel(dir, name)))
+				}
+			}
+			if rel != 0 && e.codegen.lookup(rel.build()) != nil {
+				e.prodVFS = append(e.prodVFS, rel.build())
+			}
+			return value
+		}},
+	}
+	scope.appendMacroCommand(nil, command, append(append(args[:0], internAny(path.Base(source))), meta.Compile.CFlags...), name)
+	return e.prodVFSTake(start), true
 }
 
 func (e *EmitContext) emitSharedVariantCC(variant confCompileSibling, candidates []sharedCCCandidate) (commonBound int) {

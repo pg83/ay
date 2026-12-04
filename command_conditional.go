@@ -314,7 +314,7 @@ type commandBindings struct {
 	conf       *Conf
 	effects    *commandEffects
 	depth      int
-	// Planning resolves input candidates while their producers are unavailable.
+	// Planning visits inputs or outputs without materializing the command.
 	// Nested call arguments still need values to bind the selected command.
 	planning    bool
 	discardArgs bool
@@ -535,23 +535,24 @@ func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 	argScope.discardArgs = false
 	args := argScope.appendArgs(scratch[:0], call.args)
 	name := internStr(call.name)
-	macro := program.macros[name]
 	command := program.commands[call.name]
 
 	if len(args) > 0 && program.specializations[name][args[0]] != 0 {
 		command = program.commands[call.name+":"+args[0].string()]
+		args = args[1:]
 	}
 
-	if macro == nil || command == nil {
+	if command == nil || command.macro == nil {
 		throwFmt("unknown configured command %s", call.name)
 	}
 
-	return b.appendMacroCommand(out, command, macro, args, call.name)
+	return b.appendMacroCommand(out, command, args, call.name)
 }
 
-func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, macro *ConfMacro, args []ANY, name string) []ANY {
+func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, args []ANY, name string) []ANY {
 	b = b.nested()
 	body := b.conf.state.structuredMacroBody(command)
+	macro := command.macro
 	if macro == nil {
 		return b.appendArgs(out, body)
 	}
@@ -595,7 +596,8 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, mac
 func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	flags := ref.flags
 	attributes := b.effects != nil && b.effects.attribute != nil
-	if b.discardArgs && flags != 0 && flags&(modInput|modOutput) == 0 {
+	expandValue := b.conf != nil && !ref.raw && flags&^modHide == 0
+	if b.discardArgs && flags != 0 && !expandValue && flags&modOutput == 0 && (b.resolve == nil || flags&modInput == 0) {
 		return out
 	}
 	if flags&(modEnv|modKeyValue|modRequirements) != 0 {
@@ -610,13 +612,14 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		return out
 	}
 
-	if flags&modHide != 0 && flags&(modInput|modTool) == 0 && (!attributes || flags&(modCwd|modOutput|modOutputInclude) == 0) {
+	if flags&modHide != 0 && !expandValue && flags&(modInput|modTool) == 0 && (!attributes || flags&(modCwd|modOutput|modOutputInclude) == 0) {
 		return out
 	}
 
 	var values macroValues
 
-	if b.conf != nil && flags == 0 && !ref.raw {
+	if expandValue {
+		b.discardArgs = b.discardArgs || flags&modHide != 0
 		values = b.value(ref)
 
 		if values.one && values.vfs == 0 {
@@ -646,7 +649,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		}
 	}
 
-	if values.count() == 0 || b.discardArgs && flags == 0 {
+	if values.count() == 0 || b.discardArgs && expandValue {
 		return out
 	}
 
