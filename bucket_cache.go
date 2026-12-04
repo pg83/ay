@@ -239,19 +239,40 @@ func (c *BucketCache) spliceBucketSlow(seen *IdSet, bucket []VFS) {
 	r := closureBucketIndex(bucket[0])
 	dst := c.scratch[r]
 
-	for _, v := range bucket {
-		id := v.strID()
-		cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
+	// Share the loop overhead across entries, most of which are already visited.
+	const groupSize = 8
+	end := len(bucket) &^ (groupSize - 1)
+	data := unsafe.Pointer(unsafe.SliceData(bucket))
 
-		if *cell == epoch {
-			continue
-		}
+	for i := 0; i < end; i += groupSize {
+		group := (*[groupSize]VFS)(unsafe.Add(data, uintptr(i)*unsafe.Sizeof(VFS(0))))
+		dst = spliceBucketVFS(gen, epoch, dst, group[0])
+		dst = spliceBucketVFS(gen, epoch, dst, group[1])
+		dst = spliceBucketVFS(gen, epoch, dst, group[2])
+		dst = spliceBucketVFS(gen, epoch, dst, group[3])
+		dst = spliceBucketVFS(gen, epoch, dst, group[4])
+		dst = spliceBucketVFS(gen, epoch, dst, group[5])
+		dst = spliceBucketVFS(gen, epoch, dst, group[6])
+		dst = spliceBucketVFS(gen, epoch, dst, group[7])
+	}
 
+	for _, v := range bucket[end:] {
+		dst = spliceBucketVFS(gen, epoch, dst, v)
+	}
+
+	c.scratch[r] = dst
+}
+
+func spliceBucketVFS(gen *uint16, epoch uint16, dst []VFS, v VFS) []VFS {
+	id := v.strID()
+	cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
+
+	if *cell != epoch {
 		*cell = epoch
 		dst = append(dst, v)
 	}
 
-	c.scratch[r] = dst
+	return dst
 }
 
 func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
