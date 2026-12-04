@@ -70,6 +70,11 @@ END()
         javacs = [arg for cmd in jar["cmds"] for arg in cmd["cmd_args"] if arg.endswith("/bin/javac")]
         self.assertEqual(javacs, [self.resource(graph, "JDK21") + "/bin/javac"])
 
+    def assert_global_resources(self, graph, args, resources):
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--global-resource"], sorted(
+            f"{name}_RESOURCE_GLOBAL::{self.resource(graph, name)}" for name in resources
+        ))
+
     def assert_style(self, graph, selected, *peers, directory="", system_jdk=None):
         project = f"{self.project_name}/{directory}".rstrip("/")
         build = f"{self.build_root}/{project}"
@@ -100,9 +105,7 @@ END()
         for name in peers:
             resources += [name, "WITH_" + name]
         with self.subTest(check="peer resources"):
-            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--global-resource"], sorted(
-                f"{name}_RESOURCE_GLOBAL::{self.resource(graph, name)}" for name in resources
-            ))
+            self.assert_global_resources(graph, args, resources)
 
         with self.subTest(check="runtime dependencies"):
             self.assertCountEqual(node["inputs"], [srclist, f"{self.source_root}/{project}", migrations])
@@ -111,6 +114,77 @@ END()
                 expected += [(self.resource(graph, name),) for name in resources]
             outputs = {dep["uid"]: tuple(dep["outputs"]) for dep in graph["graph"]}
             self.assertCountEqual([outputs[uid] for uid in node["deps"]], expected)
+
+    def generator(self):
+        self.write("generator/ya.make", "JAVA_LIBRARY(generator)\nJDK_VERSION(11)\nNO_LINT()\nJAVA_SRCS(Generator.java)\nEND()\n")
+        self.write("generator/Generator.java", "public class Generator {}\n")
+
+    def generated_library(self, directory, before, after):
+        self.write(f"{directory}/ya.make", f"""JAVA_LIBRARY(answer)
+{before}RUN_JAVA_PROGRAM(Generator CLASSPATH {self.project_name}/generator OUT Generated.java)
+JAVA_SRCS(Generated.java)
+CHECK_JAVA_DEPS(yes)
+{after}END()
+""")
+
+    def assert_generated_suites(self, graph, directory, version, latest, *extra_resources):
+        project = f"{self.project_name}/{directory}"
+        resources = {"JDK_DEFAULT", "WITH_JDK", "YMAKE_PYTHON3", *extra_resources}
+        for jdk in (version, latest):
+            resources.update((f"JDK{jdk}", f"WITH_JDK{jdk}"))
+        for suite, command in (
+            ("java_style", "run_javastyle"),
+            (f"{self.project_name}-{directory}-dependencies", "run_classpath_clash"),
+        ):
+            with self.subTest(module=directory, suite=suite):
+                node = self.producer(graph, f"{self.build_root}/{project}/test-results/{suite}/meta.json")
+                commands = [cmd["cmd_args"] for cmd in node["cmds"] if command in cmd["cmd_args"]]
+                self.assertEqual(len(commands), 1)
+                args = commands[0]
+                self.assert_global_resources(graph, args, resources)
+                if command == "run_javastyle":
+                    self.assertEqual(args[args.index("--java") + 1], self.resource(graph, f"JDK{latest}") + "/bin/java")
+
+    def test_java_checks_use_the_final_generator_jdk_peers(self):
+        latest = re.search(LATEST_VERSION, (self.root / JAVA_CONF).read_text())[1]
+        self.write("ya.make", "RECURSE(early late explicit declared)\n")
+        self.write("runtime.inc", "DEFAULT_JDK_VERSION(21)\n")
+        self.generator()
+        include = f"INCLUDE(${{ARCADIA_ROOT}}/{self.project_name}/runtime.inc)\n"
+        self.generated_library("early", include, "")
+        self.generated_library("late", "", include)
+        self.generated_library("explicit", "", "JDK_VERSION(22)\n")
+        self.generated_library("declared", "PEERDIR(build/platform/java/jdk/jdk17)\n", include)
+
+        graph = self.graph_with_style()
+        self.producer(graph, f"{self.build_root}/{self.project_name}/generator/generator.jar")
+        self.assert_generated_suites(graph, "early", "21", latest)
+        self.assert_generated_suites(graph, "late", "21", latest)
+        self.assert_generated_suites(graph, "explicit", "22", latest)
+        self.assert_generated_suites(graph, "declared", "21", latest, "JDK17", "WITH_JDK17")
+
+    def test_java_checks_use_the_configured_generator_peer_with_legacy_style_jdk(self):
+        self.configure_latest("26")
+        config = (self.root / JAVA_CONF).read_text()
+        start = config.index("macro _DO_2_RUN_JAR_PROGRAM(")
+        command = config.index("\n    .PEERDIR=", start)
+        end = config.index("\n", command + 1)
+        self.write_tree(JAVA_CONF, config[:start] + "AY_GENERATOR_PEER=\n" + config[start:end] + " $AY_GENERATOR_PEER" + config[end:])
+        self.write("ya.make", "RECURSE(client)\n")
+        self.generator()
+        for directory in ("initial", "selected"):
+            self.write(f"{directory}/ya.make", f"""RESOURCES_LIBRARY()
+DECLARE_EXTERNAL_RESOURCE(GENERATOR_{directory.upper()} sbr:12507891)
+END()
+""")
+        self.generated_library(
+            "client",
+            f"SET(AY_GENERATOR_PEER {self.project_name}/initial)\n",
+            f"DEFAULT_JDK_VERSION(21)\nSET(AY_GENERATOR_PEER {self.project_name}/selected)\n",
+        )
+
+        graph = self.graph_with_style()
+        self.assert_generated_suites(graph, "client", "21", "26", "GENERATOR_SELECTED")
 
     def test_active_configuration(self):
         version = re.search(LATEST_VERSION, (self.root / JAVA_CONF).read_text())[1]
