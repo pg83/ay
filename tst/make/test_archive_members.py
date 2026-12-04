@@ -167,7 +167,8 @@ SRCS(value.cpp)""")
         self.assertCountEqual(standalone["outputs"], self.paths("standalone.pyplugin", "standalone.a"))
         self.assertIn(standalone["uid"], graph["result"])
 
-    def test_resource_extension_is_routed_by_output_scope(self):
+    def resource_output_graph(self, extensions):
+        self.module_extensions(extensions, ".o")
         self.generator()
         self.sources("value.cpp")
         self.library("""SRCS(value.cpp)
@@ -175,13 +176,27 @@ RUN_PYTHON3(generate.py OUT local.pyres local.o local.a OUT_NOAUTO quiet.pyres O
 RUN_PYTHON3(generate.py OUT_GLOBAL standalone.pyres)""")
         graph = self.graph(LINUX)
 
+        self.assert_archive(graph, "libanswer.global.a", self.paths("global.o"), ("local.pyres",),
+                            self.paths("local.pyres"))
+        self.assertCountEqual(self.node(graph, "local.pyres")["outputs"], self.paths(
+            "local.pyres", "local.o", "local.a", "quiet.pyres", "forwarded.pyres", "global.o", "global.a"))
+        return graph
+
+    def test_resource_extension_is_routed_by_output_scope(self):
+        graph = self.resource_output_graph(".o .a .pyres")
         self.assert_archive(graph, "libanswer.a",
                             self.paths("local.pyres", "local.o", "local.a", "quiet.pyres", "value.cpp.o"),
                             ("local.pyres", "value.cpp.o"))
-        self.assert_archive(graph, "libanswer.global.a", self.paths("global.o"), ("local.pyres",),
-                            self.paths("local.pyres"))
         standalone = self.node(graph, "standalone.pyres")
+        self.assertEqual(standalone["outputs"], self.paths("standalone.pyres"))
         self.assertIn(standalone["uid"], graph["result"])
+
+    def test_resource_outputs_without_a_configured_archive_extension(self):
+        graph = self.resource_output_graph(".o .a")
+        self.assert_archive(graph, "libanswer.a", self.paths("local.o", "local.a", "value.cpp.o"),
+                            ("local.pyres", "value.cpp.o"), self.paths("local.pyres"))
+        standalone, = self.paths("standalone.pyres")
+        self.assertTrue(all(standalone not in node["outputs"] for node in graph["graph"]))
 
     def test_configured_output_modifiers_control_the_action_queue(self):
         conf = "build/ymake.core.conf"
