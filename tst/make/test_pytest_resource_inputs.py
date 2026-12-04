@@ -108,7 +108,7 @@ class PytestResourceInputsTest(MakeTest):
         self.assertIn(obj["outputs"][0], link["inputs"])
         self.assertIn(obj["uid"], link["deps"])
 
-    def assert_objcopy_payload(self, graph, producer, payload, *, companion=()):
+    def assert_objcopy_payload(self, graph, producer, payload, *, companion=(), other_producers=()):
         paths = [path for path, _ in payload]
         keys = [f"resfs/file/py/__tests__/{module}.py{REWRITTEN}" for _, module in payload]
         records = [f"resfs/src/{key}={path.split('/', 1)[1]}" for path, key in zip(paths, keys)]
@@ -124,8 +124,10 @@ class PytestResourceInputsTest(MakeTest):
         self.assertEqual(args[args.index("--inputs"):], ["--inputs", *paths, "--keys", *encoded, "--kvs", *records])
         self.assertCountEqual(consumer["inputs"], [RESCOMPILER, RESCOMPRESSOR, OBJCOPY,
                                                    *dict.fromkeys(paths), *companion])
-        self.assert_deps(graph, consumer, RESCOMPILER, RESCOMPRESSOR, *producer["outputs"])
+        outputs = [output for dep in (producer, *other_producers) for output in dep["outputs"]]
+        self.assert_deps(graph, consumer, RESCOMPILER, RESCOMPRESSOR, *outputs)
         self.assert_linked_resource(graph, consumer)
+        return consumer
 
     def test_objcopy_stages_the_first_output_of_the_rewrite_group(self):
         graph = self.rewrite_graph(TEST_SOURCE, CONFTEST)
@@ -203,6 +205,8 @@ class PytestResourceInputsTest(MakeTest):
                         finished, = [event for event in events if event["type"] == "finished"]
                         self.assertEqual(finished["category"], "configure_error")
                         self.assertEqual(finished["exit_code"], result.returncode)
+                    else:
+                        self.assertIn(duplicate + ": _PY3_ASSERT_REWRITE", stderr)
                     if keep or self.backend == "ya":
                         self.assertIn(f"cannot find source file: {missing}", stderr)
                     if not keep:
@@ -217,6 +221,78 @@ class PytestResourceInputsTest(MakeTest):
                     if alias == "zzz":
                         payload.reverse()
                     self.assert_objcopy_payload(graph, producer, payload, companion=producer["outputs"][:1])
+
+    def test_resource_from_a_rejected_rewrite_uses_the_later_secondary_output(self):
+        self.require_rewrite()
+        self.write("ya.make", """\
+PY3TEST()
+TEST_SRCS(shared.py=__tests__.old)
+TEST_SRCS(shared.py=__tests__.zzz test_value.py)
+RUN_PYTHON3(generate.py OUT_NOAUTO primary.bin test_value.py.yapyc3ar)
+END()
+""")
+        for path in ("shared.py", "test_value.py", "generate.py"):
+            self.write(path, "assert True\n")
+        result = self.make("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes",
+                           "-DPY3_RESFS_PACK_GROUP=1024", "-k")
+        stderr = plain_stderr(result)
+        self.assertIn(f"$B/{PROJECT}/shared.py.yapyc3ar was already added in this project", stderr)
+        self.assertNotIn("cannot find source file", stderr)
+        graph = self.read_graph(result)
+        shared = self.node(graph, "shared.py.yapyc3ar")
+        later = self.node(graph, "test_value.py.yapyc3ar")
+        primary, archive = later["outputs"]
+        self.assertEqual((primary, archive), (BUILD + "primary.bin", BUILD + "test_value.py.yapyc3ar"))
+        self.assertEqual(later["inputs"], [SOURCE + "generate.py"])
+        self.assert_objcopy_payload(graph, shared, [(archive, "test_value"), (shared["outputs"][0], "zzz")],
+                                    companion=[primary], other_producers=[later])
+
+    def test_rewrite_resource_resolves_the_operand_with_its_declared_root(self):
+        self.require_rewrite()
+        self.write("ya.make", """\
+PY3TEST()
+TEST_SRCS(shared.py=__tests__.a ${CURDIR}/shared.py=__tests__.b ${BINDIR}/generated.py=__tests__.c)
+COPY_FILE(template.py generated.py)
+END()
+""")
+        for path in ("shared.py", "template.py"):
+            self.write(path, "assert True\n")
+        flags = ("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
+        relative = self.archive("shared.py", REWRITTEN).removeprefix(BUILD)
+        rooted = f"$S/{PROJECT}/{relative}"
+        result = self.make(*flags)
+        self.assertEqual(result.returncode, 1, plain_stderr(result))
+        self.assertIn(f"cannot find source file: {rooted}", plain_stderr(result))
+        self.assertEqual(result.stdout, "")
+
+        resource_outputs = []
+        for exists in (False, True):
+            with self.subTest(source_archive_exists=exists):
+                if exists:
+                    self.write(relative, "source archive\n")
+                result = self.make(*flags, *([] if exists else ["-k"]))
+                stderr = plain_stderr(result)
+                if exists:
+                    self.assertNotIn("cannot find source file", stderr)
+                else:
+                    self.assertIn(f"File location still unknown: $U/{rooted}", stderr)
+                graph = self.read_graph(result)
+                producer = self.node(graph, "shared.py.yapyc3ar")
+                main, source_rooted, build_rooted = producer["outputs"]
+                self.assertEqual([main, source_rooted, build_rooted], [
+                    BUILD + "shared.py.yapyc3ar", BUILD + relative, self.archive("generated.py", REWRITTEN),
+                ])
+                names = [f"{PROJECT}/shared.py-", f"{PROJECT}/shared.py-", f"{PROJECT}/generated.py-"]
+                sources = [SOURCE + "shared.py", SOURCE + "shared.py", BUILD + "generated.py"]
+                self.assertEqual(self.args(producer), [REWRITER, "--ya-start-command-file", *names, *sources,
+                                                       main, source_rooted, build_rooted, "--ya-end-command-file"])
+                self.assertCountEqual(producer["inputs"], [REWRITER, *dict.fromkeys(sources)])
+                self.assert_deps(graph, producer, REWRITER, BUILD + "generated.py")
+                resource = self.assert_objcopy_payload(
+                    graph, producer, [(main, "a"), (SOURCE + (relative if exists else rooted), "b"), (build_rooted, "c")],
+                )
+                resource_outputs.append(resource["outputs"])
+        self.assertEqual(*resource_outputs)
 
     def assert_bytecode_resources(self, graph):
         for source, raw in ((CONFTEST, True), (TEST_SOURCE, False)):
