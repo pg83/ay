@@ -587,10 +587,16 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 		generatorRefs = toolRefs
 	}
 
-	var existingSource VFS
+	input := InputSpec{root: closure.self}
 
 	if ps.Existing {
-		existingSource = ps.Path
+		input.existingSource = ps.Path
+	}
+
+	// A grouped producer's main output is a direct input alongside the
+	// generated Python source. Keep the include closure scoped to the source.
+	if input.root == 0 {
+		input.roots = nodeInputs[1:]
 	}
 
 	node := NodeSpec{Node: Node{Platform: instance.Platform,
@@ -599,7 +605,7 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 		KV:             &pyCodegenKV,
 		Extra:          na.selectivePyExtra(ps.Selective && e.d.pyResfs.selectiveBytecode),
 		ForeignDepRefs: toolRefs,
-		Resources:      tool.resources}, input: InputSpec{roots: nodeInputs[1:], root: closure.self, existingSource: existingSource},
+		Resources:      tool.resources}, input: input,
 	}
 
 	pyRef := e.emitNode(node)
