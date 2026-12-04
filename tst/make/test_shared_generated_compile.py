@@ -99,6 +99,35 @@ END()
         self.write("ya.make", "RECURSE(excluded)\n")
         self.assert_copy_scope(self.graph(), "excluded", False)
 
+    def test_rejected_action_does_not_own_the_shared_compile(self):
+        self.require_cow()
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    COPY_FILE(source.tmpl shared.cpp AUTO)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == CPP_COW_PROTO)
+    COPY_FILE(stamp.txt stamp.out)
+    RUN_PYTHON3(generate.py OUT shared.cpp stamp.out)
+    CFLAGS(-DCOW_OWNER)
+ENDIF()
+END()
+""")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        self.write("source.tmpl", "int answer() { return 42; }\n")
+        self.write("stamp.txt", "stamp\n")
+        self.write("generate.py", "raise AssertionError('the conflicting action must be skipped')\n")
+        graph = self.graph("-k", "--ignore-nodes-exit-code")
+        source = self.node(graph, "shared.cpp")
+        compiled = self.node(graph, "shared.cpp.o")
+        self.assertIn(source["uid"], compiled["deps"])
+        owners = [arg for cmd in compiled["cmds"] for arg in cmd["cmd_args"]
+                  if arg in {"-DNATIVE_OWNER", "-DCOW_OWNER"}]
+        self.assertEqual(owners, ["-DNATIVE_OWNER"])
+
     def test_shared_compile_uses_the_declaring_variant_wrapper_and_hidden_input(self):
         self.require_cow()
         config = "build/internal/conf/project_specific/apphost.conf"
