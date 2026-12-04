@@ -1,5 +1,5 @@
-from tst.make import test_python_resource_peers as resource_peers
-from tst.make.lib import MakeTest, PROJECT
+from tst.make import test_python_resfs as resfs, test_python_resource_peers as resource_peers
+from tst.make.lib import PROJECT
 
 
 EXTERNAL = "ENABLE(EXTERNAL_PY_FILES)\n"
@@ -21,7 +21,7 @@ def namespace_records(args):
     ]
 
 
-class PythonResourceEligibilityTest(MakeTest):
+class PythonResourceEligibilityTest(resfs.PythonResfsGraphTest):
     def write_extension(self, target, sources, setup=""):
         self.write(f"{target}/ya.make", f"""PY23_LIBRARY()
 NO_PYTHON_INCLUDES()
@@ -118,9 +118,16 @@ END()
                     generated = f"$(B)/{PROJECT}/{target}/generated.py"
                     records = [file_record(target, "module.py")] if has_source else []
                     if static:
+                        module = f"{PROJECT}/{target}"
+                        path = f"{module}/generated.py"
+                        items = [(path + "-", "py/example/generated.py", "generated.py")]
+                        pack_records = [self.namespace_record(module, "example.")] if has_source else []
                         payload = self.assert_pack_input(nodes, generated, "py/example/generated.py")
+                        self.assert_pack(payload, self.pack_path([], items, pack_records, module),
+                                         [], items, [generated], [path], pack_records)
                     else:
                         payload, compiled = self.assert_legacy_payload(graph, nodes, target, "generated.py", generated)
+                        self.assertIn("generated.py-", self.command_args(compiled))
                         self.assertIn(copied["uid"], compiled["deps"])
                         records.extend(file_record(target, name) for name in ("generated.py", "generated.py.yapyc3"))
                     self.assertIn(copied["uid"], payload["deps"])

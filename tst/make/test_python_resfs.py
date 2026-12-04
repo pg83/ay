@@ -5,23 +5,7 @@ import re
 from tst.make.lib import MakeTest, PROJECT
 
 
-class PythonResfsTest(MakeTest):
-    def setUp(self):
-        super().setUp()
-        if "macro _PY3_RESFS_PACK_SELECTIVE(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
-        self.write("empty.policy", "")
-        self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/empty.policy\n")
-
-    def python_graph(self, *flags):
-        return self.graph("--target-platform=default-linux-x86_64", "-k", *flags)
-
-    def selective_graph(self, *flags):
-        # A separate target keeps the graph available even if a backend rejects the modifier.
-        self.write("control/ya.make", "LIBRARY(control)\nSRCS(control.cpp)\nEND()\n")
-        self.write("control/control.cpp", "int answer() { return 42; }\n")
-        return self.python_graph(f"{PROJECT}/control", *flags)
-
+class PythonResfsGraphTest(MakeTest):
     def packs(self, graph):
         return {
             output: node
@@ -41,9 +25,9 @@ class PythonResfsTest(MakeTest):
         record = f"{path}={namespaces}"
         return f"py/namespace/{hashlib.md5(record.encode()).hexdigest()}/{record}"
 
-    def pack_path(self, flags, items, records):
+    def pack_path(self, flags, items, records, module=PROJECT):
         digest = hashlib.md5(json.dumps([flags, items, records]).encode()).hexdigest()[:16]
-        return f"$(B)/{PROJECT}/pyres_{digest}.pyres"
+        return f"$(B)/{module}/pyres_{digest}.pyres"
 
     def assert_pack(self, node, output, flags, items, inputs, paths, records, selective=False):
         self.assertEqual(node["outputs"], [output])
@@ -60,6 +44,111 @@ class PythonResfsTest(MakeTest):
             "--srcpath", *paths,
             *("--kv=" + record for record in records), "--ya-end-command-file",
         ])
+
+
+class PythonResfsPathsTest(PythonResfsGraphTest):
+    def setUp(self):
+        super().setUp()
+        if "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
+            self.skipTest("the build configuration predates static Python resource packs")
+
+    def python_graph(self, *targets):
+        self.write("ya.make", f"RECURSE({' '.join(targets)})\n")
+        return self.graph("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
+
+    def assert_generated_pack(self, graph, target, items, paths, records=()):
+        module = f"{PROJECT}/{target}"
+        packs = [node for output, node in self.packs(graph).items() if output.rsplit("/", 1)[0] == f"$(B)/{module}"]
+        self.assertEqual(len(packs), 1)
+        pack, = packs
+        self.assert_pack(pack, self.pack_path([], items, records, module), [], items,
+                         [f"$(B)/{path}" for path in paths], paths, records)
+        for path in paths:
+            self.assertIn(self.node(graph, path.removeprefix(f"{PROJECT}/"))["uid"], pack["deps"])
+
+    def test_explicit_and_unqualified_paths_in_generated_packs(self):
+        cases = {
+            "single": ("PY3_LIBRARY", "", False),
+            "shared": ("PY23_LIBRARY", "", True),
+            "selected": ("PY23_LIBRARY", "ONLY_TAGS(PY3)\n", False),
+        }
+        for target, (kind, tags, _) in cases.items():
+            module = f"{PROJECT}/{target}"
+            self.write(f"{target}/ya.make", f"""{kind}()
+{tags}PY_SRCS(TOP_LEVEL local.py ${{BINDIR}}/./direct.py=direct ${{ARCADIA_BUILD_ROOT}}/{module}/./rooted.py=rooted)
+COPY_FILE(template.py local.py)
+COPY_FILE(template.py direct.py)
+COPY_FILE(template.py rooted.py)
+END()
+""")
+            self.write(f"{target}/template.py", "VALUE = 42\n")
+
+        graph = self.python_graph(*cases)
+        for target, (_, _, registered) in cases.items():
+            with self.subTest(target=target):
+                module = f"{PROJECT}/{target}"
+                rooted = "rooted.py" if registered else "./rooted.py"
+                items = [
+                    (f"{module}/./direct.py-", "py/direct.py", "${BINDIR}/./direct.py"),
+                    (f"{module}/local.py-" if registered else "local.py-", "py/local.py", "local.py"),
+                    (f"{module}/{rooted}-", "py/rooted.py", f"${{ARCADIA_BUILD_ROOT}}/{module}/./rooted.py"),
+                ]
+                self.assert_generated_pack(graph, target, items, [f"{module}/{name}.py" for name in ("direct", "local", "rooted")])
+
+    def test_search_dirs_for_pack_names_use_the_plugin_resolution(self):
+        for target in ("first", "last"):
+            producer = f"{target}/producer"
+            consumer = f"{target}/consumer"
+            self.write(f"{producer}/ya.make", "PY3_LIBRARY()\nCOPY_FILE(template.py gen/module.py)\nEND()\n")
+            self.write(f"{producer}/template.py", "VALUE = 17\n")
+            self.write(f"{consumer}/ya.make", f"""PY3_LIBRARY()
+PEERDIR({PROJECT}/{producer})
+SRCDIR(${{ARCADIA_BUILD_ROOT}}/{PROJECT}/{producer}/gen {PROJECT}/{consumer}/src)
+PY_SRCS(NAMESPACE sample module.py)
+END()
+""")
+            self.write(f"{consumer}/src/module.py", "VALUE = 42\n")
+
+        graph = self.python_graph("first/producer", "first/consumer", "last/consumer", "last/producer")
+        for target, already_registered in (("first", True), ("last", False)):
+            with self.subTest(target=target):
+                path = f"{PROJECT}/{target}/producer/gen/module.py"
+                source_dir = f"{PROJECT}/{target}/consumer/src"
+                source_name = path if already_registered else f"{source_dir}/module.py"
+                self.assert_generated_pack(
+                    graph, f"{target}/consumer", [(source_name + "-", "py/sample/module.py", "module.py")], [path],
+                    [] if already_registered else [self.namespace_record(source_dir, "sample.")],
+                )
+
+    def test_build_root_lookup_accepts_a_root_relative_generated_name(self):
+        module = f"{PROJECT}/lib"
+        source = f"{module}/generated.py"
+        self.write("lib/ya.make", f"""PY3_LIBRARY()
+COPY_FILE(template.py generated.py)
+PY_SRCS({source}=generated)
+END()
+""")
+        self.write("lib/template.py", "VALUE = 42\n")
+        graph = self.python_graph("lib")
+        self.assert_generated_pack(graph, "lib", [(source + "-", "py/generated.py", source)], [source])
+
+
+class PythonResfsTest(PythonResfsGraphTest):
+    def setUp(self):
+        super().setUp()
+        if "macro _PY3_RESFS_PACK_SELECTIVE(" not in (self.root / "build/ymake.core.conf").read_text():
+            self.skipTest("the build configuration predates static Python resource packs")
+        self.write("empty.policy", "")
+        self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/empty.policy\n")
+
+    def python_graph(self, *flags):
+        return self.graph("--target-platform=default-linux-x86_64", "-k", *flags)
+
+    def selective_graph(self, *flags):
+        # A separate target keeps the graph available even if a backend rejects the modifier.
+        self.write("control/ya.make", "LIBRARY(control)\nSRCS(control.cpp)\nEND()\n")
+        self.write("control/control.cpp", "int answer() { return 42; }\n")
+        return self.python_graph(f"{PROJECT}/control", *flags)
 
     def test_default_packs_use_resource_order_and_content_boundaries(self):
         self.write("ya.make", f"""PY3_LIBRARY()
