@@ -165,7 +165,6 @@ var handledMacroTokens = map[TOK]bool{
 	tokSrcCSse41:                            true,
 	tokSrcCSsse3:                            true,
 	tokSrcCXop:                              true,
-	tokStyleCpp:                             true,
 	tokStyleDetekt:                          true,
 	tokStyleJSON:                            true,
 	tokStylePython:                          true,

@@ -529,7 +529,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 			switch v.Name {
 			case tokAddCppLinterCheck:
-				d.collectCPPStyle(ctx.fs, jm.dir, stmt.Args, env)
+				d.collectCPPStyle(ctx, jm.dir, stmt.Args, env)
 
 				continue
 			case tokStyleJSON, tokStyleYAML, tokStyleYAMLConf, tokStyleYQL:

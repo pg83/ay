@@ -13,7 +13,7 @@ func cppStyleDisabled(env Environment) bool {
 	return noLint == "none" || noLint == "none_internal" || env.bool(envCppAnalysisMode)
 }
 
-func (d *ModuleData) collectCPPStyle(fs *Tree, project string, args []ANY, env Environment, onWarn func(Warn)) {
+func (d *ModuleData) collectCPPStyle(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) {
 	env.setBool(envUseAllSrcs, true)
 	d.headers(fs, project, []ANY{str4.any()}, onWarn)
 
@@ -21,38 +21,41 @@ func (d *ModuleData) collectCPPStyle(fs *Tree, project string, args []ANY, env E
 		return
 	}
 
-	check := cppStyleCheck(args, env)
-	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
-
-	for _, resource := range definition.resources {
+	check, resources := cppStyleCheck(fs, autoincludes, project, args, env, onWarn)
+	for _, resource := range resources {
 		d.peerdirs = append(d.peerdirs, resource.peer.any())
 	}
 
-	d.configurationDepends = append(d.configurationDepends, check.Depends...)
-	d.styleChecks = append(d.styleChecks, check)
+	if check.Name != 0 {
+		d.configurationDepends = append(d.configurationDepends, check.Depends...)
+		d.styleChecks = append(d.styleChecks, check)
+	}
 }
 
-func (d *JavaData) collectCPPStyle(fs *Tree, dir string, args []ANY, env Environment) {
+func (d *JavaData) collectCPPStyle(ctx *GenCtx, dir string, args []ANY, env Environment) {
 	if d.noLint == "none" || cppStyleDisabled(env) {
 		return
 	}
 
-	check := cppStyleCheck(args, env)
-	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
-
-	for _, resource := range definition.resources {
+	check, resources := cppStyleCheck(ctx.fs, ctx.autoincludeIdx, dir, args, env, ctx.onWarn)
+	for _, resource := range resources {
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: resource.peer})
 	}
 
-	for _, file := range headerFiles(fs, dir, []ANY{str4.any()}) {
-		check.Files = append(check.Files, file.source())
-	}
+	if check.Name != 0 {
+		for _, file := range headerFiles(ctx.fs, dir, []ANY{str4.any()}) {
+			check.Files = append(check.Files, file.source())
+		}
 
-	d.styleChecks = append(d.styleChecks, check)
+		d.styleChecks = append(d.styleChecks, check)
+	}
 }
 
-func cppStyleCheck(args []ANY, env Environment) StyleCheck {
-	_, fields := goMacroArgs(args, []string{"DEPENDS", "EXTRA_PARAMS"}, []string{"NAME", "WRAPPER_SCRIPT", "DEFAULT_CONFIGS", "FILE_PROCESSING_TIME", "CONFIG_TYPE"})
+func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) (StyleCheck, []cppStyleResource) {
+	fields := lintMacroArgs(args, map[string]int{
+		"NAME": 1, "WRAPPER_SCRIPT": 1, "DEFAULT_CONFIGS": 1, "FILE_PROCESSING_TIME": 1, "CONFIG_TYPE": 1,
+		"DEPENDS": -1, "EXTRA_PARAMS": -1,
+	})
 	first := func(key string) ANY {
 		if values := fields[key]; len(values) != 0 {
 			return values[0]
@@ -68,11 +71,19 @@ func cppStyleCheck(args []ANY, env Environment) StyleCheck {
 	}
 
 	check := StyleCheck{Name: name.textSTR(), CPP: true, Wrapper: wrapper.relOrSelf(),
-		ConfigMap: first("DEFAULT_CONFIGS").relOrSelf(), ConfigType: first("CONFIG_TYPE").string(),
+		ConfigMap:   first("DEFAULT_CONFIGS").relOrSelf(),
 		ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
+	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
+	if definition.unsupportedResources {
+		throwFmt("%s: unsupported LINTER_TO_GLOBAL_RESOURCES declaration for %s", lintConstantsFile.string(), check.Name.string())
+	}
+	if types := fields["CONFIG_TYPE"]; len(types) != 0 && types[0].string() != "" {
+		if message := check.cppConfigPaths(fs, autoincludes, project, env, types, definition); message != "" {
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(project), Error: message})
 
-	if check.ConfigType != "" {
-		check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
+			// The plugin registers the resource peers before creating the dart record.
+			return StyleCheck{}, definition.resources
+		}
 	}
 
 	if value := first("FILE_PROCESSING_TIME"); value != 0 {
@@ -83,7 +94,62 @@ func cppStyleCheck(args []ANY, env Environment) StyleCheck {
 		check.Depends = append(check.Depends, dependency.relOrSelf())
 	}
 
-	return check
+	return check, definition.resources
+}
+
+func (check *StyleCheck) cppConfigPaths(fs *Tree, autoincludes *AutoincludeIndex, project string, env Environment, types []ANY, definition cppStyleDefinition) string {
+	const field = ", field LINT-CONFIGS"
+	dartValueError := func(message string) string {
+		return "Invalid dart field value DartValueError(" + pyRepr(message) + ")" + field
+	}
+
+	if !slices.ContainsFunc(definition.configTypes, func(group []STR) bool {
+		return slices.EqualFunc(group, types, func(config STR, arg ANY) bool { return config == arg.textSTR() })
+	}) {
+		prefix := "Unexpected error while creating dart record "
+		if definition.configTypes == nil {
+			return prefix + "KeyError(" + pyRepr(check.Name.string()) + ")" + field
+		}
+		if definition.configTypeListError != "" {
+			return prefix + definition.configTypeListError + field
+		}
+
+		quoted := make([]string, len(types))
+		for i, arg := range types {
+			quoted[i] = pyRepr(arg.string())
+		}
+		tuple := strings.Join(quoted, ", ")
+		if len(quoted) == 1 {
+			tuple += ","
+		}
+
+		return dartValueError("Unknown " + check.Name.string() + " linter config type: (" + tuple + "). Allowed types: " + definition.configTypeList)
+	}
+
+	dir, _ := env.lookupENV(envModuleCommonConfigsDir)
+	if dir == "" && autoincludes != nil {
+		if inc, ok := autoincludes.lintersMakeIncFor(project); ok {
+			dir = path.Dir(inc.relString())
+		}
+	}
+	if dir == "" {
+		return dartValueError("Config type specifier is only allowed with autoincludes")
+	}
+
+	dir = pathAny(internStr(dir)).relOrSelf().string()
+	for i, kind := range types {
+		config := path.Join(dir, kind.string())
+		if !fs.isFilePathClean(config) {
+			return dartValueError("File not found: ")
+		}
+		if i == 0 {
+			check.Config = config
+		} else {
+			check.ExtraConfigs = append(check.ExtraConfigs, config)
+		}
+	}
+
+	return ""
 }
 
 func prepareCPPStyle(fs *Tree, check *StyleCheck, project string) {

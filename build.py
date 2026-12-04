@@ -146,6 +146,7 @@ GO_MODULE_FILES = [
     *build.glob("$(S)/*.s"),
     "$(S)/go.mod",
     "$(S)/go.sum",
+    "$(S)/cpp_style_declarations.py",
     "$(S)/go_lint_policy.py",
     "$(S)/nots_dart.py",
     "$(S)/nots_lockfile_contract.py",

@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
 	"maps"
+	"os/exec"
 	"slices"
 )
+
+//go:embed cpp_style_declarations.py
+var cppStyleAnalyzer string
 
 var (
 	lintConstantsFile  = internStr("build/plugins/lib/test_const/__init__.py")
@@ -15,26 +22,59 @@ type cppStyleResource struct {
 }
 
 type cppStyleDefinition struct {
-	resources   []cppStyleResource
-	configTypes []STR
+	resources            []cppStyleResource
+	configTypes          [][]STR
+	configTypeList       string
+	configTypeListError  string
+	unsupportedResources bool
 }
 
-var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 1, func(rel string, data [][]byte, w *FactWriter) {
-	definitions := parseCPPStyleDefinitions(rel, string(concatChunks(data)))
+func readCPPStyleDeclarations(rel string, data [][]byte, declaration string, result any) {
+	cmd := exec.Command("python3", "-IS", "-c", cppStyleAnalyzer, declaration)
+	cmd.Stdin = bytes.NewReader(concatChunks(data))
+	out, err := cmd.Output()
+	if exit, ok := err.(*exec.ExitError); ok {
+		throwFmt("%s: %s", rel, exit.Stderr)
+	}
+	throw(err)
+	throw(json.Unmarshal(out, result))
+}
+
+var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 2, func(rel string, data [][]byte, w *FactWriter) {
+	var definitions map[string]struct {
+		Resources            [][2]string
+		UnsupportedResources bool `json:"unsupported_resources"`
+		Configs              *struct {
+			Options     [][]string
+			Description string
+			JoinError   string `json:"join_error"`
+		}
+	}
+	readCPPStyleDeclarations(rel, data, "definitions", &definitions)
 
 	for _, name := range slices.Sorted(maps.Keys(definitions)) {
 		definition := definitions[name]
-		w.str(name)
-		w.int(uint32(len(definition.resources)))
-		w.int(uint32(len(definition.configTypes)))
+		w.text(name)
+		w.int(uint32(len(definition.Resources)))
+		w.flag(definition.UnsupportedResources)
 
-		for _, resource := range definition.resources {
-			w.str(resource.peer)
-			w.str(resource.global)
+		for _, resource := range definition.Resources {
+			w.text(resource[0])
+			w.text(resource[1])
 		}
 
-		for _, config := range definition.configTypes {
-			w.str(config)
+		configs := definition.Configs
+		w.flag(configs != nil)
+		if configs != nil {
+			w.text(configs.Description)
+			w.text(configs.JoinError)
+			w.int(uint32(len(configs.Options)))
+			for _, group := range configs.Options {
+				w.int(uint32(len(group)))
+				for _, config := range group {
+					w.text(config)
+				}
+			}
 		}
 	}
 }, func(r *FactReader, _ string) map[STR]cppStyleDefinition {
@@ -42,14 +82,22 @@ var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 1, func(rel strin
 
 	for r.more() {
 		name := r.str()
-		definition := cppStyleDefinition{resources: make([]cppStyleResource, r.int()), configTypes: make([]STR, r.int())}
+		definition := cppStyleDefinition{resources: make([]cppStyleResource, r.int()), unsupportedResources: r.int() != 0}
 
 		for i := range definition.resources {
 			definition.resources[i] = cppStyleResource{peer: r.str(), global: r.str()}
 		}
 
-		for i := range definition.configTypes {
-			definition.configTypes[i] = r.str()
+		if r.int() != 0 {
+			definition.configTypeList, definition.configTypeListError = r.text(), r.text()
+			definition.configTypes = make([][]STR, r.int())
+			for i := range definition.configTypes {
+				group := make([]STR, r.int())
+				for j := range group {
+					group[j] = r.str()
+				}
+				definition.configTypes[i] = group
+			}
 		}
 
 		definitions[name] = definition
@@ -58,10 +106,12 @@ var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 1, func(rel strin
 	return definitions
 })
 
-var clangFormatPathsFact = newFact("custom-clang-format-paths", 1, func(rel string, data [][]byte, w *FactWriter) {
-	declarations := readStylePythonDecls(rel, string(concatChunks(data)))
-	paths := declarations.declaration("LintExtraParams", "_CUSTOM_CLANG_FORMAT_ALLOWED_PATHS")
-	paths.sequence(func() { w.text(declarations.value(paths)) })
+var clangFormatPathsFact = newFact("custom-clang-format-paths", 2, func(rel string, data [][]byte, w *FactWriter) {
+	var paths []string
+	readCPPStyleDeclarations(rel, data, "paths", &paths)
+	for _, path := range paths {
+		w.text(path)
+	}
 }, func(r *FactReader, _ string) []string {
 	paths := make([]string, r.strs())
 
@@ -71,55 +121,3 @@ var clangFormatPathsFact = newFact("custom-clang-format-paths", 1, func(rel stri
 
 	return paths
 })
-
-func parseCPPStyleDefinitions(rel, text string) map[STR]cppStyleDefinition {
-	declarations := readStylePythonDecls(rel, text)
-	definitions := map[STR]cppStyleDefinition{}
-	resources := declarations.declaration("", "LINTER_TO_GLOBAL_RESOURCES")
-	resources.expect("{")
-	resources.items("}", func() {
-		name := internStr(declarations.value(resources))
-		resources.expect(":")
-		var definition cppStyleDefinition
-		resources.sequence(func() {
-			resources.expect("(")
-			peer := internStr(declarations.value(resources))
-			resources.expect(",")
-			global := internStr(declarations.value(resources))
-
-			if resources.text == "," {
-				resources.next()
-			}
-
-			resources.expect(")")
-			definition.resources = append(definition.resources, cppStyleResource{peer, global})
-		})
-		definitions[name] = definition
-	})
-
-	configs := declarations.declaration("", "LINTER_CONFIG_TYPES")
-	configs.expect("{")
-	configs.items("}", func() {
-		name := internStr(declarations.value(configs))
-		configs.expect(":")
-		definition := definitions[name]
-		definition.configTypes = nil
-		configs.sequence(func() {
-			var config string
-			count := 0
-
-			configs.sequence(func() {
-				config = declarations.value(configs)
-				count++
-			})
-
-			// The C++ plugin reads one CONFIG_TYPE argument.
-			if count == 1 {
-				definition.configTypes = append(definition.configTypes, internStr(config))
-			}
-		})
-		definitions[name] = definition
-	})
-
-	return definitions
-}

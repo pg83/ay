@@ -5,7 +5,7 @@ import "strings"
 func applyInlinePySrcs(fs *Tree, modulePath string, args []ANY, d *ModuleData, env Environment, onWarn func(Warn)) {
 	before := len(d.pySrcGroups)
 
-	applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: args}, d, env, onWarn)
+	applyUnknownStmt(fs, nil, modulePath, UnknownStmt{Name: tokPySrcs, Args: args}, d, env, onWarn)
 
 	for i := before; i < len(d.pySrcGroups); i++ {
 		d.pySrcGroups[i].Prio = stmtPrioDefault

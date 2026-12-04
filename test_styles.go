@@ -401,14 +401,7 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 
 func (ctx *GenCtx) resolveStyleConfig(check *StyleCheck, project string) {
 	if check.ConfigType != "" {
-		validType := false
-
-		if check.CPP {
-			definition := fact(ctx.fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
-			validType = slices.Contains(definition.configTypes, internStr(check.ConfigType))
-		} else {
-			validType = check.ConfigType == "pyproject.toml" || check.ConfigType == "ruff.toml" && check.Name == strRuff || check.ConfigType == ".yamlfmt.yml" && check.Name == strYamlfmt
-		}
+		validType := check.ConfigType == "pyproject.toml" || check.ConfigType == "ruff.toml" && check.Name == strRuff || check.ConfigType == ".yamlfmt.yml" && check.Name == strYamlfmt
 
 		if !validType {
 			throwFmt("STYLE: unknown %s config type %s", check.Name.string(), check.ConfigType)

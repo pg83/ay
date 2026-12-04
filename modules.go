@@ -1898,7 +1898,7 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 	if call.Name == tokGenerateImplib {
 		d.addImplib(platform.conf, call.Args)
 	} else {
-		applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
+		applyUnknownStmt(ctx.fs, ctx.autoincludeIdx, modulePath, call, d, env, onWarn)
 	}
 }
 
@@ -3408,7 +3408,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					if expanded.Name == tokGenerateImplib {
 						d.addImplib(platform.conf, expanded.Args)
 					} else {
-						handled = applyUnknownStmt(fs, modulePath, expanded, d, env, onWarn)
+						handled = applyUnknownStmt(fs, ctx.autoincludeIdx, modulePath, expanded, d, env, onWarn)
 					}
 
 					if !handled {
@@ -3756,7 +3756,7 @@ func warnUnmodelledMacro(onWarn func(Warn), modulePath string, name TOK) {
 	onWarn(Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q not modelled — implement its upstream semantics (see yatool/build/conf, yatool/build/ymake.core.conf); skipped", modulePath, name.string())})
 }
 
-func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
+func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
 	if applyRustMacro(v, modulePath, env, d) {
 		return true
 	}
@@ -4212,18 +4212,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		for _, name := range goDirSources(fs, dir) {
 			d.srcs = append(d.srcs, SrcMeta{Source: source(dir + "/" + name).any(), Prio: stmtPrioDefault, Seq: d.nextDeclSeq()})
 		}
-	case tokStyleCpp:
-		if len(v.Args) == 0 || v.Args[0] == kwCONFIG_TYPE.any() {
-			return false
-		}
-
-		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
-		env.setBool(envUseAllSrcs, true)
-		d.headers(fs, modulePath, []ANY{str4.any()}, onWarn)
 	case tokHeaders:
 		d.headers(fs, modulePath, v.Args, onWarn)
 	case tokAddCppLinterCheck:
-		d.collectCPPStyle(fs, modulePath, v.Args, env, onWarn)
+		d.collectCPPStyle(fs, autoincludes, modulePath, v.Args, env, onWarn)
 	case tokSetCustomClangTidy:
 		if len(v.Args) != 2 {
 			throwFmt("SET_CUSTOM_CLANG_TIDY expects a resource module and variable name")
@@ -4799,10 +4791,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{DeclSeq: d.nextDeclSeq(), Statement: astOne(astUnknowns, stmt), ResourceOffset: len(d.resources), Prio: stmtPrioSrcs})
 	case tokAllPytestSrcs:
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokAllPySrcs:
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokPyMain:
 		reportPythonVersion(modulePath, "PY_MAIN", env, onWarn)
 
@@ -4874,11 +4866,11 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			throwFmt("TASKLET expects no arguments, got %d", len(v.Args))
 		}
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokCppProtoPlugin, Args: internAnys([]string{
+		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokCppProtoPlugin, Args: internAnys([]string{
 			"tasklet_cpp", "tasklet/v1/gen/cpp", ".tasklet.h",
 		})}, d, env, onWarn)
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPyProtoPlugin2, Args: internAnys([]string{
+		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokPyProtoPlugin2, Args: internAnys([]string{
 			"tasklet_py", "_tasklet.py", "_sbtask.py", "tasklet/v1/gen/python", "DEPS",
 			"tasklet/v1/domain/sandbox", "tasklet/v1/runtime", "sandbox/sdk2",
 		})}, d, env, onWarn)
