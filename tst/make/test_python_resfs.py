@@ -120,17 +120,28 @@ END()
                     [] if already_registered else [self.namespace_record(source_dir, "sample.")],
                 )
 
-    def test_build_root_lookup_accepts_a_root_relative_generated_name(self):
-        module = f"{PROJECT}/lib"
-        source = f"{module}/generated.py"
-        self.write("lib/ya.make", f"""PY3_LIBRARY()
-COPY_FILE(template.py generated.py)
-PY_SRCS({source}=generated)
+    def test_packs_wait_for_generated_inputs_in_build_search_dirs(self):
+        cases = {
+            "search": ("gen/generated.py", "generated.py"),
+            "root": ("generated.py", f"{PROJECT}/root/generated.py"),
+        }
+        for target, (output, token) in cases.items():
+            module = f"{PROJECT}/{target}"
+            srcdir = f"SRCDIR(${{ARCADIA_BUILD_ROOT}}/{module}/gen)\n" if target == "search" else ""
+            self.write(f"{target}/ya.make", f"""PY3_LIBRARY()
+{srcdir}COPY_FILE(intermediate.py {output})
+COPY_FILE(template.py intermediate.py)
+PY_SRCS({token}=generated)
 END()
 """)
-        self.write("lib/template.py", "VALUE = 42\n")
-        graph = self.python_graph("lib")
-        self.assert_generated_pack(graph, "lib", [(source + "-", "py/generated.py", source)], [source])
+            self.write(f"{target}/template.py", "VALUE = 42\n")
+
+        graph = self.python_graph(*cases)
+        for target, (output, token) in cases.items():
+            with self.subTest(target=target):
+                path = f"{PROJECT}/{target}/{output}"
+                self.assert_generated_pack(graph, target, [(token + "-", "py/generated.py", token)], [path])
+                self.assertIn(self.node(graph, f"{target}/intermediate.py")["uid"], self.node(graph, f"{target}/{output}")["deps"])
 
 
 class PythonResfsTest(PythonResfsGraphTest):
