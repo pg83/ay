@@ -162,6 +162,10 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
 }
 
+func (b *ArchiveBackend) nonSymlinkExists(rel string) bool {
+	return b.pathExists(rel)
+}
+
 func (b *ArchiveBackend) testPathReadError(rel string) error {
 	if err, cached := b.testReadErrors[rel]; cached {
 		return err

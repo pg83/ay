@@ -87,6 +87,12 @@ func (b *DirBackend) pathExists(rel string) bool {
 	return err == nil
 }
 
+func (b *DirBackend) nonSymlinkExists(rel string) bool {
+	var st syscall.Stat_t
+
+	return b.lstat(&b.pathBuf, rel, &st) && st.Mode&syscall.S_IFMT != syscall.S_IFLNK
+}
+
 func (b *DirBackend) confRoot() string {
 	return b.fs.srcRoot
 }

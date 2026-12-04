@@ -818,9 +818,24 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	prepArgs := []string{"prepare-deps", "--tarballs-store", "__tarballs__"}
+	var platform notsTarballPlatform
 
 	if !c.AutoProto {
 		prepInputs = append(prepInputs, source(dir, "/package.json"))
+		platform = notsHostTarballPlatform(env)
+
+		if platform[0] != "" {
+			command := e.instance.Platform.conf.moduleProperty(e.d.confModule, moduleCommand)
+			switch commandVariableUsage(command.string(), env, envNotsPrepareDepsPlatformArg) {
+			case commandVariableActive:
+				prepArgs = append(prepArgs, "--tarballs-platform", platform[0], platform[1], platform[2])
+			case commandVariableUnused:
+				// A declared slot enables filtering even when the command omits it.
+				if !env.hasBindingID(envNotsPrepareDepsPlatformArg) {
+					platform = notsTarballPlatform{}
+				}
+			}
+		}
 	}
 
 	hasDeps := notsHasDependencies(pj) || config.hasOverrides
@@ -841,16 +856,6 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	var uris []string
 	var tarballs []string
-
-	var platform notsTarballPlatform
-	if !c.AutoProto && env.hasBindingID(envTsPrepareDepsPlatformArg) {
-		platform = notsHostTarballPlatform(env)
-		command := e.instance.Platform.conf.moduleProperty(e.d.confModule, moduleCommand)
-		var stack [confMacroCallStackSize]ENV
-		if platform[0] != "" && notsPrepareUsesPlatformArg(command.string(), env, stack[:0]) {
-			prepArgs = append(prepArgs, "--tarballs-platform", platform[0], platform[1], platform[2])
-		}
-	}
 
 	if hasDeps {
 		if !c.LocalCLI {
@@ -1113,9 +1118,12 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	}
 
 	inputs = e.notsToolInputs(&cmd, inputs, env, e.notsPolicyPath(env))
+	cmds = append(cmds, cmd)
+
+	var copyResources []STR
+	cmds, inputs, outputs, copyResources = e.appendNotsPostbuild(env, cmds, inputs, outputs)
 	buildFrom = append(buildFrom, inputs[runtimeStart:]...)
 	inputs = dedup(inputs)
-	cmds = append(cmds, cmd)
 
 	refs := append(slices.Clone(peerRefs), prepRefs...)
 
@@ -1123,7 +1131,13 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		refs = append(refs, ctx.vcsRef)
 	}
 
-	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: usesPython3}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
+	nodeResources := usesPython3
+
+	if len(copyResources) != 0 {
+		nodeResources = resourceKeyUnion(nodeResources, copyResources)
+	}
+
+	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: nodeResources}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
 	ref := e.emitNotsNode(n, toolInputs...)
 	info := e.codegen.lookup(output)
 

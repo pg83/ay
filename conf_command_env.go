@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func docsRenderEnv(env Environment, na *NodeArenas) EnvVars {
 	return configuredCommandEnv(env.string(envDocsYfmCmdline), "YFM_TOOL_RESOURCE_GLOBAL", env, na)
@@ -27,6 +30,49 @@ func commandWithRef(text, name string) string {
 	}
 
 	return ""
+}
+
+type commandVariableUse uint8
+
+const (
+	commandVariableUnused commandVariableUse = iota
+	commandVariableHidden
+	commandVariableActive
+)
+
+func commandVariableUsage(text string, env Environment, name ENV) commandVariableUse {
+	var stack [confMacroCallStackSize]ENV
+	return commandVariableUseIn(text, env, name, stack[:0])
+}
+
+func commandVariableUseIn(text string, env Environment, name ENV, stack []ENV) commandVariableUse {
+	var usage commandVariableUse
+
+	for ref, separator := range commandRefs(text) {
+		if separator || ref.raw || ref.process {
+			continue
+		}
+
+		variable := internedEnv(ref.name)
+		var use commandVariableUse
+		if variable == name {
+			use = commandVariableActive
+		} else if variable != 0 && len(stack) < cap(stack) && !slices.Contains(stack, variable) {
+			value := env.string(variable)
+			if strings.ContainsRune(value, '$') {
+				use = commandVariableUseIn(value, env, name, append(stack, variable))
+			}
+		}
+
+		if use == commandVariableActive && ref.flags&modHide == 0 {
+			return commandVariableActive
+		}
+		if use != commandVariableUnused {
+			usage = commandVariableHidden
+		}
+	}
+
+	return usage
 }
 
 func configuredCommandEnv(text, commandVar string, env Environment, na *NodeArenas) EnvVars {

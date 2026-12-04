@@ -110,11 +110,18 @@ func (e *EmitContext) appendNotsRunnerPeers(node *Node, closure ResourcesLibrary
 
 func (e *EmitContext) notsRunnerCommand(command string, env Environment, primary VFS) ([]ANY, []VFS, []VFS) {
 	text := substMacroDeeply(command, nil, env, nil, &moduleCommandExpansion)
+	args, inputs, outputs := e.configuredModuleCommandArgs(text, env, nil, []VFS{primary})
 
+	if len(args) == 0 {
+		throwFmt("gen: %s: NOTS_BUNDLE_RUNNER requires a command", e.instance.Path.relString())
+	}
+
+	return args, inputs, outputs
+}
+
+func (e *EmitContext) configuredModuleCommandArgs(text string, env Environment, inputs, outputs []VFS) ([]ANY, []VFS, []VFS) {
 	var rendered strings.Builder
-	var inputs []VFS
 
-	outputs := []VFS{primary}
 	end := 0
 
 	for ref := range macroRefs(text) {
@@ -139,7 +146,7 @@ func (e *EmitContext) notsRunnerCommand(command string, env Environment, primary
 		case ref.flags&modHide != 0:
 			continue
 		default:
-			throwFmt("gen: %s: unresolved runner command reference %s", e.instance.Path.relString(), text[ref.start:ref.end])
+			throwFmt("gen: %s: unresolved command reference %s", e.instance.Path.relString(), text[ref.start:ref.end])
 		}
 
 		if ref.flags&modHide == 0 {
@@ -149,11 +156,5 @@ func (e *EmitContext) notsRunnerCommand(command string, env Environment, primary
 
 	rendered.WriteString(text[end:])
 
-	args := shellWordANYs(rendered.String())
-
-	if len(args) == 0 {
-		throwFmt("gen: %s: NOTS_BUNDLE_RUNNER requires a command", e.instance.Path.relString())
-	}
-
-	return args, inputs, outputs
+	return shellWordANYs(rendered.String()), inputs, outputs
 }

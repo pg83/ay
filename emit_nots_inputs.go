@@ -120,26 +120,6 @@ func notsHostTarballPlatform(env Environment) notsTarballPlatform {
 	return notsTarballPlatform{os, cpu, "unknown"}
 }
 
-func notsPrepareUsesPlatformArg(command string, env Environment, stack []ENV) bool {
-	for ref, separator := range commandRefs(command) {
-		if separator || ref.raw || ref.process || ref.flags&modHide != 0 {
-			continue
-		}
-
-		variable := internedEnv(ref.name)
-		if variable == envTsPrepareDepsPlatformArg {
-			return true
-		}
-
-		if variable != 0 && len(stack) < cap(stack) && !slices.Contains(stack, variable) &&
-			notsPrepareUsesPlatformArg(env.string(variable), env, append(stack, variable)) {
-			return true
-		}
-	}
-
-	return false
-}
-
 type notsProjectInputs struct {
 	files         []VFS
 	local, common map[string]any

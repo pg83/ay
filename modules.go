@@ -3783,6 +3783,12 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			return true
 		}
 
+		if v.macroName() == strTsRuntimeBinConfigure {
+			configureNotsRuntimeCopies(fs, modulePath, env, onWarn)
+
+			return true
+		}
+
 		if applyNotsStmt(v, d.nots, env) {
 			return true
 		}

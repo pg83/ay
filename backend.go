@@ -4,6 +4,7 @@ type Backend interface {
 	readFile(rel string) [][]byte
 	readDir(dir STR, rel string) DirView
 	pathExists(rel string) bool
+	nonSymlinkExists(rel string) bool
 	confRoot() string
 	testPathReadError(rel string) error
 	hasIDs() bool
