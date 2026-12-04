@@ -62,7 +62,6 @@ var javaConfGlobalBindings = func() []confMacroBinding {
 }()
 
 const (
-	javacActiveProcessorsOpt = "-J-XX:ActiveProcessorCount=4"
 	javaKotlinVersion        = "2.3.10"
 	javaProtoRuntimeVersion  = "4.33.0"
 	javaProtoCommonVersion   = "2.63.2"
@@ -70,10 +69,11 @@ const (
 	javaKotlinGrpcVersion    = "1.3.1"
 	javaFlatbuffersVersion   = "24.3.25"
 	javaKotlinCompilerGlobal = "${KOTLIN_COMPILER_RESOURCE_GLOBAL}"
-	javaErrorProneBaseChecks = "-Xep:FunctionalInterfaceMethodChanged:WARN -Xep:ReturnValueIgnored:WARN"
-	javaErrorProneAddOpens   = "-J--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED"
-	javaErrorProne271Forced  = "-Xep:InlineMeInliner:OFF -Xep:SameNameButDifferent:OFF"
-	javaErrorProne2470Forced = "--should-stop=ifError=FLOW"
+)
+
+var (
+	envJavacOpts     = internEnv("JAVAC_OPTS")
+	envWithKaptValue = internEnv("WITH_KAPT_VALUE")
 )
 
 type javaConfGlobal struct {
@@ -121,7 +121,7 @@ func javaModulePrologue(ctx *GenCtx, jm *JavaModule, d *JavaData, env Environmen
 	}
 
 	javaSetJDK(d, env, d.jdkReal, 0)
-	jm.instance.Platform.conf.set(env, envJdkRealVersion, nil)
+	jm.instance.Platform.conf.set(env, envJdkRealVersion, &d.setVars)
 
 	if jm.unit.proto {
 		env.setBool(envJavaProto, true)
@@ -139,7 +139,6 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 
 	defer func() { ctx.javaSetVars.parts = d.setVars.parts[:0] }()
 
-	d.javacOpts.setBase(javacActiveProcessorsOpt)
 	clear(d.rawVars)
 
 	collectJavaStmts(ctx, jm, d, stmts, env)
@@ -176,6 +175,7 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	}
 
 	d.sourcesJar = env.bool(envSourcesJar)
+	d.withKapt = env.is(envWithKaptValue, strYes)
 	d.ktlintSkipSourceDirs = env.bool(envWithYa1931)
 	d.javaProtoCommonVersion = env.string(envJavaProtoCommonVersion)
 	d.embedSbom = d.embedSbom || ctx.sbomEnabled && env.bool(envEmbedSbom)
@@ -782,7 +782,11 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		}
 
 		env.setString(nameEnv, value)
-		d.setVars.set(nameID, internStr(value))
+		if nameEnv == envJavacOpts {
+			d.setVars.append(nameID, canonicalANYs(javaMacroIDs(args, ids))[1:])
+		} else {
+			d.setVars.set(nameID, internStr(value))
+		}
 		jm.instance.Platform.conf.set(env, nameEnv, &d.setVars)
 
 		rawValue := d.rawExpand(rawText)
@@ -795,15 +799,16 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwJDK_VERSION, kwDEFAULT_JDK_VERSION:
 		d.jdkChecks = append(d.jdkChecks, arg0)
 		javaSetJDK(d, env, arg0, javaArgSTR(ids, 0, arg0))
-		jm.instance.Platform.conf.set(env, envJdkRealVersion, nil)
+		jm.instance.Platform.conf.set(env, envJdkRealVersion, &d.setVars)
 
 		d.hasPerModuleJDK = true
-		d.recalcJavacOpts(jm)
 	case kwWITH_KOTLIN:
 		d.withKotlin = true
 		d.recalcKotlincOpts(jm)
 	case kwWITH_KAPT:
-		d.withKapt = true
+		env.setStringID(envWithKaptValue, strYes)
+		d.setVars.set(envWithKaptValue.str(), strYes)
+		jm.instance.Platform.conf.set(env, envWithKaptValue, &d.setVars)
 
 		if arg0 == "GENERATE_KOTLIN" {
 			d.kaptAPOptions = append(d.kaptAPOptions, "kapt.kotlin.generated="+jm.path.rel().build().string()+"/kapt_gen_src")
@@ -861,14 +866,13 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 			javaReport(ctx, jm, "Usage -proc:full and -proc:only is forbidden in JAVAC_FLAGS, please, use ANNOTATION_PROCESSOR or USE_ANNOTATION_PROCESSOR macroses")
 		}
 
-		d.javacOpts.appendStmtIDs(args, canonicalANYs(javaMacroIDs(args, ids)))
+		d.appendJavacOpts(env, canonicalANYs(javaMacroIDs(args, ids)))
 	case kwENABLE_PREVIEW:
 		d.jvmArgs = append(d.jvmArgs, "--enable-preview")
-		d.javacOpts.appendStmt("--enable-preview", "--release", d.jdkReal)
+		d.appendJavacOpts(env, []ANY{internAny("--enable-preview"), internAny("--release"), internAny(d.jdkReal)})
 		d.enablePreview = true
 	case kwUSE_ERROR_PRONE:
 		d.errorProne = true
-		d.recalcJavacOpts(jm)
 	case kwUBERJAR:
 		d.uberjar = true
 		d.recalcKotlincOpts(jm)
@@ -1225,52 +1229,25 @@ func javaSetJDK(d *JavaData, env Environment, jdk string, jdkID STR) {
 	}
 }
 
-type javaCondVar struct {
-	orig    []string
-	cur     []string
-	base    []string
-	origIDs []ANY
-	curIDs  []ANY
-	baseIDs []ANY
-	withIDs bool
+func (d *JavaData) appendJavacOpts(env Environment, args []ANY) {
+	if len(args) != 0 {
+		env.appendANYs(envJavacOpts, args)
+		d.setVars.append(envJavacOpts.str(), args)
+	}
 }
 
-func (v *javaCondVar) setBase(items ...string) {
-	v.withIDs = true
-	v.baseIDs = internAnys(items)
-	v.curIDs = v.baseIDs
+type javaCondVar struct {
+	orig []string
+	cur  []string
 }
 
 func (v *javaCondVar) appendStmt(items ...string) {
-	var ids []ANY
-
-	if v.withIDs {
-		ids = internAnys(items)
-	}
-
-	v.appendStmtIDs(items, ids)
-}
-
-func (v *javaCondVar) appendStmtIDs(items []string, ids []ANY) {
-	if v.withIDs {
-		v.curIDs = append(v.curIDs, ids...)
-		v.origIDs = append(v.origIDs, ids...)
-
-		return
-	}
-
 	v.cur = append(v.cur, items...)
 	v.orig = append(v.orig, items...)
 }
 
 func (v *javaCondVar) recalc(conds []string) {
-	if v.withIDs {
-		v.curIDs = append(append(append([]ANY(nil), v.baseIDs...), v.origIDs...), internAnys(conds)...)
-
-		return
-	}
-
-	v.cur = append(append(append([]string(nil), v.base...), v.orig...), conds...)
+	v.cur = append(slices.Clone(v.orig), conds...)
 }
 
 func (d *JavaData) recalcKotlincOpts(jm *JavaModule) {
@@ -1302,30 +1279,6 @@ func (d *JavaData) recalcKotlincOpts(jm *JavaModule) {
 	}
 
 	d.kotlincOpts.recalc(conds)
-}
-
-func (d *JavaData) recalcJavacOpts(jm *JavaModule) {
-	var conds []string
-
-	if jm.unit.compilable() && d.errorProne {
-		conds = append(conds, strings.Fields(javaErrorProneBaseChecks)...)
-
-		switch d.jdkReal {
-		case "11", "17", "21", "22", "23", "24", "25", "26":
-			conds = append(conds, strings.Fields(javaErrorProneAddOpens)...)
-		}
-
-		if javaErrorProne(d.jdkReal).version == "2.7.1" {
-			conds = append(conds, strings.Fields(javaErrorProne271Forced)...)
-		}
-	}
-
-	switch d.jdkReal {
-	case "24", "25", "26":
-		conds = append(conds, javaErrorProne2470Forced)
-	}
-
-	d.javacOpts.recalc(conds)
 }
 
 func javaSrcsSalt(spec JavaSrcsSpec) string {

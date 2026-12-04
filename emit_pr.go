@@ -562,11 +562,9 @@ func (ctx *GenCtx) programInputVFS(instance ModuleInstance, srcDirs []VFS, rel s
 
 func (ctx *GenCtx) programInputVFSID(instance ModuleInstance, srcDirs []VFS, rel STR) VFS {
 	registry := ctx.scannerForPlatform(instance.Platform).codegen
-	text := rel.string()
-	buildVFS := buildJoinClean(instance.Path.relString(), text)
 
-	if registry.lookup(buildVFS) != nil {
-		return buildVFS
+	if info := registry.lookupSplit(instance.Path, rel); info != nil {
+		return info.OutputPath
 	}
 
 	if src := rel.source(); ctx.fs.isFileVFS(src) {
@@ -577,7 +575,7 @@ func (ctx *GenCtx) programInputVFSID(instance ModuleInstance, srcDirs []VFS, rel
 		return rootBuild
 	}
 
-	return resolveSourceOrGeneratedVFS(ctx, instance, text, srcDirs)
+	return resolveSourceOrGeneratedID(ctx, instance, rel, srcDirs)
 }
 
 func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) runProgramCommand {

@@ -284,7 +284,8 @@ type JavaData struct {
 	serialization          bool
 	detekt                 bool
 	kotlincOpts            javaCondVar
-	javacOpts              javaCondVar
+	javacOpts              CompilerFlagValue
+	kotlinCompile          *javaKotlinCompile
 	abiJar                 bool
 	errorProne             bool
 	uberjar                bool

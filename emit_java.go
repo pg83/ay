@@ -53,6 +53,10 @@ func (b *javaNodeBuilder) cmd(args []ANY, cwd VFS, extra ...EnvVar) {
 }
 
 func (b *javaNodeBuilder) cmdIn(args []ANY, cwd ANY, extra ...EnvVar) {
+	b.cmdChunks(b.ctx.na.chunkList(b.ctx.na.anyList(args...)), cwd, extra...)
+}
+
+func (b *javaNodeBuilder) cmdChunks(args ArgChunks, cwd ANY, extra ...EnvVar) {
 	env := envVarsVCS[:len(envVarsVCS):len(envVarsVCS)]
 
 	if len(extra) > 0 {
@@ -74,7 +78,7 @@ func (b *javaNodeBuilder) cmdIn(args []ANY, cwd ANY, extra ...EnvVar) {
 		}
 	}
 
-	b.cmds = append(b.cmds, Cmd{CmdArgs: b.ctx.na.chunkList(b.ctx.na.anyList(args...)), Cwd: cwd, Env: env})
+	b.cmds = append(b.cmds, Cmd{CmdArgs: args, Cwd: cwd, Env: env})
 }
 
 func (b *javaNodeBuilder) input(vs ...VFS) {
@@ -257,6 +261,10 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 
 	ctx.javaRegisterProducers(jm, frame)
 	ctx.javaRegisterFiles(jm)
+
+	if jm.unit.kind == juJar || jm.unit.kind == juExternal {
+		ctx.javaBindCompileCommands(jm, Environment{s: &frame.ifEnv})
+	}
 
 	if jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
 		// Bind while the module environment is active and its producers are registered.
@@ -681,7 +689,7 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	}
 
 	args = append(args, strDelim.any())
-	args = append(args, d.javacOpts.curIDs...)
+	args = b.appendJavacOpts(args, d.javacOpts)
 	args = append(args, strSource.any(), str11.any(), strTarget.any(), str11.any(), strDelim.any())
 
 	for e := range closure {
@@ -817,15 +825,7 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 		throwFmt("%s: missing configured Java protoc command with one file parameter", jm.dir)
 	}
 
-	for _, decl := range ctx.javaResourceGlobals(jm) {
-		env.setResource(decl)
-	}
-
-	if !env.hasBindingID(envYMakePython3Global) {
-		decl := resourceDeclForName(resourcePatternYMakePython3)
-		decl.FetchKey = decl.Name
-		env.setResource(decl)
-	}
+	ctx.javaBindCommandResources(jm, env)
 
 	commands := make([]javaProtoCommand, 0, len(d.protoSrcs)+len(d.evSrcs))
 	var gazetteer []javaProtoCommand

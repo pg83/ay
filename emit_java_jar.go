@@ -269,34 +269,24 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 		b.script(buildScriptsProcessCommandFilesPy)
 		b.cmd(b.fsTools(strMd.any(), ktCls.any()), 0)
 
-		kt := b.python(buildScriptsRunJavacPy)
-
-		for _, s := range javacScriptsOf() {
-			b.script(s)
+		kt := d.kotlinCompile
+		b.input(kt.inputs...)
+		for _, input := range kt.inputs {
+			if input.isBuild() {
+				b.deps = append(b.deps, b.use(input))
+			}
 		}
-
-		kt = append(kt, strKotlin.any(), strSourcesList.any(), ktSrclist.any(), b.resourcePath(globals, jdk, "/bin/java"))
-
-		switch d.jdkReal {
-		case "11", "17", "21", "22", "23":
-		default:
-			kt = append(kt, strEnableNativeAccessAllUnnamed.any(), strSunMiscUnsafeMemoryAccessAllow.any())
+		b.deps = append(b.deps, kt.tools...)
+		for _, resource := range kt.resources {
+			b.useResource(resource)
 		}
-
-		kt = append(kt, strJar.any(), b.resourcePath(globals, "KOTLIN_COMPILER", "/kotlin-compiler.jar"),
-			strNoStdlib.any(), strModuleName.any(), internStr(jm.name).any(),
-			internV("@", ktSrclist.string()).any(), strClasspath.any(), internV("@", ktCp.string()).any(),
-			strJvmDefaultNoCompatibility.any(), strXconsistentDataClassCopyVisibility.any(),
-			strD.any(), ktCls.any())
-
-		kt = append(kt, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
-		kt = append(kt, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any())
 
 		if d.withKapt {
 			ctx.javaKaptCmds(jm, b, kt)
 		}
 
-		b.cmd(kt, bldRootDirVFS, lcAll)
+		b.cmdChunks(ctx.na.chunkList(kt.args), kt.cwd, lcAll)
+		d.kotlinCompile = nil
 
 		allKt := build(jm.dir, "/all-kt-sources.txt")
 
@@ -337,7 +327,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	javac = append(javac, b.resourcePath(globals, jdk, "/bin/javac"), internV("@", srclst.string()).any(), strClasspath.any(), bldBfgJar.any(), strXpkginfoAlways.any())
-	javac = append(javac, d.javacOpts.curIDs...)
+	javac = b.appendJavacOpts(javac, d.javacOpts)
 
 	if len(d.annotationProcs) > 0 {
 		javac = append(javac, strProcessor.any(), internStr(strings.Join(d.annotationProcs, ",")).any())
@@ -513,7 +503,7 @@ func (ctx *GenCtx) javaEmitIJar(jm *JavaModule) {
 	b.emitModule(jm)
 }
 
-func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt []ANY) {
+func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt *javaKotlinCompile) {
 	d := jm.data
 	bindir := jm.path.rel().build().string()
 	ap := ctx.javaToolJar(jm, b, "contrib/java/org/jetbrains/kotlin/kotlin-annotation-processing/"+javaKotlinVersion)
@@ -530,7 +520,7 @@ func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt []
 	args = append(args, strApOptions.any())
 	args = append(args, internAnys(d.kaptAPOptions)...)
 	args = append(args, str3.any())
-	args = append(args, compileKt...)
+	args = append(args, compileKt.args...)
 
 	args = append(args, internV("-Xplugin=", ap.string()).any(),
 		strP.any(), internV("plugin:org.jetbrains.kotlin.kapt3:sources=", bindir, "/kapt_gen_src").any(),
@@ -544,7 +534,7 @@ func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt []
 		args = append(args, strP.any(), internV("plugin:org.jetbrains.kotlin.kapt3:processors=", p).any())
 	}
 
-	b.cmd(args, bldRootDirVFS, EnvVar{Name: envLcAll, Value: strEnUsUtf8.any()})
+	b.cmdIn(args, compileKt.cwd, EnvVar{Name: envLcAll, Value: strEnUsUtf8.any()})
 
 	res := b.python(buildScriptsResolveJavaSrcsPy)
 
