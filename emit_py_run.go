@@ -11,9 +11,9 @@ var (
 	debVersionKV = KV{P: pkCL, PC: pcYellow}
 )
 
-func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt, plan runPythonOutputs) {
+func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt, plan runPythonOutputs, script VFS) {
 	var registered [8]*GeneratedFileInfo
-	for _, info := range e.emitRunPython(rp, plan, registered[:0]) {
+	for _, info := range e.emitRunPython(rp, plan, script, registered[:0]) {
 		path := info.OutputPath
 		out := path.relString()
 		flags := info.OutputFlags
@@ -84,9 +84,22 @@ func (e *EmitContext) prepareRunPythonOutputs(stmt *RunPythonStmt) runPythonOutp
 	return runPythonOutputs{runOutputPlan: plan, resources: resourceUses}
 }
 
-func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, registered []*GeneratedFileInfo) []*GeneratedFileInfo {
+func (e *EmitContext) bindRunScript(script ANY, position int) VFS {
+	resolved := resolveSourceANY(e.ctx, e.instance, script, e.d.srcDirs)
+	if resolved.Fixed || resolved.Existing || resolved.Path.isBuild() || script.str().isEmpty() {
+		return resolved.Path
+	}
+
+	path := resolved.withGenerated(e.codegen, script.string(), e.d.srcDirs)
+	if path.isSource() && e.generatedSourcePending(resolved, script.str(), position) {
+		return 0
+	}
+
+	return path
+}
+
+func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, scriptVFS VFS, registered []*GeneratedFileInfo) []*GeneratedFileInfo {
 	ctx, instance, d := e.ctx, e.instance, e.d
-	scriptVFS := copyFileInputVFSOf(ctx.fs, instance.Path, stmt.ScriptPath)
 	inVFSByToken := make(map[ANY]VFS, len(stmt.INFiles))
 	inVFSs := make([]VFS, 0, len(stmt.INFiles))
 	inSources := make([]VFS, 0, len(stmt.INFiles))

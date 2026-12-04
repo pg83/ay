@@ -267,20 +267,23 @@ func (e *EmitContext) pyInputsPending(group PySrcGroup, pi int) bool {
 			continue
 		}
 
-		if resolved.GeneratedDirs > 1 {
-			for _, dir := range e.d.srcDirs[1:resolved.GeneratedDirs] {
-				if dir.isBuild() && e.producerInputPending(buildJoinClean(dir.relString(), token.string()), pi) {
-					return true
-				}
-			}
-		}
-
-		if e.producerInputPending(resolved.Path.rel().build(), pi) || e.producerInputPending(token.buildClean(), pi) {
+		if e.generatedSourcePending(resolved, token, pi) {
 			return true
 		}
 	}
 
 	return false
+}
+
+func (e *EmitContext) generatedSourcePending(resolved ResolvedSource, token STR, pi int) bool {
+	for i := 1; i < resolved.GeneratedDirs; i++ {
+		dir := e.d.srcDirs[i]
+		if dir.isBuild() && e.producerInputPending(buildJoinClean(dir.relString(), token.string()), pi) {
+			return true
+		}
+	}
+
+	return e.producerInputPending(resolved.Path.rel().build(), pi) || e.producerInputPending(token.buildClean(), pi)
 }
 
 func (e *EmitContext) producerPriority(pos ProducerPos) int {

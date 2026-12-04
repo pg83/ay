@@ -782,7 +782,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		start := len(backing)
 		runIns(rp.INFiles)
-		backing = append(backing, e.sourceInputForScheduling(rp.ScriptPath.string()))
+		backing = append(backing, 0) // The script is bound when this action reaches the queue head.
 		positions = append(positions, ProducerPos{kind: prodRunPython, index: i, outs: outputs.paths, ins: backing[start:]})
 	}
 
@@ -1308,18 +1308,23 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 
 		e.commandHead++
 
+		ready := true
 		switch pos.kind {
 		case prodRunProgram:
 			e.bindDeclaredProgramInputs(pos.ins, e.d.runPrograms[pos.index].INFiles)
 		case prodRunPython:
-			e.bindDeclaredProgramInputs(pos.ins, e.d.runPython[pos.index].INFiles)
+			stmt := e.d.runPython[pos.index]
+			e.bindDeclaredProgramInputs(pos.ins, stmt.INFiles)
+			script := &pos.ins[len(stmt.INFiles)]
+			if *script == 0 {
+				*script = e.bindRunScript(stmt.ScriptPath, pi)
+			}
+			ready = *script != 0
 		case prodRunJava:
 			call := parseJavaRunProgram(e.instance.Path.relString(), e.d.runJavaPrograms[pos.index].Call)
 
 			e.bindDeclaredProgramInputs(pos.ins, call.in)
 		}
-
-		ready := true
 
 		for _, input := range pos.ins {
 			if e.producerInputPending(input, pi) {
@@ -1409,7 +1414,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		case prodRunJava:
 			e.emitNativeJavaProgram(e.d.runJavaPrograms[pos.index])
 		case prodRunPython:
-			e.emitRunPythonStmt(e.d.runPython[pos.index], e.pyRunOutputs[pos.index])
+			e.emitRunPythonStmt(e.d.runPython[pos.index], e.pyRunOutputs[pos.index], pos.ins[len(pos.ins)-1])
 			e.pyRunOutputs[pos.index] = runPythonOutputs{}
 		case prodArchiveAsm:
 			e.emitArchiveAsmForAR(e.d.archiveAsm[pos.index])
