@@ -14,11 +14,9 @@ var (
 const importMaskVariable = "NO_CHECK_IMPORTS_FOR_VALUE"
 
 type pythonImportMask struct {
-	base        STR
-	local       bool
-	original    string
-	hasOriginal bool
-	resource    *ResourceItem
+	base     STR
+	local    bool
+	resource *ResourceItem
 }
 
 func initPythonImportMask(env Environment, d *ModuleData) {
@@ -28,32 +26,6 @@ func initPythonImportMask(env Environment, d *ModuleData) {
 	d.importMask.base = env.str(key)
 }
 
-func setupPythonImportMask(env Environment, d *ModuleData) {
-	key := envImportMaskVariable
-
-	if isPyProgramType(d.unit.Type) {
-		if d.importMask.local {
-			if d.importMask.hasOriginal {
-				env.setString(key, "$"+importMaskVariable+" "+d.importMask.original)
-			} else {
-				env.setANY(key, d.importMask.base.any())
-				d.importMask.local = false
-			}
-		}
-
-		if env.bool(envSANITIZER_TYPE) && !env.is(envSANITIZER_TYPE, strNo) {
-			env.setString(key, "")
-			d.importMask.local = true
-		}
-	}
-}
-
-func setPythonImportMask(value string, d *ModuleData) {
-	d.importMask.local = true
-	d.importMask.original = value
-	d.importMask.hasOriginal = true
-}
-
 func appendPythonImportMask(value string, env Environment, d *ModuleData) string {
 	previous := env.string(envImportMaskVariable)
 
@@ -61,12 +33,6 @@ func appendPythonImportMask(value string, env Environment, d *ModuleData) string
 		previous = "$" + importMaskVariable
 	}
 
-	if d.importMask.original != "" {
-		d.importMask.original += " "
-	}
-
-	d.importMask.original += value
-	d.importMask.hasOriginal = true
 	d.importMask.local = true
 
 	return previous + " " + value
@@ -74,8 +40,6 @@ func appendPythonImportMask(value string, env Environment, d *ModuleData) string
 
 func finishPythonImportMask(env Environment, d *ModuleData) {
 	raw := env.string(envImportMaskVariable)
-
-	d.noCheckImportsDisabled = strings.TrimSpace(raw) == ""
 
 	if raw == "" || raw == "None" {
 		return

@@ -1,12 +1,12 @@
 package main
 
 var pluginMacroNames = map[STR]bool{
-	kwRESOURCE:                        true,
-	internStr("ADD_CHECK"):            true,
-	internStr("ADD_CHECK_PY_IMPORTS"): true,
-	internStr("ADD_PYTEST_BIN"):       true,
-	internStr("ADD_YTEST"):            true,
-	strAiReference:                    true,
+	kwRESOURCE:                  true,
+	internStr("ADD_CHECK"):      true,
+	strAddCheckPyImports:        true,
+	internStr("ADD_PYTEST_BIN"): true,
+	internStr("ADD_YTEST"):      true,
+	strAiReference:              true,
 	internStr("ALICE_GENERATE_FUNCTION_PROTO_INCLUDES"):     true,
 	internStr("ALICE_GENERATE_FUNCTION_SPECS"):              true,
 	strAllResourceFiles:                                     true,

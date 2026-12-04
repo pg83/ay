@@ -149,6 +149,7 @@ GO_MODULE_FILES = [
     "$(S)/go_lint_policy.py",
     "$(S)/nots_dart.py",
     "$(S)/nots_lockfile_contract.py",
+    "$(S)/python_import_checks.py",
     "$(S)/perf_darts_data.txt",
 ]
 

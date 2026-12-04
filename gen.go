@@ -1397,20 +1397,6 @@ func applyImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) 
 		}
 	}
 
-	if isPyProgramType(d.moduleStmt.Name) {
-		var latePeers []string
-
-		if !d.noCheckImportsDisabled {
-			latePeers = append(latePeers, "library/python/testing/import_test")
-		}
-
-		for _, peer := range latePeers {
-			if instance.Path.relString() != peer {
-				d.peerdirs = append(d.peerdirs, internStr(peer).any())
-			}
-		}
-	}
-
 	if ctx.sbomEnabled && !d.flags.NoRuntime && !effectiveNoPlatform(d.flags) && !isGoModuleType(d.moduleStmt.Name) && !strings.HasPrefix(instance.Path.relString(), "contrib/libs/cxxsupp") {
 		d.peerdirs = append(d.peerdirs, strContribLibsCxxsupp.any())
 	}

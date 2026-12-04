@@ -1525,7 +1525,7 @@ func (p *confProgram) markPeerPolicyCallers(pending []STR) {
 }
 
 func (p *confProgram) callNeedsExpansion(name STR) bool {
-	return p.expandBodies.has(uint32(name)) || p.dispatchCalls.has(uint32(name))
+	return name == strAddCheckPyImports || p.expandBodies.has(uint32(name)) || p.dispatchCalls.has(uint32(name))
 }
 
 func (t *confTables) build() {

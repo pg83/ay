@@ -298,7 +298,7 @@ type ModuleData struct {
 	usePython3              bool
 	pythonSourceCallback    bool
 	pythonSourceEntry       bool
-	pythonSourceProgram     bool
+	pythonImportCheck       pythonImportCheckState
 	useLightPy2cc           bool
 	useCommonGoogleAPIs     bool
 	moduleScopeCFlags       []ANY
@@ -365,7 +365,6 @@ type ModuleData struct {
 	unit                    ModuleUnit
 	importMask              pythonImportMask
 	noCheckImports          []ANY
-	noCheckImportsDisabled  bool
 	pyRegister              []PyRegistration
 	ragel6Flags             []ANY
 	ragel6Builds            []Ragel6BuildStmt
@@ -1028,6 +1027,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.declSeq = last
 
+	d.finishPythonImportCheck(fs, env)
 	finishPyRegisterCFlags(d)
 
 	d.test.canonizeSubPath = env.string(envCanonizeSubPath)
@@ -1825,7 +1825,7 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 
 		args := platform.conf.state.macroArgs(text)
 		name := platform.conf.program.specializeCall(call.name, args)
-		if dirStatement(name) {
+		if dirStatement(name) || name == strAddCheckPyImports {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform)
 		} else if platform.conf.program.expandBodies.has(uint32(name)) {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, platform.conf.alias(name), args, env, onWarn, platform)
@@ -1840,7 +1840,7 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 				return
 			}
 
-			if dirStatement(callee) {
+			if dirStatement(callee) || callee == strAddCheckPyImports {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
 			} else if platform.conf.program.expandBodies.has(uint32(callee)) {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, platform.conf.alias(callee), args, env, onWarn, platform)
@@ -2498,7 +2498,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			d.moduleStmt = moduleStmtForKind(v, d.unit)
 
-			setupPythonImportMask(env, d)
 			setupSandboxPythonTask(v.Name, modulePath, kind, language, env, d)
 
 			if isPyProgramType(d.unit.Type) {
@@ -2831,11 +2830,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.captureResourcePeerPolicy(v.NameEnv, env)
 
 			if v.NameEnv == envImportMaskVariable {
-				setPythonImportMask(valueID.string(), d)
-			}
-
-			if v.NameEnv == envSANITIZER_TYPE {
-				setupPythonImportMask(env, d)
+				d.importMask.local = true
 			}
 
 			if v.NameEnv == envPYTHON2 || v.NameEnv == envPYTHON3 {
@@ -3797,6 +3792,12 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 		return true
 	}
 
+	if v.macroName() == strAddCheckPyImports {
+		d.pythonImportCheck = pythonImportRequested
+
+		return true
+	}
+
 	if v.macroName() == strAddPyLinterCheck && d.collectPython2Flake8(v.Args, env) {
 		return true
 	}
@@ -4533,8 +4534,6 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 		d.setVars.set(variable, value)
 
 		switch variable {
-		case strSanitizerType:
-			setupPythonImportMask(env, d)
 		case strMuslLite:
 			d.muslLite = d.muslLite || enabled
 		case strPythonSqlite3:
@@ -4816,11 +4815,17 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 			return true
 		}
 
+		if env.stringLen(envIgnorePyMain) == 0 {
+			d.requestPythonProgramImportCheck(fs, env, pythonImportFromMain)
+		}
+
 		d.pyMain = ptr(internStr(arg).any())
 		d.pyMainDeclSeq = d.nextDeclSeq()
 	case tokPyProgramPlugin:
 		if !pyProgram(d, env) {
 			reportPythonPluginTypeError(modulePath, "_PY_PROGRAM", v.Args, onWarn)
+		} else {
+			d.requestPythonProgramImportCheck(fs, env, pythonImportFromProgram)
 		}
 	case tokRegisterSandboxImport:
 
@@ -4853,7 +4858,7 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 		valueID := joinAnysSTR(v.Args, " ")
 
 		env.setANY(envImportMaskVariable, valueID.any())
-		setPythonImportMask(valueID.string(), d)
+		d.importMask.local = true
 		d.setVars.set(importMaskVariableSTR, valueID)
 	case tokCppProtoPlugin0, tokCppProtoPlugin, tokCppProtoPlugin2, tokCppEvProtoPlugin:
 		addCPPProtoPlugin(d, parseCPPProtoPlugin(v))
@@ -5005,10 +5010,6 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 
 			if nameID == strPassPeers {
 				d.captureResourcePeerPolicy(envPassPeers, env)
-			}
-
-			if nameID == strSanitizerType {
-				setupPythonImportMask(env, d)
 			}
 
 			d.setVars.append(nameID, args)
@@ -5346,7 +5347,6 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 	}
 
 	d.pythonSourceEntry = true
-	d.pythonSourceProgram = moduleType == "PROGRAM"
 
 	if env.is(envUSE_ARCADIA_PYTHON, strYes) {
 		mainPeer := "library/python/runtime_py3/main"
@@ -5368,10 +5368,6 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 		}
 	}
 
-	if d.pythonSourceProgram && !d.noCheckImportsDisabled && !env.bool(envCppAnalysisMode) {
-		*peers = append(*peers, strLibraryPythonTestingImportTest.any())
-	}
-
 	return true
 }
 
@@ -5386,6 +5382,7 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		return
 	}
 
+	d.requestPythonProgramImportCheck(fs, env, pythonImportFromSources)
 	reportPythonVersion(modulePath, "PY_SRCS", env, onWarn)
 
 	v.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
