@@ -389,6 +389,43 @@ END()
             with self.subTest(suffix=suffix):
                 self.assert_explicit_generated_native_source(graph, "proto/", suffix)
 
+    def test_variant_object_suffix_controls_shared_compile_ownership(self):
+        self.write("ya.make", "RECURSE(separate shared)\n")
+        for directory in ("separate", "shared"):
+            override = "    SET(OBJ_SUF)\n" if directory == "shared" else ""
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO PY3_PROTO)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    COPY_FILE(overlap.tmpl overlap.cpp AUTO)
+    COPY_FILE(native.tmpl native.cpp AUTO)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == PY3_PROTO)
+{override}    SRC(${{ARCADIA_BUILD_ROOT}}/${{MODDIR}}/overlap.cpp -DSOURCE_FLAG)
+    CFLAGS(-DOTHER_OWNER)
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+            for name in ("overlap", "native"):
+                self.write(f"{directory}/{name}.tmpl", f"int {name}() {{ return 1; }}\n")
+
+        graph = self.graph()
+        markers = {"-DNATIVE_OWNER", "-DOTHER_OWNER", "-DSOURCE_FLAG"}
+        for directory in ("separate", "shared"):
+            for name in ("overlap", "native"):
+                with self.subTest(directory=directory, source=name):
+                    obj = self.node(graph, f"{directory}/{name}.cpp.o")
+                    copied = self.node(graph, f"{directory}/{name}.cpp")
+                    self.assertIn(copied["outputs"][0], obj["inputs"])
+                    self.assertIn(copied["uid"], obj["deps"])
+                    flags = [arg for cmd in obj["cmds"] for arg in cmd["cmd_args"] if arg in markers]
+                    shared = directory == "shared" and name == "overlap"
+                    expected = ["-DOTHER_OWNER", "-DSOURCE_FLAG"] if shared else ["-DNATIVE_OWNER"]
+                    self.assertEqual(flags, expected)
+
     def explicit_generated_native_source(self, directory):
         self.write(directory + "ya.make", """\
 PROTO_LIBRARY()
