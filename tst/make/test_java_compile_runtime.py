@@ -126,6 +126,12 @@ JAVAC_FLAGS(-Xlint:all)
         self.assert_javac_launch(javac, 4)
         self.assertIn(f"$(B)/{self.project_name}/answer-stripped.jar", self.node(graph, "answer.jar")["outputs"])
 
+    def test_javac_flags_survive_a_late_jdk_selection(self):
+        self.library(jdk=24, extra="JDK_VERSION(17)\n")
+        _, javac = self.compile_commands(self.graph())
+        self.assert_javac_launch(javac, 4)
+        self.assertNotIn("--should-stop=ifError=FLOW", javac)
+
     def test_opt_in_recipe_places_cold_options_in_java_argv(self):
         config = (self.root / JAVA_CONF).read_text()
         self.assertIn(COLD_OPERAND, config)
