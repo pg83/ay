@@ -145,6 +145,32 @@ END()
         self.assert_context_header(self.node(graph, "consumer/use.cpp.o"), "consumer/include")
         self.assert_context_header(compiled, "consumer/include")
 
+    def test_configured_target_tool_name_uses_the_host_executable(self):
+        self.configure_tool("""IF (E2E_TARGET_TOOL_NAME)
+    PROGRAM(target_wrapper)
+ELSE()
+    PROGRAM(wrapper)
+ENDIF()
+NO_UTIL()
+SRCS(main.cpp)""")
+        self.write("wrapper/main.cpp", "int main() { return 0; }\n")
+        self.write("ya.make", "PY3_LIBRARY(consumer)\nPY_SRCS(answer.pyx)\nEND()\n")
+        self.write("answer.pyx", "def answer(): return 42\n")
+
+        graph = self.graph(*PLATFORMS, "--target-platform-flag=E2E_TARGET_TOOL_NAME=yes")
+        generated = self.node(graph, "answer.pyx.cpp")
+        executable = f"$(B)/{TOOL_DIR}/target_wrapper"
+        self.assertIn(executable, generated["inputs"])
+        self.assertEqual(generated["cmds"][0]["cmd_args"][0].replace("$(BUILD_ROOT)", "$(B)"), executable)
+        nodes = {node["uid"]: node for node in graph["graph"]}
+        move, = (nodes[uid] for uid in generated["deps"])
+        self.assertEqual(move["outputs"], [executable])
+        self.assertEqual(move["inputs"], [TOOL])
+        self.assertEqual(move["cmds"][0]["cmd_args"][0], "/bin/mv")
+        host, = (nodes[uid] for uid in move["deps"])
+        self.assertIn(TOOL, host["outputs"])
+        self.assert_induced_headers(graph, "answer.pyx.cpp", generated)
+
     def test_legacy_script_keeps_static_inputs(self):
         conf = (self.root / CORE_CONF).read_text()
         if "_USE_RESOURCE_CYTHON=yes" in conf:
