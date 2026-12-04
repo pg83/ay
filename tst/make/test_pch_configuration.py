@@ -80,6 +80,21 @@ END()
         self.assertNotIn(first["uid"], obj["deps"])
         self.assertIn(second["uid"], obj["deps"])
 
+    def test_archive_deduplicates_a_repeated_pch_input(self):
+        config = (self.root / PCH_CONF).read_text()
+        original = "SET_APPEND(_SDC_PCH_INPUTS $PCHFile)"
+        self.assertIn(original, config)
+        self.write_tree(PCH_CONF, config.replace(original, "SET_APPEND(_SDC_PCH_INPUTS $PCHFile $PCHFile)", 1))
+        self.write("ya.make", "RECURSE(prefix)\n")
+        self.pch_library("prefix", output=f"${{ARCADIA_BUILD_ROOT}}/{PROJECT}/prefix/cache.pch")
+        graph = self.graph("--dist")
+
+        archive = self.node(graph, "prefix/libprefix.a")
+        pch = self.node(graph, "prefix/cache.pch")
+        self.assertEqual(archive["inputs"].count(pch["outputs"][0]), 1)
+        self.assertEqual(archive["deps"].count(pch["uid"]), 1)
+        self.assertNotIn(pch["outputs"][0], self.command(archive))
+
     def test_older_recipe_without_archive_inputs_only_keeps_the_consumed_pch(self):
         config = (self.root / PCH_CONF).read_text()
         # Older GEN_PCH_FILE exports the compiler flag and declares the producer.
