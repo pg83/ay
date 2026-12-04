@@ -11,7 +11,6 @@ func (x *ModuleData) reset() {
 		explicitPeers:        x.explicitPeers[:0],
 		cgoSrcs:              x.cgoSrcs[:0],
 		cgoLdflags:           x.cgoLdflags[:0],
-		cgoCflags:            x.cgoCflags[:0],
 		srcs:                 scrub(x.srcs),
 		pySrcs:               x.pySrcs[:0],
 		pySrcGroups:          scrub(x.pySrcGroups),

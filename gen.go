@@ -1939,7 +1939,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	applyImplicitPeerdirs(ctx, instance, d)
 
 	if isGoModuleType(d.moduleStmt.Name) {
-		applyGoImplicitPeerdirs(ctx, instance, d)
+		applyGoImplicitPeerdirs(ctx, instance, d, env)
 	}
 
 	if pyModuleTypeUsesPython3(d.moduleStmt.Name) && d.moduleStmt.Name != tokProtoLibrary {

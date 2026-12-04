@@ -137,7 +137,6 @@ type ModuleData struct {
 	cgoLdflags              []ANY
 	goLdflags               []ANY
 	goLinkFlags             []ANY
-	cgoCflags               []ANY
 	toolchainName           string
 	srcs                    []SrcMeta
 	pySrcs                  []ANY
@@ -2948,6 +2947,13 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.scAddInclGlobal = append(d.scAddInclGlobal, expandConfigVFSPaths(v.ScGlobalPaths, env)...)
 			d.scAddInclExport = append(d.scAddInclExport, expandConfigVFSPaths(v.ScExportPaths, env)...)
 		case *CFlagsStmt:
+			if !v.Global && d.confMacroDepth == 0 && isGoModuleType(d.unit.Type) && platform.conf.moduleAlias(d.confModule, kwCFLAGS) == tokCgoCflags.str() {
+				call := UnknownStmt{Name: tokCgoCflags, Raw: tokCgoCflags.str(), Args: v.Flags, Line: v.Line}
+				collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
+
+				continue
+			}
+
 			d.checkFlagSyntax("USER_CFLAGS", v.Flags)
 
 			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon])
@@ -3390,7 +3396,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				} else {
 					handled := true
 
-					if expanded.Name == tokGenerateImplib {
+					if expanded.Name == tokCgoCflags && !policyDrops(d, expanded.Raw) {
+						d.collectCgoFlags(ctx, modulePath, kind, language, expanded, env, onWarn, platform)
+					} else if expanded.Name == tokGenerateImplib {
 						d.addImplib(platform.conf, expanded.Args)
 					} else if !d.addRosCommand(platform.conf, modulePath, expanded, onWarn) {
 						handled = applyUnknownStmt(fs, ctx.autoincludeIdx, modulePath, expanded, d, env, onWarn)
@@ -4284,12 +4292,6 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		d.goLdflags = append(d.goLdflags, expandStmtTokens(v.Args, env)...)
 	case tokGoLinkFlags:
 		d.goLinkFlags = append(d.goLinkFlags, expandStmtTokens(v.Args, env)...)
-	case tokCgoCflags:
-
-		expanded := expandStmtTokens(v.Args, env)
-
-		d.cgoCflags = append(d.cgoCflags, expanded...)
-		d.cFlags = append(d.cFlags, expanded...)
 	case tokLicense:
 
 		d.hasLicense = true

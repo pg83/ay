@@ -29,7 +29,6 @@ func registerKnownGlobalChunks() {
 	registerOwnedSlice(genPyRegScriptChunk)
 	registerOwnedSlice(goCgo1Head)
 	registerOwnedSlice(goCgo1ToolChunk)
-	registerOwnedSlice(goCgoBaseCFlags)
 	registerOwnedSlice(goCgoCopyCmdHead)
 	registerOwnedSlice(goCgoImportDefault)
 	registerOwnedSlice(goCgoImportStd)

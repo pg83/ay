@@ -278,7 +278,7 @@ func goImportPath(stdPrefix string, inStd, inCmd bool, imp string) string {
 	return goVendorPrefix + "/" + imp
 }
 
-func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) {
+func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData, env Environment) {
 	dir := instance.Path.relString()
 	dirID := instance.Path.rel()
 	std := instance.Platform.Go
@@ -412,7 +412,9 @@ func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData
 		goIncl = append(goIncl, goFakeIncludeVFS)
 	}
 
-	if goModuleUsesCgoC(d) {
+	usesCgo := goModuleUsesCgoC(d)
+
+	if usesCgo {
 		if forDir := d.setVars.get(strGO_TEST_IMPORT_PATH); d.moduleStmt.Name == tokGoTest && forDir != 0 {
 			d.addIncl = append(d.addIncl, source(forDir.string()))
 		}
@@ -422,7 +424,11 @@ func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData
 
 	d.addIncl = append(goIncl, d.addIncl...)
 
-	cgoFlags := goCgoCFlags(d)
+	if !usesCgo {
+		return
+	}
+
+	cgoFlags := configuredCompilerFlags(env.string(envCgoCFlagsValue), env)
 
 	for i := range d.srcs {
 		meta := &d.srcs[i]
@@ -787,6 +793,25 @@ func (e *EmitContext) goIncludedSrcs(goRes *GoSrcsResult) []VFS {
 	return e.goCgoClosure(goRes.AsmInclSrcs)
 }
 
+func (e *EmitContext) goSourceIncludeRoots(files []VFS) InputChunks {
+	// The package's BuildFrom edges carry includes from regular Go sources.
+	var roots []VFS
+
+	for _, file := range files {
+		if file.isSource() && len(e.scanner.parsers.sourceParsedWalkable(file, nil)) != 0 {
+			roots = append(roots, file)
+		}
+	}
+
+	if len(roots) == 0 {
+		return nil
+	}
+
+	na := e.ctx.na
+
+	return na.inputList(na.vfsList(roots...))
+}
+
 func (e *EmitContext) goCgoClosure(includedSrcs []VFS) []VFS {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	na := ctx.na
@@ -1116,7 +1141,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 		Env: env, Inputs: inputs, KV: &goKV,
 		Outputs:   vet.moduleOutputs(e, outPath, 0),
 		DepRefs:   depBlock[:ndep],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, roots: e.goSourceIncludeRoots(goRes.GoFiles)},
 	}
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSourceInputs)}})
@@ -1374,7 +1399,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		Env: env, Inputs: inputs, KV: kv,
 		Outputs:   vet.moduleOutputs(e, outPath, header),
 		DepRefs:   deps[:k:k],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, roots: e.goSourceIncludeRoots(goRes.GoFiles)},
 	}
 
 	if !isTest {

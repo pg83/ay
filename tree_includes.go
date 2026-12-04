@@ -4,7 +4,13 @@ import "strconv"
 
 var includeKinds = func() (kinds [includeParserRosTopic + 1]*FactKind) {
 	for i := range kinds {
-		kinds[i] = newFactKind("inc."+strconv.Itoa(i), 1)
+		version := uint32(1)
+
+		if IncludeParserKind(i) == includeParserGoCgo {
+			version = 2
+		}
+
+		kinds[i] = newFactKind("inc."+strconv.Itoa(i), version)
 	}
 
 	return kinds

@@ -166,7 +166,7 @@ func (GoCgoIncludeDirectiveParser) parse(rel string, data [][]byte, a *BumpAlloc
 		return set
 	}
 
-	comments := goCommentBodies(src)
+	comments := goPreambleComments(src)
 
 	if len(comments) == 0 {
 		return set
@@ -205,7 +205,7 @@ func goMayHaveCIncludes(data []byte) bool {
 	}
 }
 
-func goCommentBodies(data []byte) [][]byte {
+func goPreambleComments(data []byte) [][]byte {
 	var out [][]byte
 
 	n := len(data)
@@ -253,6 +253,19 @@ func goCommentBodies(data []byte) [][]byte {
 			}
 
 			i++
+		case isGoIdentStart(data[i]) || data[i] >= 0x80:
+			start := i
+			i++
+
+			for i < n && (isGoIdentStart(data[i]) || '0' <= data[i] && data[i] <= '9' || data[i] >= 0x80) {
+				i++
+			}
+
+			// ymake scans Go includes up to the first declaration.
+			switch string(data[start:i]) {
+			case "var", "func", "type", "const", "interface":
+				return out
+			}
 		default:
 			i++
 		}
