@@ -672,14 +672,33 @@ func (pm *IncludeParserManager) confFile(rel string) *ConfFile {
 func appendCondOperators(dst []byte, expr string) []byte {
 	for i := 0; i < len(expr); {
 		switch {
+		case expr[i] == '"' || expr[i] == '\'':
+			end := i + 1
+
+			for end < len(expr) {
+				b := expr[end]
+				end++
+
+				if b == expr[i] {
+					break
+				}
+
+				if b == '\\' && end < len(expr) {
+					end++
+				}
+			}
+
+			dst = append(dst, expr[i:end]...)
+			i = end
 		case strings.HasPrefix(expr[i:], "&&"):
 			dst = append(dst, " AND "...)
 			i += 2
 		case strings.HasPrefix(expr[i:], "||"):
 			dst = append(dst, " OR "...)
 			i += 2
-		case strings.HasPrefix(expr[i:], "!="):
-			dst = append(dst, "!="...)
+		case strings.HasPrefix(expr[i:], "=="), strings.HasPrefix(expr[i:], "!="):
+			// The makelist lexer permits '=' inside words.
+			dst = append(dst, ' ', expr[i], '=', ' ')
 			i += 2
 		case expr[i] == '!':
 			dst = append(dst, " NOT "...)
