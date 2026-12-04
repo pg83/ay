@@ -12,18 +12,19 @@ PLATFORMS = (
 
 
 class CythonToolInputsTest(MakeTest):
-    def configure_tool(self, declaration):
+    def configure_tool(self, declaration, manifest="wrapper/manifest.h"):
         conf = (self.root / CORE_CONF).read_text()
         original_tool = '${tool:"contrib/tools/cython/bin"}'
         if original_tool not in conf:
             self.skipTest("the build configuration uses the Cython script")
         self.write_tree(CORE_CONF, conf.replace(original_tool, '${tool:"' + TOOL_DIR + '"}'))
         self.write("wrapper/ya.make", f"""{declaration}
-INDUCED_DEPS(h+cpp ${{ARCADIA_ROOT}}/{TOOL_DIR}/manifest.h)
+INDUCED_DEPS(h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/{manifest})
 END()
 """)
-        self.write("wrapper/manifest.h", '#include "leaf.h"\n')
-        self.write("wrapper/leaf.h", "#pragma once\n")
+        if manifest == "wrapper/manifest.h":
+            self.write("wrapper/manifest.h", '#include "leaf.h"\n')
+            self.write("wrapper/leaf.h", "#pragma once\n")
 
     def assert_induced_headers(self, graph, output, generated):
         compiled = self.node(graph, output + ".o")
@@ -88,6 +89,61 @@ END()
         host_object = self.node(graph, "wrapper/support.cpp.pic.o")
         self.assertIn(host_object["uid"], tool["deps"])
         self.assert_induced_headers(graph, output, generated)
+
+    def tool_header_graph(self, native_sources=""):
+        manifest = "provider/internal/manifest.h"
+        self.configure_tool(f"""PROGRAM(wrapper)
+NO_UTIL()
+PEERDIR({PROJECT}/provider)
+SRCS(main.cpp)""", manifest)
+        self.write("wrapper/main.cpp", "int main() { return 0; }\n")
+        self.write("provider/ya.make", f"""LIBRARY(provider)
+NO_UTIL()
+IF (E2E_TARGET_HEADERS)
+    ADDINCL({PROJECT}/provider/target)
+ELSE()
+    ADDINCL({PROJECT}/provider/host)
+ENDIF()
+SRCS(main.cpp)
+END()
+""")
+        include_manifest = f"#include <{PROJECT}/{manifest}>\n"
+        self.write("provider/main.cpp", include_manifest)
+        self.write(manifest, '#include "context_leaf.h"\n')
+        for directory in ("provider/target", "provider/host", "consumer/include"):
+            self.write(f"{directory}/context_leaf.h", "#pragma once\n")
+        self.write("ya.make", "RECURSE(consumer)\n")
+        self.write("consumer/ya.make", f"""PY3_LIBRARY(consumer)
+ADDINCL({PROJECT}/consumer/include)
+PY_SRCS(answer.pyx)
+{native_sources}
+END()
+""")
+        self.write("consumer/answer.pyx", "def answer(): return 42\n")
+        self.write("consumer/use.cpp", include_manifest)
+
+        graph = self.graph(*PLATFORMS, "--target-platform-flag=E2E_TARGET_HEADERS=yes")
+        generated = self.node(graph, "consumer/answer.pyx.cpp")
+        compiled = self.node(graph, "consumer/answer.pyx.cpp.o")
+        self.assertIn(TOOL, generated["inputs"])
+        self.assertIn(generated["uid"], compiled["deps"])
+        self.assertIn(f"$(S)/{PROJECT}/{manifest}", compiled["inputs"])
+        self.assertNotIn(f"$(S)/{PROJECT}/{manifest}", generated["inputs"])
+        self.assert_context_header(self.node(graph, "provider/main.cpp.pic.o"), "provider/host")
+        return graph, compiled
+
+    def assert_context_header(self, node, directory):
+        headers = [path for path in node["inputs"] if path.endswith("/context_leaf.h")]
+        self.assertEqual(headers, [f"$(S)/{PROJECT}/{directory}/context_leaf.h"])
+
+    def test_induced_header_uses_target_tool_peer_includes(self):
+        _, compiled = self.tool_header_graph()
+        self.assert_context_header(compiled, "provider/target")
+
+    def test_induced_header_keeps_the_native_sources_established_includes(self):
+        graph, compiled = self.tool_header_graph("SRCS(use.cpp)")
+        self.assert_context_header(self.node(graph, "consumer/use.cpp.o"), "consumer/include")
+        self.assert_context_header(compiled, "consumer/include")
 
     def test_legacy_script_keeps_static_inputs(self):
         conf = (self.root / CORE_CONF).read_text()
