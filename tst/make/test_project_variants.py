@@ -104,6 +104,11 @@ class ProjectVariantsTest(MakeTest):
         graph = self.graph()
         self.node(graph, "generated/value.txt")
 
+
+class MapsProjectVariantsTest(MakeTest):
+    # YMAPS_SPROTO adds a policy-restricted PEERDIR to the Maps runtime.
+    project_name = f"maps/{PROJECT}"
+
     def test_maps_sproto(self):
         self.write("ya.make", "LIBRARY()\nSRCS(answer.proto helper.cpp)\nYMAPS_SPROTO(helper.cpp answer.proto)\nRESOURCE(answer.sproto.h /schema)\nEND()\n")
         self.write("answer.proto", 'syntax = "proto2"; package e2e; message Answer { optional int32 value = 1; }\n')
