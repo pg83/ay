@@ -148,6 +148,27 @@ SRCS(value.cpp)""")
         self.assertCountEqual(standalone["outputs"], self.paths("standalone.pyplugin", "standalone.a"))
         self.assertIn(standalone["uid"], graph["result"])
 
+    def test_joined_sources_are_members_in_action_order(self):
+        self.generator()
+        self.sources("value.cpp", "part.cpp")
+        self.library("""SRCS(value.cpp)
+JOIN_SRCS(joined.pyplugin part.cpp)
+RUN_PYTHON3(generate.py OUT later.pyplugin)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("joined.pyplugin", "later.pyplugin", "value.cpp.o"),
+                            ("joined.pyplugin", "later.pyplugin", "value.cpp.o"), (f"$(S)/{PROJECT}/part.cpp",))
+
+    def test_antlr_outputs_route_through_module_extensions(self):
+        self.write("Value.g4", "grammar Value; value : 'value';\n")
+        self.sources("value.cpp")
+        self.library("""SRCS(value.cpp)
+RUN_ANTLR4(Value.g4 -Dlanguage=Cpp IN Value.g4 OUT grammar.pyplugin grammar.o OUT_NOAUTO grammar.a unused.cpp)""")
+        graph = self.graph(LINUX)
+
+        self.assert_archive(graph, "libanswer.a", self.paths("grammar.pyplugin", "grammar.o", "grammar.a", "value.cpp.o"),
+                            ("grammar.pyplugin", "value.cpp.o"))
+
     def test_retried_producer_contributes_members_when_it_is_ready(self):
         self.generator()
         self.sources("z.cpp", "a.cpp")
