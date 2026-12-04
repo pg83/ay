@@ -498,13 +498,29 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 		}
 
 		pe := func() {
+			var inputs, roots InputChunks
+
+			if len(p.toolRefs) == 0 {
+				inputs = na.rootInputList(buildInputs)
+			} else {
+				// A direct tool dependency contributes its executable. Only the
+				// source inputs carry the included dependencies of their producers.
+				files := buildInputs[len(p.toolInputs):]
+				chunks := na.inputs.alloc(1 + len(files))
+				chunks[0] = p.toolInputs
+				inputs = appendRootInputRuns(chunks[:1], files)
+				na.inputs.commit(len(inputs))
+				inputs = inputs[:len(inputs):len(inputs)]
+				roots = inputs[1:]
+			}
+
 			e.emitReservedNode(NodeSpec{Node: Node{Platform: instance.Platform,
 				Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(cmdArgs),
 					Env: env}),
-				Env: env, Inputs: na.rootInputList(buildInputs), Outputs: outputs,
+				Env: env, Inputs: inputs, Outputs: outputs,
 				KV:             &cythonCppKV,
 				Resources:      resources,
-				ForeignDepRefs: p.toolRefs}, input: InputSpec{text: textInputs},
+				ForeignDepRefs: p.toolRefs}, input: InputSpec{roots: roots, text: textInputs},
 			}, cyRef)
 		}
 
