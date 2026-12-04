@@ -213,3 +213,32 @@ macro _E2E_CPP_PLUGIN_ACTION() {{
                     self.node(graph, filename + ".o"),
                     self.paths("B", "answer.pb.h", *outputs) | self.paths("S", filename) | self.header_inputs("configured_header", "selected"),
                 )
+
+    def test_configured_output_includes_apply_to_grouped_outputs(self):
+        path = "build/conf/proto.conf"
+        conf = (self.root / path).read_text()
+        declaration = "SET_APPEND(CPP_PROTO_OPTS $_PROTO_PLUGIN_ARGS_BASE($NAME $TOOL $EXTRA_OUT_FLAG))"
+        self.assertIn(declaration, conf)
+        self.write_tree(path, conf.replace(
+            declaration,
+            declaration + "\n    SET_APPEND(CPP_PROTO_OPTS $_E2E_CPP_PLUGIN_HEADERS())",
+            1,
+        ) + rf"""
+macro _E2E_CPP_PLUGIN_HEADERS() {{
+    .CMD=\${{hide;output_include:"${{ARCADIA_ROOT}}/{PROJECT}/includes/action.h"}}
+}}
+""")
+        self.tool("writer")
+        self.library()
+        self.schema()
+        self.headers("action")
+        graph = self.graph()
+        producer = self.node(graph, "answer.pb.h")
+        induced = self.header_inputs("action")
+        self.assertTrue(induced.isdisjoint(producer["inputs"]))
+        for filename in ("answer.pb.cc", "answer.writer.cc", "use_base.cpp", "use_writer.cpp"):
+            with self.subTest(source=filename):
+                node = self.node(graph, filename + ".o")
+                self.assertIn(producer["uid"], node["deps"])
+                self.assertTrue(induced.issubset(node["inputs"]), sorted(induced - set(node["inputs"])))
+        self.assertTrue(induced.isdisjoint(self.node(graph, "plain.cpp.o")["inputs"]))
