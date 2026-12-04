@@ -6,6 +6,7 @@ from tst.make.lib import MakeTest, ROS_CONFIG, ROS_PLUGIN, plain_stderr, ros_src
 
 GENERATOR = "sdg/sdc/ros/misc/ros_msg_generator/yamakes/generator/generator"
 ZERO_COPY_SUFFIXES = (".cc", "_zero_copy.cc", ".h", "_zero_copy.h", "_ros_converter.h")
+SERVICE_TRAITS = "$(S)/sdg/sdc/bros/traits/include/ros/service_traits.h"
 
 
 class RosConverterTest(MakeTest):
@@ -190,6 +191,100 @@ END()
         else:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Unsupported ROS file: Divide.srv", plain_stderr(result))
+
+    def require_services(self):
+        if not ros_supports_services(self.root):
+            self.skipTest("the active ROS_SRCS does not accept services")
+        return any(
+            isinstance(test, ast.Compare) and isinstance(test.left, ast.Call)
+            and any(isinstance(arg, ast.Constant) and arg.value == "_ROS_SPLIT_GENERATION" for arg in test.left.args)
+            for test in ros_srcs_conditions(self.root)
+        )
+
+    def test_service_generation_and_archive_members(self):
+        split_supported = self.require_services()
+        self.write("ya.make", """ROS_LIBRARY(sensor)
+ONLY_TAGS(CPP_ROS PY3_CPP_ROS PY3_ROS GO_ROS)
+ENABLE(ROS_PURE_PY)
+ROS_SRCS(Reading.msg api/Query.srv)
+IF (CPP_ROS)
+    SRCS(client.cpp)
+ENDIF()
+END()
+""")
+        self.write("Reading.msg", "int32 value\n")
+        self.write("api/Query.srv", "int32 question\n---\nint32 answer\n")
+        self.write("client.cpp", f'#include "{self.project_name}/Query.h"\n')
+        build = f"$(B)/{self.project_name}/"
+        source = f"$(S)/{self.project_name}/api/Query.srv"
+        stems = ("QueryRequest", "QueryResponse")
+        service_outputs = {"Query.h", *(stem + ext for stem in stems for ext in (".h", ".cc"))}
+        for split in (False, True) if split_supported else (False,):
+            with self.subTest(split=split):
+                graph = self.graph(f"-D_ROS_SPLIT_GENERATION={'yes' if split else 'no'}")
+                outputs = {out.removeprefix(build) for node in graph["graph"] for out in node["outputs"]
+                           if out.startswith(build + "Query")}
+                self.assertEqual(outputs, service_outputs | {stem + ".cc.o" for stem in stems})
+                for output in sorted(service_outputs):
+                    node = self.node(graph, output)
+                    expected = {output} if split else service_outputs
+                    self.assertCountEqual(node["outputs"], [build + name for name in expected])
+                    args, = self.generator_args(graph, node, source)
+                    self.assertEqual(args[1:3], ["--language", "cpp"])
+                    if split:
+                        self.assertEqual(args[args.index("--output-file") + 1], output)
+                    else:
+                        self.assertNotIn("--output-file", args)
+
+                consumer = self.node(graph, "client.cpp.o")
+                headers = {"Query.h", *(stem + ".h" for stem in stems)} if split else {"Query.h"}
+                self.assert_service_inputs(graph, consumer, build, headers)
+                self.assertIn(SERVICE_TRAITS, consumer["inputs"])
+                for stem in stems:
+                    compiled = self.node(graph, stem + ".cc.o")
+                    headers = {stem + ".h"} if split else {"Query.h"}
+                    self.assert_service_inputs(graph, compiled, build, {stem + ".cc", *headers})
+                    self.assertEqual(SERVICE_TRAITS in compiled["inputs"], not split)
+
+                for archive, members in (("libsensor.a", {"client.cpp.o", *(stem + ".cc.o" for stem in stems)}),
+                                         ("libsensor.global.a", {"Reading.cc.o"})):
+                    node = self.node(graph, archive)
+                    self.assert_service_inputs(graph, node, build, members)
+                    args, = [cmd["cmd_args"] for cmd in node["cmds"]
+                             if any(arg.endswith("/link_lib.py") for arg in cmd["cmd_args"])]
+                    self.assertCountEqual(
+                        [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in args if arg.endswith(".o")],
+                        [build + member for member in members],
+                    )
+
+                args, = self.generator_args(graph, self.node(graph, "srv/_Query.py"), source)
+                self.assertEqual(args[1:3], ["--language", "python"])
+                reading = f"$(S)/{self.project_name}/Reading.msg"
+                for output, lang in (("Reading.py.h", "python_cpp_bindings"), ("msg/_Reading.py", "python"),
+                                     ("Reading.go", "golang")):
+                    args, = self.generator_args(graph, self.node(graph, output), reading)
+                    self.assertEqual(args[1:3], ["--language", lang])
+
+    def assert_service_inputs(self, graph, node, build, outputs):
+        self.assertEqual({out.removeprefix(build) for out in node["inputs"] if out.startswith(build)}, outputs)
+        producers = {self.node(graph, out)["uid"] for out in outputs}
+        self.assertTrue(producers <= set(node["deps"]))
+
+    def test_service_rejects_zero_copy_and_converter_modifiers(self):
+        split_supported = self.require_services()
+        self.write("Query.srv", "int32 question\n---\nint32 answer\n")
+        modifiers = ("ZERO_COPY", "INCLUDE_CONVERTER", "INCLUDE_CONVERTER ZERO_COPY") if split_supported else ("ZERO_COPY",)
+        for modifier in modifiers:
+            with self.subTest(modifier=modifier):
+                self.write("ya.make", "ROS_LIBRARY(sensor)\nONLY_TAGS(CPP_ROS)\n"
+                           f"ROS_SRCS({modifier} Query.srv invalid.ros)\nEND()\n")
+                errors = plain_stderr(self.make("-k"))
+                if split_supported:
+                    self.assertIn("ZERO_COPY and INCLUDE_CONVERTER for .srv files are not allowed", errors)
+                    self.assertNotIn("Unsupported ROS file: invalid.ros", errors)
+                else:
+                    self.assertIn("ZERO_COPY for .srv file is not allowed", errors)
+                    self.assertIn("Unsupported ROS file: invalid.ros", errors)
 
     def test_service_command_does_not_change_ros_srcs(self):
         if ros_supports_services(self.root):
