@@ -129,6 +129,14 @@ class ImplibOptionsTest(MakeTest):
                 self.write("ya.make", f"LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/libanswer.so {option})\nEND()\n")
                 self.assertNotEqual(self.make().returncode, 0)
 
+    def test_explicit_empty_import_library_callback_is_kept(self):
+        self.write("ya.make", 'LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/libanswer.so DLOPEN_CALLBACK "")\nEND()\n')
+        graph = self.graph()
+        node = self.node(graph, "libanswer.so.init.c")
+        args = self.implib_args(graph, node)
+        callback = args.index("--dlopen-callback")
+        self.assertEqual(args[callback + 1:callback + 3], ["", "--outdir"])
+
     def test_import_library_options_reject_unknown_arguments(self):
         self.write("ya.make", "LIBRARY()\nGENERATE_IMPLIB(answer /usr/lib/libanswer.so UNKNOWN_OPTION)\nEND()\n")
         self.assertNotEqual(self.make().returncode, 0)
