@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"maps"
-	"path"
 	"slices"
 	"strings"
 )
@@ -140,37 +138,40 @@ func (e *EmitContext) notsGrpcError(dir string, opts []string) string {
 		"Docs: https://docs.yandex-team.ru/frontend-in-arcadia/references/TS_PROTO#grpc"
 }
 
-func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, version string) string {
+func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, config notsProjectInputs, version string) string {
 	pm := e.ctx.parsers
 	lock := pm.notsLockfile(dir + "/pnpm-lock.yaml")
 	head := "Project is configured to use @yatool/prebuilder. \n"
 
 	if strings.HasPrefix(version, "0.") {
-		if len(lock.NoHasAddons) == 0 {
+		var missing []string
+		for _, entry := range lock.entries {
+			if entry.requiresBuild && !entry.hasAddons {
+				missing = append(missing, entry.name)
+			}
+		}
+		if len(missing) == 0 {
 			return ""
 		}
 
 		return head + "Some packages in the pnpm-lock.yaml are misconfigured.\n" +
 			"Run " + tsGreen + "`ya tool nots update-lockfile`" + tsReset + " to fix lockfile.\n" +
 			"All packages with `requiresBuild:true` have to be marked with `hasAddons:true/false`.\n" +
-			"Misconfigured keys: \n  - " + strings.Join(lock.NoHasAddons, "\n  - ")
+			"Misconfigured keys: \n  - " + strings.Join(missing, "\n  - ")
 	}
 
-	overrides := notsObject(notsObject(pj["pnpm"])["overrides"])
-
-	if config := notsString(notsObject(pj["nots"])["commonConfigPath"]); config != "" {
-		overrides = maps.Clone(overrides)
-
-		for key := range notsObject(pm.notsYAML(path.Join(dir, config))["overrides"]) {
-			overrides[key] = true
-		}
-	}
+	localOverrides := notsObject(config.local["overrides"])
+	commonOverrides := notsObject(config.common["overrides"])
 
 	flags := notsObject(notsObject(pj["@yatool/prebuilder"])["usePrebuild"])
 
 	var messages []string
 
-	for _, key := range lock.RequiresBuild {
+	for _, entry := range lock.entries {
+		if !entry.requiresBuild {
+			continue
+		}
+		key := entry.name
 		if _, ok := flags[key]; !ok && !strings.HasPrefix(key, "@yandex-prebuild/") {
 			if len(messages) == 0 {
 				messages = append(messages, "These packages possibly have addons but are not checked yet:")
@@ -183,7 +184,9 @@ func (e *EmitContext) notsPrebuilderError(dir string, pj map[string]any, version
 	var missing []string
 
 	for _, key := range fact(pm.fs, prebuildKeysFact, internStr(dir+"/package.json")) {
-		if _, ok := overrides[key]; !ok && flags[key] == true {
+		_, local := localOverrides[key]
+		_, common := commonOverrides[key]
+		if !local && !common && flags[key] == true {
 			missing = append(missing, "  - "+key)
 		}
 	}

@@ -89,22 +89,21 @@ var cfgVarsFact = newFact("cfg-vars", 1, func(_ string, data [][]byte, w *FactWr
 	return r.texts(r.strs())
 })
 
-var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWriter) {
+var lockFact = newFact("pnpm-lock", 2, func(_ string, data [][]byte, w *FactWriter) {
 	text := concatChunks(data)
-	version, entries, ok := notsLockfileScan(text)
+	doc, ok := notsLockfileScan(text)
 
 	if extractFailure(w, func() {
 		if !ok {
-			version, entries = notsLockfileDecode(text)
+			doc = notsLockfileDecode(text)
 		}
 	}) {
 		return
 	}
 
-	w.text(version)
-	w.int(uint32(len(entries)))
+	w.int(uint32(len(doc.entries)))
 
-	for _, e := range entries {
+	for _, e := range doc.entries {
 		w.text(e.name)
 		w.text(e.typ)
 		w.text(e.tarball)
@@ -112,12 +111,29 @@ var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWrit
 		w.flag(e.requiresBuild)
 		w.flag(e.hasAddons)
 	}
+
+	w.int(uint32(len(doc.optional)))
+	for _, name := range slices.Sorted(maps.Keys(doc.optional)) {
+		restrictions := doc.optional[name]
+		w.text(name)
+		w.int(uint32(restrictions.invalid))
+		for _, values := range restrictions.values {
+			if values == nil {
+				w.int(0)
+			} else {
+				w.int(uint32(len(values)) + 1)
+				for _, value := range values {
+					w.text(value)
+				}
+			}
+		}
+	}
 }, func(r *FactReader, _ string) LockDoc {
 	if r.int() != 0 {
 		return LockDoc{err: r.text()}
 	}
 
-	doc := LockDoc{version: r.text(), entries: make([]notsLockEntry, r.int())}
+	doc := LockDoc{entries: make([]notsLockEntry, r.int())}
 
 	for i := range doc.entries {
 		e := &doc.entries[i]
@@ -126,6 +142,19 @@ var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWrit
 		e.requiresBuild, e.hasAddons = r.int() != 0, r.int() != 0
 	}
 
+	if count := r.int(); count > 0 {
+		doc.optional = make(map[string]notsPlatformConstraints, count)
+		for range count {
+			name := r.text()
+			restrictions := notsPlatformConstraints{invalid: uint8(r.int())}
+			for i := range restrictions.values {
+				if count := r.int(); count > 0 {
+					restrictions.values[i] = r.texts(int(count - 1))
+				}
+			}
+			doc.optional[name] = restrictions
+		}
+	}
 	return doc
 })
 
@@ -469,9 +498,9 @@ type ResourceBundleDoc struct {
 }
 
 type LockDoc struct {
-	version string
-	entries []notsLockEntry
-	err     string
+	entries  []notsLockEntry
+	optional map[string]notsPlatformConstraints
+	err      string
 }
 
 type CanonDoc struct {

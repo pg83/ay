@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -90,10 +91,60 @@ func (e *EmitContext) notsToolInputs(cmd *Cmd, inputs []VFS, env Environment, po
 	return inputs
 }
 
+func notsHostTarballPlatform(env Environment) notsTarballPlatform {
+	var os, cpu string
+
+	switch {
+	case env.is(envHostOsLinux, strYes):
+		os = "linux"
+	case env.is(envHostOsDarwin, strYes):
+		os = "darwin"
+	case env.is(envHostOsWindows, strYes):
+		os = "win32"
+	}
+
+	switch {
+	case env.is(envHostArchX8664, strYes):
+		cpu = "x64"
+	case env.is(envHostArchArm64, strYes):
+		cpu = "arm64"
+	case env.is(envHostArchX86, strYes):
+		cpu = "ia32"
+	}
+
+	if os == "" || cpu == "" {
+		return notsTarballPlatform{}
+	}
+
+	// The target's libc flags do not describe the Node.js executable.
+	return notsTarballPlatform{os, cpu, "unknown"}
+}
+
+func notsPrepareUsesPlatformArg(command string, env Environment, stack []ENV) bool {
+	for ref, separator := range commandRefs(command) {
+		if separator || ref.raw || ref.process || ref.flags&modHide != 0 {
+			continue
+		}
+
+		variable := internedEnv(ref.name)
+		if variable == envTsPrepareDepsPlatformArg {
+			return true
+		}
+
+		if variable != 0 && len(stack) < cap(stack) && !slices.Contains(stack, variable) &&
+			notsPrepareUsesPlatformArg(env.string(variable), env, append(stack, variable)) {
+			return true
+		}
+	}
+
+	return false
+}
+
 type notsProjectInputs struct {
-	files        []VFS
-	hasHooks     bool
-	hasOverrides bool
+	files         []VFS
+	local, common map[string]any
+	hasHooks      bool
+	hasOverrides  bool
 }
 
 func (pm *IncludeParserManager) notsProjectInputs(dir string, pj map[string]any, policy VFS) notsProjectInputs {
@@ -154,8 +205,34 @@ func (pm *IncludeParserManager) notsProjectInputs(dir string, pj map[string]any,
 	}
 
 	result.hasOverrides = len(notsObject(local["overrides"])) != 0 || len(notsObject(common["overrides"])) != 0
+	result.local, result.common = local, common
 	slices.SortFunc(result.files, vfsCompare)
 	result.files = slices.Compact(result.files)
 
 	return result
+}
+
+func (config notsProjectInputs) supportedArchitectures() any {
+	localAxes, hasLocal := config.local["supportedArchitectures"]
+	commonAxes := config.common["supportedArchitectures"]
+	if !hasLocal {
+		return commonAxes
+	}
+
+	localMap, localIsMap := localAxes.(map[string]any)
+	commonMap, commonIsMap := commonAxes.(map[string]any)
+	if !localIsMap || !commonIsMap {
+		return localAxes
+	}
+
+	merged := maps.Clone(commonMap)
+	for axis, value := range localMap {
+		if commonValues, commonList := commonMap[axis].([]any); commonList {
+			if localValues, localList := value.([]any); localList {
+				value = slices.Concat(commonValues, localValues)
+			}
+		}
+		merged[axis] = value
+	}
+	return merged
 }

@@ -741,7 +741,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	if pj["usePrebuilder"] == true {
-		if msg := e.notsPrebuilderError(dir, pj, metadata.prebuilderVersion()); msg != "" {
+		if msg := e.notsPrebuilderError(dir, pj, config, metadata.prebuilderVersion()); msg != "" {
 			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: msg})
 		}
 	}
@@ -835,9 +835,23 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	var uris []string
 	var tarballs []string
 
+	var platform notsTarballPlatform
+	if !c.AutoProto && env.hasBindingID(envTsPrepareDepsPlatformArg) {
+		platform = notsHostTarballPlatform(env)
+		command := e.instance.Platform.conf.moduleProperty(e.d.confModule, moduleCommand)
+		var stack [confMacroCallStackSize]ENV
+		if platform[0] != "" && notsPrepareUsesPlatformArg(command.string(), env, stack[:0]) {
+			prepArgs = append(prepArgs, "--tarballs-platform", platform[0], platform[1], platform[2])
+		}
+	}
+
 	if hasDeps {
 		if !c.LocalCLI {
-			for _, pkg := range pm.notsLockfile(dir + "/pnpm-lock.yaml").Packages {
+			var supported any
+			if platform[0] != "" {
+				supported = config.supportedArchitectures()
+			}
+			for pkg := range pm.notsTarballs(dir+"/pnpm-lock.yaml", policy, platform, supported) {
 				uris = append(uris, pkg.URI)
 				tarballs = append(tarballs, pkg.Path)
 			}
@@ -848,7 +862,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	if c.AutoProto {
 		if c.Hermetic {
-			for _, pkg := range pm.notsLockfile(c.ProtoDeps + "/pnpm-lock.yaml").Packages {
+			for pkg := range pm.notsTarballs(c.ProtoDeps+"/pnpm-lock.yaml", policy, notsTarballPlatform{}, nil) {
 				uris = append(uris, pkg.URI)
 			}
 
@@ -862,8 +876,6 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 			peers := append([]string{"$_TS_PROTO_PEERS"}, values...)
 
 			slices.Sort(peers)
-
-			env := Environment{s: &e.frame.ifEnv}
 
 			env.setString(envTsProtoPeers, strings.Join(values, " "))
 
@@ -944,6 +956,12 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 	if !c.AutoProto {
 		pj = ctx.parsers.notsJSON(dir + "/package.json")
+		if state.HasDependencies {
+			lock := ctx.parsers.notsLockfileHeader(dir + "/pnpm-lock.yaml")
+			if lock.invalidImporters != "" {
+				throwFmt("Invalid importers in lockfile: %s", lock.invalidImporters)
+			}
+		}
 	}
 
 	globals, ok := e.bindNotsRuntime(pj, c, e.notsMetadata())
