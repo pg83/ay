@@ -59,7 +59,7 @@ var distbuildFlagsFact = newFact("distbuild-flags", 3, func(rel string, data [][
 	}
 
 	return variants
-})
+}).directFile()
 
 func distbuildBoolOption(rootConf, makeConf map[string]any, name string, fallback bool) bool {
 	if value, ok := makeConf[name].(bool); ok {
@@ -80,7 +80,7 @@ func (mf *MakeFlags) applyDistbuildOptions(fs *Tree, rootConf, makeConf map[stri
 		return
 	}
 
-	if !fs.isFile(srcRootRel, distbuildOptionsFile.string()) {
+	if !fs.backend.readableFile(distbuildOptionsFile.string()) {
 		// Frozen slices omit the source of the frontend that set CONSISTENT_DEBUG alone.
 		mf.globalFlags["CONSISTENT_DEBUG"] = "yes"
 

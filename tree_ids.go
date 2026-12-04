@@ -137,6 +137,10 @@ func (fs *Tree) fileObjectID(file STR) ObjectID {
 		return id
 	}
 
+	return fs.directFileObjectID(rel)
+}
+
+func (fs *Tree) directFileObjectID(rel string) ObjectID {
 	if id := fs.objectID(rel, false); id.known() {
 		return id
 	}
@@ -285,7 +289,11 @@ func (fs *Tree) factFindParam(kind *FactKind, file STR, param string) (FactReade
 		return FactReader{}, slot, false
 	}
 
-	slot.id = fs.fileObjectID(file)
+	if kind.directFile {
+		slot.id = fs.directFileObjectID(slot.rel)
+	} else {
+		slot.id = fs.fileObjectID(file)
+	}
 
 	if !slot.id.known() {
 		return FactReader{}, slot, false

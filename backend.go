@@ -11,6 +11,7 @@ type Backend interface {
 	isSymlink(rel string) bool
 	pathExists(rel string) bool
 	nonSymlinkExists(rel string) bool
+	readableFile(rel string) bool
 	confRoot() string
 	testPathReadError(rel string) error
 	hasIDs() bool

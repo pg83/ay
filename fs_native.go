@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -133,15 +135,34 @@ func (b *DirBackend) isSymlink(rel string) bool {
 	return b.lstat(&b.pathBuf, rel, &st) && st.Mode&syscall.S_IFMT == syscall.S_IFLNK
 }
 
-func (b *DirBackend) pathExists(rel string) bool {
-	_, err := os.Stat(filepath.Join(b.fs.srcRoot, rel))
+func statSourcePath(name string) os.FileInfo {
+	info, err := os.Stat(name)
 
 	if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) &&
 		!errors.Is(err, syscall.ENAMETOOLONG) && !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ELOOP) {
 		throw(err)
 	}
 
-	return err == nil
+	return info
+}
+
+func (b *DirBackend) pathExists(rel string) bool {
+	return statSourcePath(filepath.Join(b.fs.srcRoot, rel)) != nil
+}
+
+func (b *DirBackend) readableFile(rel string) bool {
+	name := filepath.Join(b.fs.srcRoot, rel)
+	info := statSourcePath(name)
+
+	if info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+
+	if err := unix.Faccessat(unix.AT_FDCWD, name, unix.R_OK, unix.AT_EACCESS); err != nil {
+		throwFmt("open %s: %v", rel, err)
+	}
+
+	return true
 }
 
 func (b *DirBackend) nonSymlinkExists(rel string) bool {

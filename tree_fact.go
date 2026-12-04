@@ -12,8 +12,9 @@ var (
 )
 
 type FactKind struct {
-	name string
-	seed uint64
+	name       string
+	seed       uint64
+	directFile bool
 }
 
 func newFactKind(name string, version uint32) *FactKind {
@@ -149,6 +150,12 @@ type Fact[T any] struct {
 
 func newFact[T any](name string, version uint32, extract func(rel string, data [][]byte, w *FactWriter), decode func(r *FactReader, rel string) T) *Fact[T] {
 	return &Fact[T]{kind: newFactKind(name, version), extract: extract, decode: decode, memo: newSparseMap[STR, T](16)}
+}
+
+func (f *Fact[T]) directFile() *Fact[T] {
+	f.kind.directFile = true
+
+	return f
 }
 
 func fact[T any](fs *Tree, f *Fact[T], file STR) T {

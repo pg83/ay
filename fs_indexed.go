@@ -92,6 +92,11 @@ func (b *ArchiveBackend) readFile(rel string) [][]byte {
 	i := b.nodeOf(rel)
 
 	if i < 0 {
+		// A cached directory listing can omit a link in the path.
+		i = b.lookupRel(rel)
+	}
+
+	if i < 0 {
 		throwFmt("open %s: %v", rel, syscall.ENOENT)
 	}
 
@@ -164,6 +169,20 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 
 func (b *ArchiveBackend) nonSymlinkExists(rel string) bool {
 	return b.pathExists(rel)
+}
+
+func (b *ArchiveBackend) readableFile(rel string) bool {
+	i := b.lookupRel(rel)
+
+	if i < 0 || b.tree.isDir(i) {
+		return false
+	}
+
+	if b.tree.mode(i)&ownerRead == 0 {
+		throwFmt("open %s: %v", rel, syscall.EACCES)
+	}
+
+	return true
 }
 
 func (b *ArchiveBackend) testPathReadError(rel string) error {
