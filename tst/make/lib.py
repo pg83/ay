@@ -108,6 +108,15 @@ class MakeTest(unittest.TestCase):
         self.project = self.root / self.project_name
         if self.backend == "ay":
             self.private_directory(Path(self.project_name).parent)
+        elif not self.project.parent.is_dir():
+            # ya uses a private overlay, which may lack a fixture's namespace.
+            if not self.project.parent.resolve().is_relative_to(self.root.resolve()):
+                raise ValueError(f"{self.project.parent} is outside the private source overlay")
+            for parent in reversed(Path(self.project_name).parents):
+                directory = self.root / parent
+                if not directory.exists():
+                    directory.mkdir()
+                    self.addCleanup(directory.rmdir)
         # Never reuse or remove a pre-existing directory in the user's tree.
         self.project.mkdir()
         self.addCleanup(shutil.rmtree, self.project)

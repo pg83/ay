@@ -4,7 +4,8 @@ Arcadia d02375f8 predates Rust modules. The files below are trunk's Rust
 module and macro definitions (2026-11) and the Rust support of Arcadia
 3b36097f: the ymake plugin, the toolchain and the
 shared runtime, and the two ymake.core.conf lines that enable them. A tree
-with its own build/conf/rust.conf keeps it.
+with its own build/conf/rust.conf keeps it. The compatibility fixture also
+enables direct PY3 peers of Rust crates, as trunk's python.conf does.
 
 Trunk's rust.conf restricts Rust modules to contrib/, build/rust/,
 build/tests/rust/ and a few listed directories, so the fixtures live in
@@ -387,8 +388,13 @@ def install(test):
     ):
         test.assertEqual(core.count(anchor), 1, anchor)
         core = core.replace(anchor, replacement)
+    python = (test.root / "build/conf/python.conf").read_text()
+    anchor = " RESOURCE_LIB DLL_LIB ALICE_NLG_LIB)"
+    test.assertEqual(python.count(anchor), 1, anchor)
+    python = python.replace(anchor, " RESOURCE_LIB DLL_LIB ALICE_NLG_LIB RUST)")
     for path, text in (
         ("build/ymake.core.conf", core),
+        ("build/conf/python.conf", python),
         ("build/conf/rust.conf", RUST_CONF),
         ("build/plugins/rust.py", RUST_PLUGIN),
         ("build/scripts/rust.py", RUST_SCRIPT),
