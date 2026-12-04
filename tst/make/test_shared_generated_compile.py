@@ -99,6 +99,16 @@ END()
         self.write("ya.make", "RECURSE(excluded)\n")
         self.assert_copy_scope(self.graph(), "excluded", False)
 
+    def test_platform_exclusion_overrides_the_makefile_tags(self):
+        self.require_cow()
+        self.proto_peers()
+        self.copy_sources(
+            "excluded", "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)", "MODULE_TAG == CPP_COW_PROTO",
+            other_only_source="absent/missing.tmpl",
+        )
+        self.write("ya.make", "RECURSE(excluded)\n")
+        self.assert_copy_scope(self.graph("-DEXCLUDE_SUBMODULES=CPP_COW_PROTO"), "excluded", False)
+
     def test_native_copy_scope_with_only_cpp_proto(self):
         self.proto_peers()
         self.copy_sources("native_only", "ONLY_TAGS(CPP_PROTO)", "MODULE_TAG == CPP_COW_PROTO")
@@ -125,17 +135,53 @@ multimodule PROTO_LIBRARY {
         MODULE_SUFFIX=.later$_CPP_PROTO_MODULE_SUFFIX
         DISABLE(START_TARGET)
     }
+    module ZZZ_SEPARATE_CPP: _CPP_PROTO {
+        .ALIASES=SRCS=_APPHOST_COW_PROTO_SRCS
+        SET(MODULE_LANG)
+        MODULE_SUFFIX=.separate$_CPP_PROTO_MODULE_SUFFIX
+        OBJ_SUF=.separate
+        DISABLE(START_TARGET)
+    }
 }
 """)
         self.proto_peers()
         self.copy_sources("earlier", "ONLY_TAGS(AAA_SHARED_CPP CPP_PROTO)", "MODULE_TAG == AAA_SHARED_CPP")
         self.copy_sources("opted_in", "ONLY_TAGS(CPP_PROTO)\nINCLUDE_TAGS(ZZZ_SHARED_CPP)", "MODULE_TAG == ZZZ_SHARED_CPP")
+        self.copy_sources("separate", "ONLY_TAGS(CPP_PROTO ZZZ_SEPARATE_CPP)", "MODULE_TAG == ZZZ_SEPARATE_CPP")
         self.copy_sources(
-            "default", "EXCLUDE_TAGS(AAA_SHARED_CPP CPP_COW_PROTO DESC_PROTO GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO)",
+            "default", "EXCLUDE_TAGS(AAA_SHARED_CPP CPP_COW_PROTO DESC_PROTO GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO ZZZ_SEPARATE_CPP)",
             "MODULE_TAG == ZZZ_SHARED_CPP", other_only_source="absent/missing.tmpl",
         )
-        self.write("ya.make", "RECURSE(earlier opted_in default)\n")
+        self.write("ya.make", "RECURSE(earlier opted_in separate default)\n")
         graph = self.graph()
-        for directory, other_owner in (("earlier", False), ("opted_in", True), ("default", False)):
+        for directory, other_owner in (("earlier", False), ("opted_in", True), ("separate", False), ("default", False)):
             with self.subTest(directory=directory):
                 self.assert_copy_scope(graph, directory, other_owner)
+
+    def test_other_language_variants_can_submit_a_shared_native_object(self):
+        cases = {"go": "GO_PROTO", "java": "JAVA_PROTO", "descriptor": "DESC_PROTO"}
+        self.write("ya.make", "RECURSE(" + " ".join(cases) + ")\n")
+        for directory, tag in cases.items():
+            self.write(f"{directory}/ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO {tag})
+SRCS(answer.proto)
+COPY_FILE(source.tmpl shared.cpp AUTO)
+IF (MODULE_TAG == CPP_PROTO)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == {tag})
+    CFLAGS(-DOTHER_OWNER=${{MODULE_TAG}})
+ENDIF()
+END()
+""")
+            self.write(f"{directory}/answer.proto", 'syntax = "proto3"; message Answer {}\n')
+            self.write(f"{directory}/source.tmpl", "int answer() { return 1; }\n")
+
+        graph = self.graph()
+        for directory, tag in cases.items():
+            with self.subTest(tag=tag):
+                for output, expected in (("shared.cpp.o", f"-DOTHER_OWNER={tag}"), ("answer.pb.cc.o", "-DNATIVE_OWNER")):
+                    node = self.node(graph, f"{directory}/{output}")
+                    flags = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg.startswith(("-DNATIVE_OWNER", "-DOTHER_OWNER"))]
+                    self.assertEqual(flags, [expected], output)
