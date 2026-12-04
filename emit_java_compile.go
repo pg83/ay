@@ -5,6 +5,8 @@ import "slices"
 var (
 	envCompileKt       = internEnv("COMPILE_KT")
 	envRealPrjName     = internEnv("REALPRJNAME")
+	javaJavacRecipe    = macroRef{name: "COMPILE_JAVA_SRCLIST"}
+	javaExternalRecipe = macroRef{name: "COMPILE_JAVA"}
 	javaJavacOptsRef   = macroRef{name: "JAVAC_OPTS"}
 	javaKotlincOptsVar = internStr("KOTLINC_OPTS_VALUE")
 )
@@ -15,6 +17,12 @@ type javaKotlinCompile struct {
 	tools     []NodeRef
 	resources []STR
 	cwd       ANY
+	env       EnvVars
+}
+
+type javaCompileEnvironment struct {
+	entries   EnvVars
+	resources []STR
 }
 
 func (ctx *GenCtx) javaBindCommandResources(jm *JavaModule, env Environment) {
@@ -30,7 +38,6 @@ func (ctx *GenCtx) javaBindCommandResources(jm *JavaModule, env Environment) {
 }
 
 func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
-	ctx.javaBindCommandResources(jm, env)
 	env.setString(envRealPrjName, jm.name)
 
 	d := jm.data
@@ -40,6 +47,7 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 
 	var javac [24]ANY
 	d.javacOpts.Args = ctx.na.anyList(scope.appendRef(javac[:0], &javaJavacOptsRef)...)
+	d.compileEnv = ctx.bindJavaCompileEnvironment(scope, jm.unit.kind == juExternal)
 
 	if jm.unit.kind != juJar || !d.withKotlin {
 		return
@@ -73,10 +81,18 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 		}
 		return input.any()
 	}
+	var envScratch [8]EnvVar
+	entries := EnvVars(envScratch[:0])
 	scope.effects = &commandEffects{
-		attributeFlags: modCwd,
-		attribute: func(_ macroFlags, _, value ANY) ANY {
-			kt.cwd = cwdANY(value.string())
+		attributeFlags: modCwd | modEnv,
+		attribute: func(flags macroFlags, _, value ANY) ANY {
+			switch {
+			case flags&modCwd != 0:
+				kt.cwd = cwdANY(value.string())
+			case flags&modEnv != 0:
+				entries.setCommandAttribute(flags, value.string())
+				scope.env.recordCommandResourcePaths(value.string())
+			}
 			return value
 		},
 	}
@@ -85,6 +101,56 @@ func (ctx *GenCtx) javaBindCompileCommands(jm *JavaModule, env Environment) {
 	recipe := conf.state.parseStructuredTemplate(structuredTemplateKey{text: text}, text == conf.platformEnv.string(envCompileKt))
 	var args [48]ANY
 	kt.args = ctx.na.anyList(scope.appendArgs(args[:0], recipe)...)
+	kt.env = ctx.na.envList(entries...)
+}
+
+func (ctx *GenCtx) bindJavaCompileEnvironment(scope commandBindings, external bool) *javaCompileEnvironment {
+	recipe := &javaJavacRecipe
+	if external {
+		recipe = &javaExternalRecipe
+	}
+
+	var envScratch [8]EnvVar
+	entries := EnvVars(envScratch[:0])
+	scope.discardArgs = true
+	scope.env.resourceUses = nil
+	scope.effects = &commandEffects{
+		attributeFlags: modEnv,
+		attribute: func(flags macroFlags, _, value ANY) ANY {
+			entries.setCommandAttribute(flags, value.string())
+			return value
+		},
+	}
+
+	scope.appendRef(nil, recipe)
+	if len(entries) == 0 {
+		return nil
+	}
+
+	var resourceScratch [4]STR
+	resources := resourceScratch[:0]
+	scope.env.resourceUses = &resources
+	for _, entry := range entries {
+		scope.env.recordCommandResourcePaths(entry.Value.string())
+	}
+
+	slot := &ctx.javaCompileEnvMemo[btoi(external)]
+	if previous := *slot; previous != nil && slices.Equal(previous.entries, entries) && slices.Equal(previous.resources, resources) {
+		return previous
+	}
+
+	*slot = &javaCompileEnvironment{entries: ctx.na.envList(entries...), resources: ctx.na.strs.list(resources...)}
+	return *slot
+}
+
+func (b *javaNodeBuilder) compileCommand(args []ANY, environment *javaCompileEnvironment) {
+	if environment == nil {
+		b.cmd(args, bldRootDirVFS)
+		return
+	}
+
+	b.cmd(args, bldRootDirVFS, environment.entries...)
+	b.cmds[len(b.cmds)-1].Resources = environment.resources
 }
 
 func (b *javaNodeBuilder) appendJavacOpts(args []ANY, opts CompilerFlagValue) []ANY {

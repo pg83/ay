@@ -26,6 +26,7 @@ const (
 	prepBatchMax    = 128
 	resourceRootVar = "$(RESOURCE_ROOT)"
 	resourceRootDir = "resource_root"
+	shallowRootVar  = "$(SHALLOW_ROOT)"
 )
 
 type CmdPrefix struct {
@@ -540,7 +541,12 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 		env := os.Environ()
 
 		for _, e := range commandEnv {
-			env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
+			value := mountANY(e.Value, srcMount, bldMount)
+			if strings.Contains(value, shallowRootVar) {
+				// Use the persistent build root for state shared by several actions.
+				value = strings.ReplaceAll(value, shallowRootVar, throw2(filepath.Abs(ex.bldRoot)))
+			}
+			env = append(env, e.name().sharedString()+"="+value)
 		}
 
 		if os.Getenv("YA_TOKEN") == "" && (n.KV.P == pkSB || (n.KV.P == pkFETCH && argsNeedSandboxToken(args))) {

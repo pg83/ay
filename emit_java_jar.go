@@ -285,7 +285,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 			ctx.javaKaptCmds(jm, b, kt)
 		}
 
-		b.cmdChunks(ctx.na.chunkList(kt.args), kt.cwd, lcAll)
+		b.cmdChunks(ctx.na.chunkList(kt.args), kt.cwd, kt.env...)
 		d.kotlinCompile = nil
 
 		allKt := build(jm.dir, "/all-kt-sources.txt")
@@ -336,7 +336,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	javac = append(javac, strD.any(), cls.any(), strG.any(), strEncoding.any(), strUtf8.any())
-	b.cmd(javac, bldRootDirVFS, lcAll)
+	b.compileCommand(javac, d.compileEnv)
 
 	if abi {
 		abiDir := build(jm.dir, "/abi")
@@ -534,7 +534,7 @@ func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt *j
 		args = append(args, strP.any(), internV("plugin:org.jetbrains.kotlin.kapt3:processors=", p).any())
 	}
 
-	b.cmdIn(args, compileKt.cwd, EnvVar{Name: envLcAll, Value: strEnUsUtf8.any()})
+	b.cmdIn(args, compileKt.cwd, compileKt.env...)
 
 	res := b.python(buildScriptsResolveJavaSrcsPy)
 

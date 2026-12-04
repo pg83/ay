@@ -258,6 +258,7 @@ func (c *CanonBuf) writeCmdSlice(cmds []Cmd) {
 }
 
 func (c *CanonBuf) writeEnv(env EnvVars) {
+	env = env.withUID()
 	c.writeUint32(uint32(len(env)))
 
 	for _, e := range env {

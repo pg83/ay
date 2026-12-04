@@ -285,6 +285,7 @@ type JavaData struct {
 	detekt                 bool
 	kotlincOpts            javaCondVar
 	javacOpts              CompilerFlagValue
+	compileEnv             *javaCompileEnvironment
 	kotlinCompile          *javaKotlinCompile
 	abiJar                 bool
 	errorProne             bool

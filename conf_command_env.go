@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -152,11 +153,74 @@ func commandEnvironment(values map[string]string, na *NodeArenas, previous EnvVa
 }
 
 func setCommandEnvironment(values map[string]string, text string) {
-	for _, assignment := range splitShellWords(text) {
-		if name, value, _ := strings.Cut(assignment, "="); name != "" {
-			values[name] = value
+	eachCommandEnvAssignment(text, func(name, value string) {
+		values[name] = value
+	})
+}
+
+func eachCommandEnvAssignment(text string, set func(name, value string)) {
+	eachQuotedWord(text, 0, func(word STR) {
+		if name, value, _ := strings.Cut(word.string(), "="); name != "" {
+			set(name, value)
+		}
+	})
+}
+
+func (env *EnvVars) setCommandAttribute(flags macroFlags, text string) {
+	eachCommandEnvAssignment(text, func(name, value string) {
+		id := internEnv(name)
+		if flags&commandEnvNoUID != 0 {
+			id |= envRuntimeOnly
+		}
+		env.setCommandEntry(EnvVar{Name: id, Value: internStr(value).any()})
+	})
+}
+
+func (env *EnvVars) setCommandEntry(entry EnvVar) {
+	if entry.Name&envRuntimeOnly == 0 {
+		// An ordinary assignment also replaces an earlier runtime override.
+		if index := slices.IndexFunc(*env, func(old EnvVar) bool {
+			return old.Name == entry.Name|envRuntimeOnly
+		}); index >= 0 {
+			*env = slices.Delete(*env, index, index+1)
 		}
 	}
+
+	for i, old := range *env {
+		if old.Name == entry.Name {
+			(*env)[i] = entry
+			return
+		}
+	}
+
+	*env = append(*env, entry)
+}
+
+func (env EnvVars) withCommandDefaults(na *NodeArenas, previous EnvVars) EnvVars {
+	if len(env) == 0 {
+		return envVarsVCS
+	}
+
+	var scratch [8]EnvVar
+	values := append(scratch[:0], env...)
+	for _, entry := range envVarsVCS {
+		if !slices.ContainsFunc(env, func(value EnvVar) bool { return value.Name == entry.Name }) {
+			values = append(values, entry)
+		}
+	}
+
+	slices.SortFunc(values, func(a, b EnvVar) int {
+		if order := cmp.Compare(a.Name&envRuntimeOnly, b.Name&envRuntimeOnly); order != 0 {
+			return order
+		}
+		return strings.Compare(a.name().string(), b.name().string())
+	})
+
+	if slices.Equal(values, previous) {
+		return previous
+	}
+
+	return na.envList(values...)
 }
 
 func appendCommandKV(kv *KV, exts []KVExt, text string) []KVExt {

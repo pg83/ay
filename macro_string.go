@@ -108,6 +108,7 @@ type macroRef struct {
 	flags      macroFlags
 	raw        bool
 	process    bool
+	noUID      bool
 	prefix     string
 	suffix     string
 	join       string

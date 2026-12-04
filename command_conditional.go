@@ -182,6 +182,7 @@ func (p *structuredCommandParser) term(quote byte, inCall bool) commandTerm {
 	if p.text[start] == '$' {
 		if ref, ok := scanMacroRef(p.text, start, true); ok {
 			p.pos = ref.end
+			ref.noUID = !ref.raw && strings.HasSuffix(ref.name, "__NO_UID__")
 
 			if quote == 0 && p.text[start+1] != '{' && p.pos < len(p.text) && p.text[p.pos] == '(' {
 				args := p.callArgs()
@@ -331,7 +332,12 @@ type commandBindings struct {
 	planning    bool
 	discardArgs bool
 	legacyCalls bool
+	noUID       bool
 }
+
+// This effect flag records that an environment assignment came from a
+// __NO_UID__ variable. It is not a command modifier.
+const commandEnvNoUID macroFlags = modOutput << 1
 
 type commandEffects struct {
 	attribute      func(flags macroFlags, operand, value ANY) ANY
@@ -656,8 +662,12 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	if b.discardArgs && flags != 0 && !expandValue && !tracksInput && !tracksAttribute && !induced {
 		return out
 	}
+	b.noUID = b.noUID || ref.noUID
 	if flags&(modEnv|modKeyValue|modRequirements) != 0 {
 		if attributes && !b.planning {
+			if b.noUID && flags&modEnv != 0 {
+				flags |= commandEnvNoUID
+			}
 			values := b.value(ref)
 			for i := 0; i < values.count(); i++ {
 				value := substMacroDeeply(values.at(i), b.locals, b.env, nil, substCommand)

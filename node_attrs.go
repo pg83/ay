@@ -192,7 +192,23 @@ type EnvVar struct {
 	Value ANY
 }
 
+// Runtime-only assignments follow the entries used for the cache UID.
+// The flag fits in the interned name without widening every environment entry.
+const envRuntimeOnly ENV = 1 << 31
+
+func (e EnvVar) name() ENV {
+	return e.Name &^ envRuntimeOnly
+}
+
 type EnvVars []EnvVar
+
+func (env EnvVars) withUID() EnvVars {
+	for len(env) != 0 && env[len(env)-1].Name&envRuntimeOnly != 0 {
+		env = env[:len(env)-1]
+	}
+
+	return env
+}
 
 func (c *jsonWriteCache) appendEnv(buf []byte, env EnvVars) []byte {
 	if len(env) == 0 {
@@ -208,13 +224,20 @@ func (c *jsonWriteCache) appendEnv(buf []byte, env EnvVars) []byte {
 	start := len(buf)
 
 	buf = append(buf, '{')
+	uidCount := len(env.withUID())
+	runtime := env[uidCount:]
 
 	for i, e := range env {
-		if i > 0 {
+		if len(runtime) != 0 && i < uidCount && slices.ContainsFunc(runtime, func(other EnvVar) bool {
+			return e.Name == other.name()
+		}) {
+			continue
+		}
+		if len(buf) > start+1 {
 			buf = append(buf, ',')
 		}
 
-		buf = appendString(buf, e.Name.string())
+		buf = appendString(buf, e.name().string())
 		buf = append(buf, ':')
 
 		if v := e.Value.vfs(); v != 0 {

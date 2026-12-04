@@ -57,28 +57,22 @@ func (b *javaNodeBuilder) cmdIn(args []ANY, cwd ANY, extra ...EnvVar) {
 }
 
 func (b *javaNodeBuilder) cmdChunks(args ArgChunks, cwd ANY, extra ...EnvVar) {
-	env := envVarsVCS[:len(envVarsVCS):len(envVarsVCS)]
-
-	if len(extra) > 0 {
-		env = append(append(make(EnvVars, 0, len(envVarsVCS)+len(extra)), envVarsVCS...), extra...)
-	}
-
 	for _, e := range extra {
-		found := false
-
-		for i := range b.env {
-			if b.env[i].Name == e.Name {
-				b.env[i] = e
-				found = true
-			}
-		}
-
-		if !found {
-			b.env = append(b.env, e)
-		}
+		b.env.setCommandEntry(e)
 	}
 
+	env := b.ctx.javaCommandEnvironment(extra)
 	b.cmds = append(b.cmds, Cmd{CmdArgs: args, Cwd: cwd, Env: env})
+}
+
+func (ctx *GenCtx) javaCommandEnvironment(entries EnvVars) EnvVars {
+	if len(entries) == 0 {
+		return envVarsVCS
+	}
+
+	slot := &ctx.javaEnvMemo[min(len(entries), len(ctx.javaEnvMemo)-1)]
+	*slot = entries.withCommandDefaults(ctx.na, *slot)
+	return *slot
 }
 
 func (b *javaNodeBuilder) input(vs ...VFS) {
@@ -143,7 +137,7 @@ func (b *javaNodeBuilder) emitTo(ref NodeRef) {
 	if len(b.cmds) == 1 {
 		env = b.cmds[0].Env
 	} else if len(b.env) > 0 {
-		env = append(append(EnvVars{}, envVarsVCS...), b.env...)
+		env = b.ctx.javaCommandEnvironment(b.env)
 	}
 
 	kv := new(KV)
@@ -262,13 +256,18 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 	ctx.javaRegisterProducers(jm, frame)
 	ctx.javaRegisterFiles(jm)
 
-	if jm.unit.kind == juJar || jm.unit.kind == juExternal {
-		ctx.javaBindCompileCommands(jm, Environment{s: &frame.ifEnv})
+	bindCompile := jm.unit.kind == juJar || jm.unit.kind == juExternal
+	bindProto := jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0
+	// Bind against the active module and its registered producers.
+	env := Environment{s: &frame.ifEnv}
+	if bindCompile || bindProto {
+		ctx.javaBindCommandResources(jm, env)
 	}
-
-	if jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
-		// Bind while the module environment is active and its producers are registered.
-		ctx.javaBindProtoCommands(jm, Environment{s: &frame.ifEnv})
+	if bindCompile {
+		ctx.javaBindCompileCommands(jm, env)
+	}
+	if bindProto {
+		ctx.javaBindProtoCommands(jm, env)
 	}
 
 	outs := jm.outputs()
@@ -700,7 +699,7 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	args = append(args, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
 	args = append(args, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any(), strYaEndCommandFile.any())
 
-	b.cmd(args, bldRootDirVFS)
+	b.compileCommand(args, d.compileEnv)
 	b.input(autoInputs...)
 
 	for _, s := range []string{"build/scripts/java_command_file.py", "build/scripts/process_command_files.py", "build/scripts/javac_daemon_client.py", "build/scripts/JavacDaemon.jar", "build/scripts/canonicalize_java_abi_jar.py"} {
@@ -825,8 +824,6 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 		throwFmt("%s: missing configured Java protoc command with one file parameter", jm.dir)
 	}
 
-	ctx.javaBindCommandResources(jm, env)
-
 	commands := make([]javaProtoCommand, 0, len(d.protoSrcs)+len(d.evSrcs))
 	var gazetteer []javaProtoCommand
 
@@ -857,7 +854,8 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 	}
 
 	var file [1]ANY
-	vars := map[string]string{}
+	var envScratch [8]EnvVar
+	vars := EnvVars(envScratch[:0])
 	var resources []STR
 	var inputs []javaProtoInput
 	var outputs []VFS
@@ -916,7 +914,7 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 			case flags&modCwd != 0:
 				cwd = cwdANY(value.string())
 			case flags&modEnv != 0:
-				setCommandEnvironment(vars, value.string())
+				vars.setCommandAttribute(flags, value.string())
 			}
 			return value
 		}},
@@ -929,7 +927,7 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 		node := &commands[i]
 		file[0] = node.input.any()
 		cwd, inputs, outputs, resources = 0, inputs[:0], outputs[:0], resources[:0]
-		clear(vars)
+		vars = vars[:0]
 
 		var scratch [32]ANY
 		args := scope.appendArgs(scratch[:0], recipe)
@@ -951,7 +949,7 @@ func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
 		}
 
 		node.cmd = Cmd{CmdArgs: ctx.na.chunkList(ctx.na.anyList(args...)), Cwd: cwd,
-			Env: commandEnvironment(vars, ctx.na, previous.cmd.Env), Resources: usedResources}
+			Env: vars.withCommandDefaults(ctx.na, previous.cmd.Env), Resources: usedResources}
 		previous = *node
 	}
 

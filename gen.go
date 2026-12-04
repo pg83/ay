@@ -227,6 +227,8 @@ type GenCtx struct {
 	javaExclBuf         []ANY
 	javaRawVars         map[STR]javaRawVar
 	javaScratch         []byte
+	javaEnvMemo         [5]EnvVars
+	javaCompileEnvMemo  [2]*javaCompileEnvironment
 	javaRuleTokens      map[ANY]javaRuleToken
 	javaRuleExpansions  map[javaRuleExpansion][]ANY
 	dllForStack         []string
