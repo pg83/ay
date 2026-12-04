@@ -111,6 +111,16 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 	return ref
 }
 
+func (e *EmitContext) visitModuleExtraOutput(output VFS) {
+	// The visitor records reached outputs before the remaining Search edges.
+	unvisited := e.moduleExtraOutputs[e.extraOutputsSeen:]
+	if index := slices.Index(unvisited, output); index >= 0 {
+		copy(unvisited[1:index+1], unvisited[:index])
+		unvisited[0] = output
+		e.extraOutputsSeen++
+	}
+}
+
 func (e *EmitContext) appendModuleExtraOutputs(node *Node) {
 	if len(e.moduleExtraOutputs) == 0 {
 		return

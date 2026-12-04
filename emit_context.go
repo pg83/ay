@@ -27,6 +27,7 @@ type EmitContext struct {
 	ownModuleGlobals   []VFS
 	moduleGlobalInputs []VFS
 	moduleExtraOutputs []VFS
+	extraOutputsSeen   int
 	globalSources      []VFS
 	unknownSources     []VFS
 	ctx                *GenCtx
@@ -244,10 +245,11 @@ func (e *EmitContext) resolveNodeCodegenRefs(node *NodeSpec) {
 		node.ResourceGlobals = e.ctx.declSlices.internCopy(e.peers.ResourceGlobals)
 	}
 
-	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0)
+	e.resolveCodegenInputRefs(&node.Node, node.Inputs, node.input.root != 0)
 }
 
-func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool) {
+func (e *EmitContext) resolveCodegenInputRefs(node *Node, inputs InputChunks, includes bool) {
+	reg, na := e.codegen, e.ctx.na
 	if ownershipOn {
 		inputs.checkRoots()
 	}
@@ -279,6 +281,9 @@ func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistr
 
 			if info.onUse() != nil {
 				fireGenerated(info)
+			}
+			if info.OutputFlags&outputToModule != 0 {
+				e.visitModuleExtraOutput(input)
 			}
 
 			refs = append(refs, info.ProducerRef)
