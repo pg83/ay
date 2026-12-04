@@ -1,3 +1,5 @@
+import re
+
 from tst.make.lib import MakeTest, PROJECT
 
 
@@ -95,8 +97,57 @@ class SdcGeneratorsTest(MakeTest):
         self.write("prog/ya.make", f"PROGRAM()\nPEERDIR({PROJECT}/la {PROJECT}/lb)\nSRCS(main.cpp)\nEND()\n")
         self.write("prog/main.cpp", f"#include <{PROJECT}/lib/b.h>\nint main() {{ return b(); }}\n")
         self.write("ya.make", "RECURSE(prog)\n")
-        graph = self.graph()
-        pch = args(self.node(graph, "lib/b_impl.h.pch"))
-        consumer = args(self.node(graph, "la/la.cpp.o"))
-        self.assertEqual([arg for arg in pch if arg.startswith("-I")], [arg for arg in consumer if arg.startswith("-I")])
-        self.assertEqual([arg for arg in pch if arg.endswith(("_FLAG", "_GLOBAL"))], ["-DLIB_FLAG", "-DLIB_GLOBAL", "-DGA_GLOBAL"])
+
+        config_path = "build/internal/conf/project_specific/sdc/sdc.conf"
+        config = (self.root / config_path).read_text()
+        recipe = re.search(r"(?ms)^macro GEN_PCH_FILE\b[^{]+\{[ \t]*\n.*?^\}", config)
+        self.assertIsNotNone(recipe, "expected the GEN_PCH_FILE recipe")
+        archive_registration = r"SET_APPEND(_LD_LINK_LIB_EXTRA_INPUT \$_SDC_PCH_MODULE_INPUT)"
+        registration = re.compile(rf"(?m)^[ \t]*{re.escape(archive_registration)}[ \t]*\n")
+        native_archive_input = registration.search(recipe[0]) is not None
+        if native_archive_input:
+            alternate_recipe = registration.sub("", recipe[0])
+        else:
+            # Give the archive the same hidden input as the recipe that registers the PCH.
+            header, body = recipe[0].split("\n", 1)
+            alternate_recipe = (
+                "_SDC_PCH_MODULE_INPUT=${hide;input:_SDC_PCH_INPUTS}\n\n"
+                f"{header}\n"
+                "    SET_APPEND(_SDC_PCH_INPUTS $PCHFile)\n"
+                f"    {archive_registration}\n"
+                f"{body}"
+            )
+
+        pch_path = f"$(B)/{PROJECT}/lib/b_impl.h.pch"
+        build_include = f"-I$(B)/{PROJECT}"
+        scopes = {
+            True: ("lib/lib.cpp.o", [build_include, f"-I$(S)/{PROJECT}/lib/private"], ["-DLIB_FLAG", "-DLIB_GLOBAL"]),
+            False: ("la/la.cpp.o", [f"-I$(S)/{PROJECT}/la/inc", build_include], ["-DLIB_FLAG", "-DLIB_GLOBAL", "-DGA_GLOBAL"]),
+        }
+        for archive_input in (native_archive_input, not native_archive_input):
+            with self.subTest(archive_input=archive_input):
+                if archive_input != native_archive_input:
+                    self.write_tree(config_path, config[:recipe.start()] + alternate_recipe + config[recipe.end():])
+
+                graph = self.graph()
+                pch = self.node(graph, "lib/b_impl.h.pch")
+                archive = self.node(graph, f"lib/lib{PROJECT}-lib.a")
+                self.assertEqual(archive["inputs"].count(pch_path), int(archive_input))
+                self.assertEqual(archive["deps"].count(pch["uid"]), int(archive_input))
+                self.assertNotIn(pch_path, args(archive))
+                owner = self.node(graph, "lib/lib.cpp.o")
+                self.assertNotIn(pch_path, owner["inputs"])
+                self.assertNotIn(pch["uid"], owner["deps"])
+                for output in ("la/la.cpp.o", "lb/lb.cpp.o", "prog/main.cpp.o"):
+                    consumer = self.node(graph, output)
+                    self.assertEqual(consumer["inputs"].count(pch_path), 1, output)
+                    self.assertEqual(consumer["deps"].count(pch["uid"]), 1, output)
+
+                scope_object, project_includes, flags = scopes[archive_input]
+                command = args(pch)
+                includes = [arg for arg in command if arg.startswith("-I")]
+                self.assertEqual(includes[:2], ["-I$(B)", "-I$(S)"])
+                self.assertEqual([arg for arg in includes if f"/{PROJECT}" in arg], project_includes)
+                scope = args(self.node(graph, scope_object))
+                self.assertEqual(includes, [arg for arg in scope if arg.startswith("-I")])
+                self.assertEqual([arg for arg in command if arg.endswith(("_FLAG", "_GLOBAL"))], flags)
