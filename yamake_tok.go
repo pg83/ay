@@ -505,6 +505,7 @@ var tokName = [...]STR{
 	tokGlob:                           strGlob,
 	tokLateGlob:                       strLateGlob,
 	tokAddCustomExplicitLinterCheck:   internStr("_ADD_CUSTOM_EXPLICIT_LINTER_CHECK"),
+	tokAddCppLinterCheck:              internStr("_ADD_CPP_LINTER_CHECK"),
 	tokCompileNlg:                     internStr("COMPILE_NLG"),
 	tokAllGoTestSrcs:                  internStr("ALL_GO_TEST_SRCS"),
 }
@@ -1032,6 +1033,7 @@ const (
 	tokPartitionedRecurseRootRelative
 	tokPyProgramPlugin
 	tokNotsBundleRunner
+	tokAddCppLinterCheck
 )
 
 type TOK uint16

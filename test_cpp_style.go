@@ -3,15 +3,46 @@ package main
 import (
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
-func (d *ModuleData) collectCPPStyle(stmt UnknownStmt, env Environment) {
-	d.styleChecks = append(d.styleChecks, cppStyleCheck(stmt, env))
+func cppStyleDisabled(env Environment) bool {
+	noLint := env.string(envNoLintValue)
+
+	return noLint == "none" || noLint == "none_internal" || env.bool(envCppAnalysisMode)
 }
 
-func (d *JavaData) collectCPPStyle(fs *Tree, dir string, stmt UnknownStmt, env Environment) {
-	check := cppStyleCheck(stmt, env)
+func (d *ModuleData) collectCPPStyle(fs *Tree, project string, args []ANY, env Environment, onWarn func(Warn)) {
+	env.setBool(envUseAllSrcs, true)
+	d.headers(fs, project, []ANY{str4.any()}, onWarn)
+
+	if cppStyleDisabled(env) {
+		return
+	}
+
+	check := cppStyleCheck(args, env)
+	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
+
+	for _, resource := range definition.resources {
+		d.peerdirs = append(d.peerdirs, resource.peer.any())
+	}
+
+	d.configurationDepends = append(d.configurationDepends, check.Depends...)
+	d.styleChecks = append(d.styleChecks, check)
+}
+
+func (d *JavaData) collectCPPStyle(fs *Tree, dir string, args []ANY, env Environment) {
+	if d.noLint == "none" || cppStyleDisabled(env) {
+		return
+	}
+
+	check := cppStyleCheck(args, env)
+	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
+
+	for _, resource := range definition.resources {
+		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: resource.peer})
+	}
 
 	for _, file := range headerFiles(fs, dir, []ANY{str4.any()}) {
 		check.Files = append(check.Files, file.source())
@@ -20,49 +51,56 @@ func (d *JavaData) collectCPPStyle(fs *Tree, dir string, stmt UnknownStmt, env E
 	d.styleChecks = append(d.styleChecks, check)
 }
 
-func cppStyleCheck(stmt UnknownStmt, env Environment) StyleCheck {
-	check := StyleCheck{Name: strClangFormat, CPP: true, ConfigMap: strBuildConfigTestsCppStyleDefaultConfigsJson, Wrapper: internStr(testClangFormatWrapperRel), Resource: strClangFormatResourceGlobal, Peer: strBuildPlatformClangFormat.string()}
-
-	switch stmt.Name {
-	case tokStyleCppMaps:
-		check.Name = strClangFormat18Vanilla
-		check.Depends = []STR{strMapsToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=maps/tools/clang-format", "custom_clang_format_bin=clang-format"}
-	case tokStyleCppUserSessions:
-		check.Name = strClangFormat18UserSessions
-		check.Depends = []STR{strQualityUserSessionsToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=quality/user_sessions/tools/clang-format", "custom_clang_format_bin=clang-format"}
-	case tokStyleCppYt:
-		check.Name = strClangFormatYt
-		check.Depends = []STR{strAdsCoreContribLibsClang16ToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=ads/core/contrib/libs/clang16/tools/clang-format"}
-	}
-
-	if len(check.Depends) != 0 {
-		check.Resource = 0
-		check.Peer = ""
-	}
-
-	if value, ok := env.lookupSTR(envCppLintersDefaultConfigs); ok && value != strEmpty {
-		check.ConfigMap = value
-	}
-
-	for i := 0; i < len(stmt.Args); i++ {
-		if stmt.Args[i] == kwCONFIG_TYPE.any() && i+1 < len(stmt.Args) {
-			i++
-			check.ConfigType = stmt.Args[i].string()
-			check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
+func cppStyleCheck(args []ANY, env Environment) StyleCheck {
+	_, fields := goMacroArgs(args, []string{"DEPENDS", "EXTRA_PARAMS"}, []string{"NAME", "WRAPPER_SCRIPT", "DEFAULT_CONFIGS", "FILE_PROCESSING_TIME", "CONFIG_TYPE"})
+	first := func(key string) ANY {
+		if values := fields[key]; len(values) != 0 {
+			return values[0]
 		}
+
+		return 0
+	}
+
+	name, wrapper := first("NAME"), first("WRAPPER_SCRIPT")
+
+	if name == 0 || wrapper == 0 {
+		throwFmt("STYLE: NAME and WRAPPER_SCRIPT require one value each")
+	}
+
+	check := StyleCheck{Name: name.textSTR(), CPP: true, Wrapper: wrapper.relOrSelf(),
+		ConfigMap: first("DEFAULT_CONFIGS").relOrSelf(), ConfigType: first("CONFIG_TYPE").string(),
+		ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
+
+	if check.ConfigType != "" {
+		check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
+	}
+
+	if value := first("FILE_PROCESSING_TIME"); value != 0 {
+		check.FileProcessingTime = throw2(strconv.ParseFloat(value.string(), 64))
+	}
+
+	for _, dependency := range fields["DEPENDS"] {
+		check.Depends = append(check.Depends, dependency.relOrSelf())
 	}
 
 	return check
 }
 
-func prepareCPPStyle(check *StyleCheck, project string) {
+func prepareCPPStyle(fs *Tree, check *StyleCheck, project string) {
 	check.Files = sortedUniqueVFS(check.Files)
 
-	if len(check.Depends) != 0 && !customClangFormatAllowed(project) {
-		throwFmt("STYLE: custom clang-format is not allowed in %s", project)
+	for _, param := range check.ExtraParams {
+		if !strings.Contains(param, "=") {
+			throwFmt("STYLE: extra param requires key=value: %s", param)
+		}
+
+		if strings.Contains(param, "custom_clang_format") {
+			prefixes := fact(fs, clangFormatPathsFact, lintDartFieldsFile)
+
+			if !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(project, prefix) }) {
+				throwFmt("STYLE: custom clang-format is not allowed in %s", project)
+			}
+		}
 	}
 }
 
@@ -74,7 +112,7 @@ func (ctx *GenCtx) javaCPPStyleSuites(jm *JavaModule) []*TestSuite {
 			continue
 		}
 
-		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, styleCheckResources(check, ctx.javaResourceGlobals(jm))))
+		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, ctx.styleCheckResources(check, ctx.javaResourceGlobals(jm))))
 	}
 
 	return suites
@@ -183,12 +221,4 @@ func (e *EmitContext) cppStyleSourceResolved(src ANY, input VFS) ANY {
 	}
 
 	return src
-}
-
-func customClangFormatAllowed(project string) bool {
-	return strings.HasPrefix(project, "adfox") || strings.HasPrefix(project, "ads") ||
-		strings.HasPrefix(project, "alice/agents/booking") || strings.HasPrefix(project, "bigrt") ||
-		strings.HasPrefix(project, "grut") || strings.HasPrefix(project, "quality/antifraud") ||
-		strings.HasPrefix(project, "quality/user_sessions") || strings.HasPrefix(project, "yabs") ||
-		strings.HasPrefix(project, "maps") || strings.HasPrefix(project, "yt")
 }

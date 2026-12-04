@@ -4206,24 +4206,17 @@ func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d 
 			d.srcs = append(d.srcs, SrcMeta{Source: source(dir + "/" + name).any(), Prio: stmtPrioDefault, Seq: d.nextDeclSeq()})
 		}
 	case tokStyleCpp:
-		if len(v.Args) != 0 && v.Args[0] != kwCONFIG_TYPE.any() {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
-		} else {
-			d.collectCPPStyle(v, env)
+		if len(v.Args) == 0 || v.Args[0] == kwCONFIG_TYPE.any() {
+			return false
 		}
 
+		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
 		env.setBool(envUseAllSrcs, true)
 		d.headers(fs, modulePath, []ANY{str4.any()}, onWarn)
-
-		if noLint := env.string(envNoLintValue); noLint != "none" && noLint != "none_internal" {
-			d.peerdirs = append(d.peerdirs, strBuildPlatformClangFormat.any())
-		}
 	case tokHeaders:
 		d.headers(fs, modulePath, v.Args, onWarn)
-	case tokStyleCppUserSessions, tokStyleCppYt, tokStyleCppMaps:
-		d.collectCPPStyle(v, env)
-		env.setBool(envUseAllSrcs, true)
-		d.headers(fs, modulePath, []ANY{str4.any()}, onWarn)
+	case tokAddCppLinterCheck:
+		d.collectCPPStyle(fs, modulePath, v.Args, env, onWarn)
 	case tokSetCustomClangTidy:
 		if len(v.Args) != 2 {
 			throwFmt("SET_CUSTOM_CLANG_TIDY expects a resource module and variable name")

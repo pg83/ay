@@ -16,17 +16,16 @@ var (
 )
 
 const (
-	testToolHostPath          = "$(TEST_TOOL_HOST)/test_tool"
-	testBuildRoot             = "$(B)"
-	testSourceRoot            = "$(S)"
-	testPythonBin             = "$(PYTHON)/python"
-	testGDBPath               = "$(GDB)/gdb/bin/gdb"
-	testYMakePython3          = "$(YMAKE_PYTHON3)/bin/python3"
-	testClangSymbolizerPath   = "$(CLANG)/bin/llvm-symbolizer"
-	testClangCCPath           = "$(CLANG)/bin/clang"
-	testClangCXXPath          = "$(CLANG)/bin/clang++"
-	testClangFormatWrapperRel = "tools/cpp_style_checker/wrapper.py"
-	testAppendFileScriptRel   = "build/scripts/append_file.py"
+	testToolHostPath        = "$(TEST_TOOL_HOST)/test_tool"
+	testBuildRoot           = "$(B)"
+	testSourceRoot          = "$(S)"
+	testPythonBin           = "$(PYTHON)/python"
+	testGDBPath             = "$(GDB)/gdb/bin/gdb"
+	testYMakePython3        = "$(YMAKE_PYTHON3)/bin/python3"
+	testClangSymbolizerPath = "$(CLANG)/bin/llvm-symbolizer"
+	testClangCCPath         = "$(CLANG)/bin/clang"
+	testClangCXXPath        = "$(CLANG)/bin/clang++"
+	testAppendFileScriptRel = "build/scripts/append_file.py"
 )
 
 func (e *EmitContext) testRunSuites(binary VFS, ref NodeRef, globals []ResourceDecl) []*TestSuite {

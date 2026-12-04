@@ -170,7 +170,7 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	if ctx.testMode {
 		for i := range d.styleChecks {
 			if d.styleChecks[i].CPP {
-				prepareCPPStyle(&d.styleChecks[i], jm.dir)
+				prepareCPPStyle(ctx.fs, &d.styleChecks[i], jm.dir)
 				ctx.resolveStyleConfig(&d.styleChecks[i], jm.dir)
 			}
 		}
@@ -529,8 +529,8 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 			d.recurses = appendConfigurationRecurses(d.recurses, jm.dir, stmt, jm.instance.Platform)
 
 			switch v.Name {
-			case tokStyleCpp, tokStyleCppMaps, tokStyleCppUserSessions, tokStyleCppYt:
-				d.collectCPPStyle(ctx.fs, jm.dir, stmt, env)
+			case tokAddCppLinterCheck:
+				d.collectCPPStyle(ctx.fs, jm.dir, stmt.Args, env)
 
 				continue
 			case tokStyleJSON, tokStyleYAML, tokStyleYAMLConf, tokStyleYQL:

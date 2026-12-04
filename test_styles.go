@@ -53,7 +53,7 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 	checks := d.styleChecks[:0]
 
 	for _, check := range d.styleChecks {
-		if noLint := env.string(envNoLintValue); check.CPP && (noLint == "none" || noLint == "none_internal" || env.bool(envCppAnalysisMode)) {
+		if check.CPP && cppStyleDisabled(env) {
 			continue
 		}
 
@@ -359,7 +359,7 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 
 	for _, check := range e.d.styleChecks {
 		if check.CPP {
-			prepareCPPStyle(&check, project)
+			prepareCPPStyle(e.ctx.fs, &check, project)
 		}
 
 		if check.Python {
@@ -393,7 +393,7 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 			continue
 		}
 
-		suites = append(suites, e.ctx.styleSuite(check, e.instance.Path.rel(), e.d.test.env, styleCheckResources(check, globals)))
+		suites = append(suites, e.ctx.styleSuite(check, e.instance.Path.rel(), e.d.test.env, e.ctx.styleCheckResources(check, globals)))
 	}
 
 	return suites
@@ -401,10 +401,14 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 
 func (ctx *GenCtx) resolveStyleConfig(check *StyleCheck, project string) {
 	if check.ConfigType != "" {
-		validType := check.ConfigType == ".clang-format" && check.CPP ||
-			check.ConfigType == "pyproject.toml" && !check.CPP ||
-			check.ConfigType == "ruff.toml" && check.Name == strRuff ||
-			check.ConfigType == ".yamlfmt.yml" && check.Name == strYamlfmt
+		validType := false
+
+		if check.CPP {
+			definition := fact(ctx.fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
+			validType = slices.Contains(definition.configTypes, internStr(check.ConfigType))
+		} else {
+			validType = check.ConfigType == "pyproject.toml" || check.ConfigType == "ruff.toml" && check.Name == strRuff || check.ConfigType == ".yamlfmt.yml" && check.Name == strYamlfmt
+		}
 
 		if !validType {
 			throwFmt("STYLE: unknown %s config type %s", check.Name.string(), check.ConfigType)
@@ -438,12 +442,33 @@ func (ctx *GenCtx) resolveStyleConfig(check *StyleCheck, project string) {
 	}
 }
 
-func styleCheckResources(check StyleCheck, globals []ResourceDecl) []ResourceDecl {
-	if check.Resource == 0 {
-		return globals
+func (ctx *GenCtx) styleCheckResources(check StyleCheck, globals []ResourceDecl) []ResourceDecl {
+	resource := check.Resource
+
+	if check.CPP {
+		configured := fact(ctx.fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name].resources
+
+		switch len(configured) {
+		case 0:
+			return globals
+		case 1:
+			resource = configured[0].global
+		default:
+			var selected []ResourceDecl
+
+			for _, r := range globals {
+				if slices.ContainsFunc(configured, func(item cppStyleResource) bool { return item.global == r.GlobalVar }) {
+					selected = append(selected, r)
+				}
+			}
+
+			return selected
+		}
 	}
 
-	resource := check.Resource
+	if resource == 0 {
+		return globals
+	}
 
 	for i, r := range globals {
 		if r.GlobalVar == resource {

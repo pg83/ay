@@ -94,7 +94,6 @@ var (
 	envCommonLinkSettings                     = internEnv("COMMON_LINK_SETTINGS")
 	envCppAnalysisMode                        = internEnv("CPP_ANALYSIS_MODE")
 	envCppFbs                                 = internEnv("CPP_FBS")
-	envCppLintersDefaultConfigs               = internEnv("CPP_LINTERS_DEFAULT_CONFIGS")
 	envCppProtoCompatibleTags                 = internEnv("_CPP_PROTO_COMPATIBLE_TAGS")
 	envCppRos                                 = internEnv("CPP_ROS")
 	envCpuCheck                               = internEnv("CPU_CHECK")

@@ -538,6 +538,12 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	ctx.recordConfiguration(instance, nil, jm.data.test.depends)
 
+	for _, check := range jm.data.styleChecks {
+		if len(check.Depends) != 0 {
+			ctx.recordConfiguration(instance, nil, check.Depends)
+		}
+	}
+
 	jm.name = jm.data.name
 
 	if jm.name == "" {
