@@ -185,3 +185,38 @@ END()
                     node = self.node(graph, f"{directory}/{output}")
                     flags = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg.startswith(("-DNATIVE_OWNER", "-DOTHER_OWNER"))]
                     self.assertEqual(flags, [expected], output)
+
+    def test_shared_source_rule_uses_the_declaring_variant(self):
+        config = "build/internal/conf/project_specific/apphost.conf"
+        content = (self.root / config).read_text()
+        self.write_tree(config, content + """\
+
+multimodule PROTO_LIBRARY {
+    module ZZZ_TEMPLATE_CPP: _CPP_PROTO {
+        SET(MODULE_SUFFIX .template.a)
+        DISABLE(START_TARGET)
+    }
+}
+""")
+        self.write("ya.make", """\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO ZZZ_TEMPLATE_CPP)
+SRCS(shared.cpp.in)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto)
+    CFLAGS(-DNATIVE_OWNER)
+ENDIF()
+IF (MODULE_TAG == ZZZ_TEMPLATE_CPP)
+    CFLAGS(-DTEMPLATE_OWNER)
+ENDIF()
+END()
+""")
+        self.write("shared.cpp.in", "int answer() { return 1; }\n")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        graph = self.graph()
+        generated = self.node(graph, "shared.cpp")
+        shared = self.node(graph, "shared.cpp.o")
+        self.assertIn(generated["uid"], shared["deps"])
+        for node, expected in ((shared, "-DTEMPLATE_OWNER"), (self.node(graph, "answer.pb.cc.o"), "-DNATIVE_OWNER")):
+            flags = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"] if arg in {"-DNATIVE_OWNER", "-DTEMPLATE_OWNER"}]
+            self.assertEqual(flags, [expected], node["outputs"])
