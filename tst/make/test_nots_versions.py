@@ -1,6 +1,10 @@
 import base64
 import json
 import platform
+import sys
+from importlib import import_module
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
 
@@ -19,8 +23,26 @@ class NotsVersionsTest(MakeTest):
     def lockfile_plugin(self):
         return (self.root / LOCKFILE_PLUGIN).read_text()
 
+    def lockfile_api(self):
+        # Load the configured implementation for test expectations. The API
+        # checks use JSON lockfiles, which need no external YAML dependency.
+        package = ModuleType("_nots_lockfile_reference")
+        package.__path__ = [str((self.root / LOCKFILE_PLUGIN).parent)]
+        yaml = SimpleNamespace(CSafeLoader=None, load=lambda stream, **_: json.load(stream))
+        with patch.dict(sys.modules, {package.__name__: package, "ymakeyaml": yaml}), patch.object(sys, "dont_write_bytecode", True):
+            return import_module(f"{package.__name__}.lockfile").Lockfile
+
     def registry_only_tarballs(self):
-        return "def _registry_tarball_from_package_key(" in self.lockfile_plugin()
+        lockfile = self.lockfile_api()(str(self.project / "pnpm-lock.yaml"))
+        archive = "archive/-/other.tgz"
+        lockfile.data = {"packages": {"package@1.2": {"resolution": {"tarball": archive, "integrity": INTEGRITY}}}}
+        try:
+            metadata, = lockfile.get_packages_meta()
+        except TypeError as error:
+            self.assertIn("cannot infer tarball URL", str(error))
+            return True
+        self.assertEqual(metadata.tarball_path, archive)
+        return False
 
     def prepared(self, *flags):
         graph = self.graph(*flags)
@@ -163,17 +185,24 @@ class NotsVersionsTest(MakeTest):
 
     def write_v6_lockfile(self):
         self.package({"package": "1.2.3"})
-        self.write("pnpm-lock.yaml", f"""lockfileVersion: '6.0'
-dependencies:
-  package: {{specifier: 1.2.3, version: 1.2.3}}
-packages:
-  /package@1.2.3:
-    resolution: {{integrity: {INTEGRITY}}}
-""")
+        self.write("pnpm-lock.yaml", json.dumps({
+            "lockfileVersion": "6.0",
+            "dependencies": {"package": {"specifier": "1.2.3", "version": "1.2.3"}},
+            "packages": {"/package@1.2.3": {"resolution": {"integrity": INTEGRITY}}},
+        }))
+
+    def accepts_v6(self):
+        try:
+            lockfile = self.lockfile_api().load(str(self.project / "pnpm-lock.yaml"))
+        except Exception as error:
+            self.assertIn("lockfileVersion", str(error))
+            return False
+        self.assertEqual(lockfile.data["lockfileVersion"], "9.0")
+        return True
 
     def test_legacy_lockfile_version_follows_the_package_manager(self):
         self.write_v6_lockfile()
-        if "def ensure_v9(" in self.lockfile_plugin():
+        if self.accepts_v6():
             self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
         else:
             self.assert_lockfile_error("lockfileVersion", DIST)
@@ -181,14 +210,32 @@ packages:
     def test_lockfile_version_follows_the_active_reader(self):
         self.write_v6_lockfile()
         plugin = self.lockfile_plugin()
-        if "def ensure_v9(" in plugin:
-            self.write_tree(LOCKFILE_PLUGIN, plugin.replace("ensure_v9", "normalize_lockfile"))
+        if self.accepts_v6():
+            plugin = plugin.replace("ensure_v9", "normalize_lockfile").replace(
+                "self.data = PnpmLockfileHelper.normalize_lockfile(data)",
+                "normalize = PnpmLockfileHelper.normalize_lockfile\n            self.data = normalize(data)")
+            plugin = plugin.replace('if lockfile_version != "6.0":',
+                                    'convertible = ("6.0",)\n        if lockfile_version not in convertible:')
+            self.write_tree(LOCKFILE_PLUGIN, plugin)
             self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
         else:
-            unused = "    @staticmethod\n    def ensure_v9(data):\n        return data\n"
-            self.write_tree(LOCKFILE_PLUGIN, plugin.replace(
-                "\n\nclass Lockfile(", "\n" + unused + "\n\nclass Lockfile(", 1))
-            self.assert_lockfile_error("lockfileVersion", DIST)
+            converter = '''
+    @staticmethod
+    def ensure_v9(data):
+        version = str(data.get(LOCKFILE_VERSION))
+        if version != "6.0":
+            raise ValueError(version)
+        return {**data, LOCKFILE_VERSION: "9.0"}
+'''
+            plugin = plugin.replace("\n\nclass Lockfile(", "\n" + converter + "\n\nclass Lockfile(", 1)
+            validate = "self._validate_version()"
+            for inactive in (
+                "convert = False\n        if convert:\n            self.data = PnpmLockfileHelper.ensure_v9(self.data)\n        " + validate,
+                validate + "\n        return\n        self.data = PnpmLockfileHelper.ensure_v9(self.data)",
+            ):
+                with self.subTest(inactive=inactive):
+                    self.write_tree(LOCKFILE_PLUGIN, plugin.replace(validate, inactive, 1))
+                    self.assert_lockfile_error("lockfileVersion", DIST)
 
     def test_empty_lockfiles_have_no_tarballs(self):
         self.package({"package": "1.2.3"})
@@ -255,13 +302,37 @@ packages:
         plugin = self.lockfile_plugin()
         if self.registry_only_tarballs():
             renamed = plugin.replace("_registry_tarball_from_package_key", "registry_archive")
+            renamed = renamed.replace(
+                "mapped = (_parse_package_meta(key, meta)",
+                "parse = _parse_package_meta\n        mapped = (parse(key, meta)", 1)
             self.write_tree(LOCKFILE_PLUGIN, renamed.replace(
                 "def registry_archive(key):", "def registry_archive (\n    key,\n):", 1))
             self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
         else:
             unused = "\n\ndef _registry_tarball_from_package_key(key):\n    return key\n"
+            plugin = plugin.replace('tarball = resolution["tarball"] if "tarball" in resolution else _tarball_url_from_package_key(key)',
+                                    'fields = resolution\n        explicit = fields.get("tarball")\n'
+                                    '        tarball = _tarball_url_from_package_key(key) if explicit is None else explicit')
             self.write_tree(LOCKFILE_PLUGIN, plugin + unused)
             self.assert_lockfile_error("tarball cannot point to a file", DIST)
+
+    def test_inactive_explicit_tarball_values_do_not_reach_archives(self):
+        self.lock_resolution({"tarball": "file:./package-1.2.3.tgz"})
+        if not self.registry_only_tarballs():
+            self.skipTest("uses the registry archive implementation")
+        plugin = self.lockfile_plugin().replace("_registry_tarball_from_package_key", "registry_archive")
+        select = "tarball_url, tarball_path = registry_archive(key)"
+        construct = "return LockfilePackageMeta(key, tarball_url, tarball_path, integrity, integrity_algorithm)"
+        for case, source in {
+            "disabled": plugin.replace(select, select + '\n        use_explicit = False\n        if use_explicit:\n'
+                                       '            tarball_url = resolution["tarball"]', 1),
+            "after return": plugin.replace(construct, construct + '\n    tarball_url = resolution["tarball"]', 1),
+            "unused": plugin.replace(select, 'ignored_url = resolution["tarball"]\n        ' + select, 1),
+        }.items():
+            with self.subTest(case=case):
+                self.assertNotEqual(source, plugin)
+                self.write_tree(LOCKFILE_PLUGIN, source)
+                self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
 
     def test_tarball_file_urls_follow_the_package_manager(self):
         self.lock_resolution({"tarball": "file:./package-1.2.3.tgz"})
