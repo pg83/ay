@@ -124,7 +124,12 @@ func (e *EmitContext) emitPyAssertRewriteGroup(group []PyResfsItem, tool VFS, to
 	ref := e.ctx.emit.emitNodePtr(&node.Node)
 
 	for _, output := range outputs {
-		e.register(GeneratedFileSpec{OutputPath: output, ProducerRef: ref, GeneratorRefs: toolRefs})
+		e.register(GeneratedFileSpec{
+			OutputPath:      output,
+			ProducerRef:     ref,
+			ProducerMainOut: outputs[0],
+			GeneratorRefs:   toolRefs,
+		})
 	}
 
 	vfsScratches.put(inputs)
