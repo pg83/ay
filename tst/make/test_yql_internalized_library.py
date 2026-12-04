@@ -184,6 +184,22 @@ END()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("module types are incompatible", result.stderr)
 
+    def test_fat_archive_bundle_uses_the_configured_render_role(self):
+        declaration = FAT_DECLARATION + "\n    .FINAL_TARGET=yes\n    .TRANSITION=pic\n    .SYMLINK_POLICY="
+        self.configure((declaration + "SO", declaration + "NONE"))
+        self.fat_library()
+        self.write("ya.make", f"PACKAGE()\nBUNDLE({self.project_name}/fat NAME archive.a)\nEND()\n")
+        graph = self.graph()
+        self.assert_inputs_from(self.node(graph, "fat/abi.a"), self.node(graph, "fat/abi.cpp.o"))
+
+    def test_fat_archive_bundle_requires_a_final_target(self):
+        self.configure((FAT_DECLARATION + "\n    .FINAL_TARGET=yes", FAT_DECLARATION + "\n    .FINAL_TARGET=no"))
+        self.fat_library()
+        self.write("ya.make", f"PACKAGE()\nBUNDLE({self.project_name}/fat NAME archive.a)\nEND()\n")
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No suitable TOOL module found", result.stderr)
+
     def test_fat_archive_uses_the_configured_command_alias(self):
         config = (self.root / YQL_CONFIG).read_text()
         self.configure(
