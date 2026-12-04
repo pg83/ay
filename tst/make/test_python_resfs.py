@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, plain_stderr
 
 
 class PythonResfsGraphTest(MakeTest):
@@ -162,6 +162,95 @@ END()
             self.assertTrue(obj.endswith(".o"), obj)
             self.assertIn(obj, archive["inputs"])
             self.assertIn(self.node(graph, obj.split(f"/{PROJECT}/", 1)[1])["uid"], archive["deps"])
+
+
+class SandboxPythonResfsTest(PythonResfsGraphTest):
+    flags = ("--target-platform=default-linux-x86_64",)
+
+    def task(self, repeated_source=""):
+        self.write("ya.make", f"""\
+SANDBOX_PY3_TASK(answer)
+PY_SRCS(__init__.py)
+{repeated_source}IF(MODULE_PREFIX == "libpy3")
+    PY_SRCS(library_only.py)
+    SRCS(native.cpp)
+ENDIF()
+END()
+""")
+        self.write("__init__.py", "from sandbox import sdk2\nclass Answer(sdk2.Task):\n    pass\n")
+        self.write("library_only.py", "VALUE = 42\n")
+        self.write("native.cpp", "int value() { return 42; }\n")
+
+    def require_packs(self):
+        if "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
+            self.skipTest("the build configuration predates static Python resource packs")
+
+    def task_pack(self, graph, source):
+        relative = f"{PROJECT}/{source}"
+        items = [(relative + "-", f"py/{relative}", source)]
+        records = [self.namespace_record(PROJECT, f"{PROJECT}.")]
+        output = self.pack_path([], items, records)
+        pack = self.node(graph, output.rsplit("/", 1)[-1])
+        self.assert_pack(pack, output, [], items, [f"$(S)/{relative}"], [relative], records)
+        tool = self.command_args(pack)[0]
+        self.assertCountEqual(pack["inputs"], [tool, f"$(S)/{relative}"])
+        tool_node, = (node for node in graph["graph"] if tool in node["outputs"] and node["uid"] in pack["deps"])
+        self.assertEqual(pack["deps"], [tool_node["uid"]])
+        return pack
+
+    def assert_task_link(self, graph, own_pack, library_pack):
+        link = self.node(graph, "answer")
+        self.assertEqual(link["kv"]["p"], "LD")
+        own, = own_pack["outputs"]
+        library, = library_pack["outputs"]
+        args = self.command_args(link)
+        start, end = args.index("--start-plugin-inputs"), args.index("--end-plugin-inputs")
+        self.assertEqual(args.count(own), 1, own)
+        self.assertIn(own, args[start + 1:end])
+        self.assertEqual(link["inputs"].count(own), 1)
+        self.assertEqual(link["deps"].count(own_pack["uid"]), 1)
+        self.assertNotIn(library, args)
+        self.assertNotIn(library, link["inputs"])
+        self.assertNotIn(library_pack["uid"], link["deps"])
+
+    def test_task_submodules_share_the_pack_producer(self):
+        self.require_packs()
+        self.task()
+        graph = self.graph(*self.flags, "-DPY3_RESFS_STATIC=yes")
+        own_pack = self.task_pack(graph, "__init__.py")
+        library_pack = self.task_pack(graph, "library_only.py")
+        self.assertEqual(set(self.packs(graph)), set(own_pack["outputs"] + library_pack["outputs"]))
+
+        archive = self.node(graph, "libpy3answer.a")
+        native = self.node(graph, "native.cpp.o")
+        command = self.command_args(archive)
+        self.assertEqual(command[command.index(archive["outputs"][0]) + 1:], native["outputs"])
+        for node in (archive, self.node(graph, "libpy3answer.global.a")):
+            for pack in (own_pack, library_pack):
+                self.assertNotIn(pack["outputs"][0], node["inputs"])
+                self.assertNotIn(pack["uid"], node["deps"])
+
+        self.assert_task_link(graph, own_pack, library_pack)
+
+    def test_task_rejects_resubmission_in_the_same_binary_submodule(self):
+        self.require_packs()
+        self.task('IF(MODULE_TYPE == "PROGRAM")\n    PY_SRCS(__init__.py)\nENDIF()\n')
+        result = self.make(*self.flags, "-DPY3_RESFS_STATIC=yes", "-k")
+        graph = self.read_graph(result)
+        own_pack = self.task_pack(graph, "__init__.py")
+        library_pack = self.task_pack(graph, "library_only.py")
+        output = own_pack["outputs"][0].replace("$(B)", "$B")
+        duplicate = f"{output} was already added in this project. Skip command:"
+        self.assertEqual(plain_stderr(result).count(duplicate), 1, plain_stderr(result))
+        self.assert_task_link(graph, own_pack, library_pack)
+
+    def test_task_can_use_legacy_resource_registration(self):
+        self.task()
+        graph = self.graph(*self.flags, "-DPY3_RESFS_STATIC=no")
+        self.assertFalse(self.packs(graph))
+        self.assertIn(f"$(S)/{PROJECT}/__init__.py", self.node(graph, "__init__.py.yapyc3")["inputs"])
+        self.node(graph, "answer")
+        self.node(graph, "libpy3answer.global.a")
 
 
 class PythonResfsPathsTest(PythonResfsGraphTest):
