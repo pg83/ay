@@ -4,9 +4,9 @@
 Two modes:
 
   --mount <tree>  arc FUSE working copy: STRACE the upstream `ya make -G` run,
-                  copy a minimal slice (reads + listed dirs + stat-only + build/
-                  + root markers), and verify ya reproduces the same graph off
-                  the slice. The slice does not depend on the FUSE mount.
+                  copy a minimal slice (reads + listed dirs + stat-only + config
+                  sources + root markers), and verify ya reproduces the same
+                  graph off the slice. The slice does not depend on the FUSE mount.
 
   --url <zip>     github archive .zip: no slicing — download + store the whole
                   zip, and build the reference graph by running ya on it.
@@ -19,7 +19,7 @@ dev/config.json entry (pass --no-upload to stop after verify).
      AND every path the build read / listed,
   3. copy a minimal slice (read files = real content; listed-dir entries that
      were not read = empty placeholders; symlinks recreated; root markers
-     ya/ya.conf/.arcadia.root always copied),
+     ya/ya.conf/.arcadia.root and configuration trees always copied if present),
   4. re-run `ya make -G <CMD>` against the slice and require the graph to be
      byte-identical to the FUSE run — a hole in the slice fails here,
   5. (later, run by the operator with their creds) zstd + `ya upload` the slice
@@ -55,9 +55,10 @@ import sys
 import tarfile
 
 ROOT_MARKERS = (".arcadia.root", "ya", "ya.conf")
-# ymake's config tree: small, always needed, and partly only stat'd (lint
-# configs, plugins). Copy it whole rather than chase individual touches.
-ALWAYS_COPY_DIRS = ("build",)
+# The distbs PY3_LIBRARY embeds its option definitions in stock ya. ay reads
+# BuildMethodOptions from the module's source, which the trace may never see.
+EMBEDDED_FRONTEND_DIRS = ("devtools/ya/build/build_opts/distbs",)
+EMBEDDED_FRONTEND_FILES = ("__init__.py", "ya.make")
 
 # strace -y annotates fds with their resolved path: `= 5</abs/path>`, and decodes
 # dir fds inline: `getdents64(5</abs/dir>, ...)`. These regexes lift those. We
@@ -322,26 +323,155 @@ def build_slice(mount, slice_dir, reads, listed, exists, links):
         print(f"[provision]   clearing old slice {slice_dir}", flush=True)
         shutil.rmtree(slice_dir)
     os.makedirs(slice_dir, exist_ok=True)
+    mount_alias = os.path.abspath(mount)
+    mount = os.path.realpath(mount)
+    slice_dir = os.path.realpath(slice_dir)
+    symlinks = {}
+    frontend_links = set()
+
+    def relative_target(rel, target):
+        if not target or rel == ".arc" or rel.startswith(".arc/"):
+            return None
+        if not os.path.isabs(target):
+            return target
+        for root in (mount, mount_alias):
+            if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
+                parent = os.path.join(mount, os.path.dirname(rel))
+                to_root = os.path.relpath(mount, parent)
+                suffix = target[len(root):].lstrip(os.sep)
+                return os.path.join(to_root, suffix) if suffix else to_root
+        return None
+
+    def remember_link(rel, target):
+        target = relative_target(rel, target)
+        if target is None:
+            return
+        parent = os.path.join(mount, os.path.dirname(rel))
+        source_target = os.path.join(parent, target)
+        if (os.path.commonpath((mount, os.path.abspath(source_target))) == mount
+                and os.path.commonpath((mount, os.path.realpath(source_target))) == mount):
+            symlinks.setdefault(rel, target)
+
+    def frontend_path(path, *, directory=False):
+        """Collect the links needed to reach a selected frontend path."""
+        needed_links = {}
+        needed_dirs = set()
+
+        def resolve(path, parent="", chain=()):
+            for name in path.split(os.sep):
+                if not os.path.isdir(os.path.join(mount, parent)):
+                    return None
+                if name in ("", "."):
+                    continue
+                if name == "..":
+                    if not parent:
+                        return None
+                    needed_dirs.add(parent)
+                    parent = os.path.dirname(parent)
+                    continue
+                rel = os.path.join(parent, name)
+                src = os.path.join(mount, rel)
+                if not os.path.islink(src):
+                    parent = rel
+                    continue
+                frontend_links.add(rel)
+                if rel in chain:
+                    return None
+                target = relative_target(rel, os.readlink(src))
+                physical = resolve(target, parent, (*chain, rel)) if target is not None else None
+                if physical is None:
+                    return None
+                needed_links[rel] = target
+                parent = physical
+            return parent if os.path.exists(os.path.join(mount, parent)) else None
+
+        physical = resolve(path)
+        if physical is None or (directory and not os.path.isdir(os.path.join(mount, physical))):
+            return None
+        symlinks.update(needed_links)
+        for needed_dir in needed_dirs:
+            os.makedirs(os.path.join(slice_dir, needed_dir), exist_ok=True)
+        return physical
+
+    def defer_frontend_links(src, names):
+        ignored = []
+        for name in names:
+            path = os.path.join(src, name)
+            if os.path.islink(path):
+                rel = os.path.relpath(path, mount)
+                if rel not in frontend_links:
+                    remember_link(rel, os.readlink(path))
+                ignored.append(name)
+        return ignored
 
     for rel in ROOT_MARKERS:
         if os.path.exists(os.path.join(mount, rel)):
             copy_real(mount, slice_dir, rel)
     print(f"[provision]   root markers copied", flush=True)
 
-    for d in ALWAYS_COPY_DIRS:
-        src = os.path.join(mount, d)
-        if os.path.isdir(src):
-            shutil.copytree(src, os.path.join(slice_dir, d), symlinks=True, dirs_exist_ok=True)
+    # ymake's configuration tree is copied with its original symlink entries.
+    build = os.path.realpath(os.path.join(mount, "build"))
+    build_in_checkout = os.path.commonpath((mount, build)) == mount
+    copied_build = build_in_checkout and build != mount and os.path.isdir(build)
+    if copied_build:
+        shutil.copytree(build, os.path.join(slice_dir, "build"), symlinks=True, dirs_exist_ok=True)
+        print("[provision]   copied build/ wholesale", flush=True)
+
+    for d in EMBEDDED_FRONTEND_DIRS:
+        rel = frontend_path(d, directory=True)
+        if rel is None:
+            continue
+        files = [frontend_path(os.path.join(rel, name)) for name in EMBEDDED_FRONTEND_FILES]
+        source = os.path.join(mount, rel)
+        parent = os.path.realpath(os.path.join(mount, os.path.dirname(d)))
+        # If the module points back to an ancestor, select its files without the whole tree.
+        ancestor = not rel or d.startswith(rel + "/") or os.path.commonpath((parent, source)) == source
+        in_build = copied_build and (rel == "build" or rel.startswith("build/"))
+        if not ancestor and not in_build:
+            shutil.copytree(source, os.path.join(slice_dir, rel),
+                            symlinks=True, ignore=defer_frontend_links, dirs_exist_ok=True)
             print(f"[provision]   copied {d}/ wholesale", flush=True)
+        for path in files:
+            if path is not None and not os.path.lexists(os.path.join(slice_dir, path)):
+                copy_real(mount, slice_dir, path)
+
+    frontend_prefixes = tuple(link + "/" for link in frontend_links)
+
+    def trace_path(rel, *, directory=False):
+        normalized = os.path.normpath(rel)
+        if os.path.isabs(normalized) or normalized == ".." or normalized.startswith("../"):
+            return None
+        parent, name = (rel, "") if directory else os.path.split(rel)
+        if parent in frontend_links or parent.startswith(frontend_prefixes):
+            parent = frontend_path(parent, directory=True)
+            if parent is None:
+                return None
+            return os.path.join(parent, name) if name else parent
+        if parent == "build" or parent.startswith("build/"):
+            if not build_in_checkout:
+                return None
+            # Keep traced writes through a copied build link at its physical target.
+            dst = os.path.join(slice_dir, parent)
+            if os.path.realpath(dst) != os.path.normpath(dst):
+                physical = os.path.realpath(os.path.join(mount, parent))
+                if os.path.commonpath((mount, physical)) != mount:
+                    return None
+                return os.path.relpath(os.path.join(physical, name), mount)
+        return rel
 
     for i, rel in enumerate(sorted(reads), 1):
-        copy_real(mount, slice_dir, rel)
+        rel = trace_path(rel)
+        if rel is not None and not os.path.lexists(os.path.join(slice_dir, rel)):
+            copy_real(mount, slice_dir, rel)
         _progress("copy reads", i, len(reads))
 
     # listed dirs: reproduce the name set so ymake's dir scans see the same
     # entries; entries not already real-copied become empty placeholders.
     placeholders = 0
     for i, d in enumerate(sorted(listed), 1):
+        d = trace_path(d, directory=True)
+        if d is None:
+            continue
         src_dir = os.path.join(mount, d)
         if not os.path.isdir(src_dir):
             continue
@@ -363,15 +493,25 @@ def build_slice(mount, slice_dir, reads, listed, exists, links):
     print(f"[provision]   placeholders={placeholders}", flush=True)
 
     for rel in exists:
-        mirror_entry(mount, slice_dir, rel)
+        rel = trace_path(rel)
+        if rel is not None:
+            mirror_entry(mount, slice_dir, rel)
     print(f"[provision]   stat-only entries={len(exists)}", flush=True)
 
-    made = 0
     for link, target in links.items():
-        if not target or link == ".arc" or link.startswith(".arc/"):
-            continue
+        rel = trace_path(link)
+        if rel and rel not in frontend_links and not os.path.lexists(os.path.join(slice_dir, rel)):
+            remember_link(rel, target)
+
+    # Finish all directory and file writes before installing any archive links.
+    for link in symlinks:
+        os.makedirs(os.path.dirname(os.path.join(slice_dir, link)), exist_ok=True)
+
+    made = 0
+    for link, target in sorted(symlinks.items()):
         dst = os.path.join(slice_dir, link)
-        os.makedirs(os.path.dirname(dst) or slice_dir, exist_ok=True)
+        if link in frontend_links and os.path.islink(dst) and os.readlink(dst) != target:
+            os.unlink(dst)
         if not os.path.lexists(dst):
             os.symlink(target, dst)
             made += 1
