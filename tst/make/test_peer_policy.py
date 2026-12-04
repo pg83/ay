@@ -31,6 +31,34 @@ class PeerPolicyTest(MakeTest):
                 else:
                     self.node(self.graph(), peer + "/libvalue.a")
 
+    def assert_policy_match(self, rule, peer, denied):
+        self.policy_fixture(rule, peer)
+        result = self.make("-k")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual("prohibited by peerdir policy and skipped" in result.stderr, denied, result.stderr)
+        outputs = {out for node in json.loads(result.stdout)["graph"] for out in node.get("outputs", [])}
+        self.assertEqual(any(out.endswith(f"/{PROJECT}/{peer}/libvalue.a") for out in outputs), not denied)
+
+    def test_policy_alternatives_keep_their_own_anchors(self):
+        for peer, denied in (
+            ("backend/child", True),
+            ("nested/alternate17", True),
+            ("nested/backend", False),
+            ("nested/alternate17/child", False),
+            ("nested/alternate_other", False),
+        ):
+            with self.subTest(peer=peer):
+                # The omitted policy keyword is the legacy spelling of DENY.
+                self.assert_policy_match(f".* -> ^{PROJECT}/(backend)|(alternate[0-9]+)$", peer, denied)
+
+    def test_policy_alternatives_can_match_without_a_literal_prefix(self):
+        for alternate, peer in (
+            ("(?i:alternate)$", "nested/ALTERNATE"),
+            ("(alternate)?[0-9]+$", "nested/17"),
+        ):
+            with self.subTest(alternate=alternate):
+                self.assert_policy_match(f"DENY .* -> {PROJECT}/(backend)|{alternate}", peer, True)
+
     def test_malformed_policy_rules_are_configuration_errors(self):
         for rule in ("UNKNOWN .* -> .*", "ALLOW .* => .*", "ALLOW .*"):
             with self.subTest(rule=rule):
