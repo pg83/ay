@@ -1,6 +1,7 @@
+import ast
 import re
 
-from tst.make.lib import MakeTest, ROS_CONFIG, plain_stderr, ros_supports_services
+from tst.make.lib import MakeTest, ROS_CONFIG, ROS_PLUGIN, plain_stderr, ros_srcs_conditions, ros_supports_services
 
 
 GENERATOR = "sdg/sdc/ros/misc/ros_msg_generator/yamakes/generator/generator"
@@ -10,9 +11,19 @@ ZERO_COPY_SUFFIXES = (".cc", "_zero_copy.cc", ".h", "_zero_copy.h", "_ros_conver
 class RosConverterTest(MakeTest):
     def require_converter(self):
         config = (self.root / ROS_CONFIG).read_text()
-        if not re.search(r"(?m)^\s*macro ROS_ZERO_COPY_MSG_CMD\([^)]*\bOptions\.\.\.", config):
-            self.skipTest("the configured ROS_ZERO_COPY_MSG_CMD has no options parameter")
+        if not any(
+            isinstance(test, ast.Compare) and any(
+                isinstance(value, ast.Constant) and value.value == "INCLUDE_CONVERTER" for value in test.comparators
+            )
+            for test in ros_srcs_conditions(self.root)
+        ):
+            self.skipTest("the active ROS_SRCS does not recognize INCLUDE_CONVERTER")
         return config
+
+    def replace_in_tree(self, path, old, new):
+        text = (self.root / path).read_text()
+        self.assertIn(old, text)
+        self.write_tree(path, text.replace(old, new))
 
     def write_cpp_messages(self, directory, declarations, messages, consumers):
         self.write("ya.make", f"""ROS_LIBRARY(instrument)
@@ -179,3 +190,106 @@ END()
         else:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Unsupported ROS file: Divide.srv", plain_stderr(result))
+
+    def test_service_command_does_not_change_ros_srcs(self):
+        if ros_supports_services(self.root):
+            self.skipTest("the active ROS_SRCS accepts services")
+        config = (self.root / ROS_CONFIG).read_text()
+        self.assertNotIn("macro ROS_SRV_CMD(", config)
+        self.write_tree(ROS_CONFIG, config + "\nmacro ROS_SRV_CMD(SRC) {\n    .CMD=$_ROS_MSG_CMDLINE\n}\n")
+        self.write("ya.make", "ROS_LIBRARY(instrument)\nONLY_TAGS(CPP_ROS)\nROS_SRCS(Measure.srv)\nEND()\n")
+        self.write("Measure.srv", "int32 value\n---\nint32 result\n")
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported ROS file: Measure.srv", plain_stderr(result))
+
+    def test_split_converter_ignores_the_grouped_command_signature(self):
+        self.require_converter()
+        self.replace_in_tree(ROS_CONFIG, "macro ROS_ZERO_COPY_MSG_CMD(SRC, Options...)", "macro ROS_ZERO_COPY_MSG_CMD(SRC)")
+        self.write_cpp_messages(
+            "wire", "ROS_SRCS(INCLUDE_CONVERTER ZERO_COPY msg/Counter.msg)",
+            (("Counter", "int32 value"),), (("read_counter", "Counter.h"),),
+        )
+        graph = self.graph()
+        node = self.node(graph, "wire/Counter.h")
+        source = f"$(S)/{self.project_name}/wire/msg/Counter.msg"
+        args, = self.generator_args(graph, node, source)
+        self.assertIn("--include-ros-converter", args)
+        self.assert_header_inputs(graph, "read_counter", "wire", {
+            "Counter.h", "Counter_ros_converter.h", "Counter_zero_copy.h",
+        })
+
+    def test_split_converter_keyword_comes_from_the_registered_plugin(self):
+        self.require_converter()
+        self.replace_in_tree(ROS_PLUGIN, 'if arg == "INCLUDE_CONVERTER":', 'if arg == "WITH_CONVERTER":')
+        self.replace_in_tree(ROS_PLUGIN, "_generate_separate_files(", "_generate_message_outputs(")
+        self.write_cpp_messages(
+            "wire", "ROS_SRCS(ZERO_COPY WITH_CONVERTER msg/Gauge.msg ZERO_COPY msg/Level.msg)",
+            (("Gauge", "Level level"), ("Level", "int32 value")), (("read_gauge", "Gauge.h"),),
+        )
+        graph = self.graph()
+        for name, enabled in (("Gauge", True), ("Level", False)):
+            node = self.node(graph, f"wire/{name}.h")
+            source = f"$(S)/{self.project_name}/wire/msg/{name}.msg"
+            args, = self.generator_args(graph, node, source)
+            self.assertEqual("--include-ros-converter" in args, enabled)
+        self.write("ya.make", (self.project / "ya.make").read_text().replace("WITH_CONVERTER", "INCLUDE_CONVERTER"))
+        result = self.make()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported ROS file: INCLUDE_CONVERTER", plain_stderr(result))
+
+    def write_generator_configuration(self, command, output):
+        old_root = "--third-party-root $ARCADIA_ROOT/sdg/sdc/third_party_root/ros"
+        config = (self.root / ROS_CONFIG).read_text()
+        self.assertIn(old_root, config)
+        config = config.replace(old_root, f"--third-party-root $ARCADIA_ROOT/{self.project_name}/vendor")
+        extra_input = "${hide;input:ROS_GENERATOR_CONFIG}"
+        extra_include = f'${{hide;output_include:"{self.project_name}/vendor/format.h"}}'
+        self.assertEqual(config.count(command + "\n"), 1)
+        self.write_tree(ROS_CONFIG, f"ROS_GENERATOR_CONFIG=$B/{self.project_name}/generator.cfg\n" +
+                        config.replace(command + "\n", f"{command} {extra_input} {extra_include} {output}\n"))
+        self.write("vendor/generator.cfg", "format=plain\n")
+        self.write("vendor/format.h", "#pragma once\n")
+
+    def assert_configured_generator(self, graph, name, extra, consumer):
+        prefix = f"$(B)/{self.project_name}/wire/"
+        node = self.node(graph, f"wire/{name}.h")
+        source = f"$(S)/{self.project_name}/wire/msg/{name}.msg"
+        args, = self.generator_args(graph, node, source)
+        self.assertEqual(args[args.index("--third-party-root") + 1], f"$(S)/{self.project_name}/vendor")
+        self.assertIn(f"$(B)/{self.project_name}/generator.cfg", node["inputs"])
+        self.assertIn(self.node(graph, "generator.cfg")["uid"], node["deps"])
+        self.assertIn(prefix + extra, node["outputs"])
+        self.assertEqual(self.node(graph, f"wire/{extra}")["uid"], node["uid"])
+        compiled = self.node(graph, consumer + ".cpp.o")
+        self.assertIn(prefix + extra, compiled["inputs"])
+        self.assertIn(f"$(S)/{self.project_name}/vendor/format.h", compiled["inputs"])
+        self.assertIn(node["uid"], compiled["deps"])
+
+    def test_split_generator_uses_its_configured_command(self):
+        self.require_converter()
+        self.write_generator_configuration(
+            "    .CMD=$_ROS_SINGLE_FILE_CMDLINE ${hide;output:Output}",
+            "${hide;output;suf=.extra.h:Output}",
+        )
+        self.write_cpp_messages(
+            "wire", "ROS_SRCS(msg/Counter.msg)\nCOPY_FILE(vendor/generator.cfg generator.cfg)",
+            (("Counter", "int32 value"),),
+            (("read_counter", "Counter.h.extra.h"),),
+        )
+        self.assert_configured_generator(self.graph(), "Counter", "Counter.h.extra.h", "read_counter")
+
+    def test_grouped_generator_uses_its_configured_command(self):
+        self.write_generator_configuration(
+            "    .CMD=$_ROS_MSG_CMDLINE", "${hide;output;pre=$B/$_ROS_DIR/;suf=.extra.h;nopath;noext:SRC}",
+        )
+        self.write_cpp_messages(
+            "wire", "ROS_SRCS(msg/Signal.msg)\nROS_MSG_CMD(msg/Status.msg)\nSRCS(msg/Direct.msg)\n"
+            "COPY_FILE(vendor/generator.cfg generator.cfg)",
+            tuple((name, "int32 value") for name in ("Signal", "Status", "Direct")),
+            tuple(("read_" + name.lower(), name + ".extra.h") for name in ("Signal", "Status", "Direct")),
+        )
+        graph = self.graph("-D_ROS_SPLIT_GENERATION=no")
+        for name in ("Signal", "Status", "Direct"):
+            with self.subTest(message=name):
+                self.assert_configured_generator(graph, name, name + ".extra.h", "read_" + name.lower())

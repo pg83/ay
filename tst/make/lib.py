@@ -1,3 +1,4 @@
+import ast
 import functools
 import json
 import os
@@ -17,6 +18,7 @@ PROJECT = "__ay_e2e__"
 CANONDATA = Path(__file__).parent / "canondata"
 TS_CONFIG = "build/conf/ts/ts.conf"
 ROS_CONFIG = "build/internal/conf/project_specific/sdc/ros.conf"
+ROS_PLUGIN = "build/internal/plugins/ros.py"
 TS_CONFIG_IMPORT = re.compile(r'^[ \t]*@import[ \t]+"\$\{CONF_ROOT\}/conf/ts/([^"\n]+)"', re.MULTILINE)
 LEGACY_TS_IMPORTS = {
     "TS_TSC": "ts_tsc.conf",
@@ -65,9 +67,22 @@ def ya_tools_conf_supports_tools(root):
     return re.search(r"(?m)^[ \t]*macro YA_TOOLS_CONF\([^)]*\bTOOLS\s*\[\s*\]", conf) is not None
 
 
+def ros_srcs_conditions(root):
+    plugin = root / ROS_PLUGIN
+    if not plugin.is_file():
+        return
+    for function in ast.parse(plugin.read_text()).body:
+        if isinstance(function, ast.FunctionDef) and function.name == "ROS_SRCS":
+            yield from (node.test for node in ast.walk(function) if isinstance(node, ast.If))
+            return
+
+
 def ros_supports_services(root):
-    conf = root / ROS_CONFIG
-    return conf.is_file() and re.search(r"(?m)^\s*macro ROS_SRV_CMD\(", conf.read_text()) is not None
+    return any(
+        isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and test.func.attr == "endswith"
+        and len(test.args) == 1 and isinstance(test.args[0], ast.Constant) and test.args[0].value == ".srv"
+        for test in ros_srcs_conditions(root)
+    )
 
 
 class MakeTest(unittest.TestCase):
