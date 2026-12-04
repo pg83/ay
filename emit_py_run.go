@@ -63,15 +63,24 @@ func (e *EmitContext) prepareRunPythonOutputs(stmt *RunPythonStmt) runPythonOutp
 		resourceUses = resourceKeyUnion(resourceUses, value.Resources)
 	}
 
+	split := len(stmt.INFiles) - stmt.INNoParse
 	locals := [...]confMacroBinding{
 		nativeCommandLocal("Args", stmt.Args),
 		nativeCommandLocal("ScriptPath", []ANY{stmt.ScriptPath}),
+		nativeCommandLocal("IN", stmt.INFiles[:split]),
+		nativeCommandLocal("IN_NOPARSE", stmt.INFiles[split:]),
+		nativeCommandLocal("TOOL", stmt.ToolPaths),
+		nativeCommandLocal("OUTPUT_INCLUDES", stmt.OutputIncludes),
+		nativeCommandLocal("INDUCED_DEPS", stmt.InducedDeps),
+		nativeCommandLocal("ENV", stmt.EnvPairs),
+		nativeCommandLocal("CWD", runScalar(stmt.CWD)),
 	}
 	operands := runOutputOperands{
 		out: stmt.OUTFiles, noAuto: stmt.OUTNoAutoFiles, global: stmt.OUTGlobalFiles,
 		stdout: stmt.StdoutFile, stdoutNoAuto: stmt.StdoutNoAuto,
 	}
 	plan := e.planRunOutputs(stmt.commandName(), operands, stmt.Args, locals[:])
+
 	return runPythonOutputs{runOutputPlan: plan, resources: resourceUses}
 }
 
@@ -106,7 +115,7 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, 
 	if !e.checkActionOutputs(stmt.commandName(), plan.paths, slices.ContainsFunc(outputFlags, actionOutputFlags.queued)) {
 		return nil
 	}
-	outputs := ctx.na.vfsList(plan.paths...)
+	outputs := plan.graphOutputs(ctx.na)
 	outVFSByToken, stdoutVFS, resourceUses := plan.byToken, plan.stdout, plan.resources
 	auxTools := resolveRunProgramAuxTools(ctx, anyStrs(stmt.ToolPaths))
 
@@ -206,7 +215,7 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, 
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for i, out := range outputs {
+	for i, out := range plan.paths {
 		parsed := e.pyEmitsIncludes(stmt, out.relString(), splitSrcs, hasCCShard)
 
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
@@ -214,7 +223,7 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, 
 		info := e.registerActionOutput(GeneratedFileSpec{
 			OutputPath:      out,
 			ProducerRef:     pyRef,
-			ProducerMainOut: outputs[0],
+			ProducerMainOut: plan.main,
 			GeneratorRefs:   toolRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, ParsedIncludeSet{parsedIncludesLocal: parsed}),
 			OnUse:           pending,
@@ -402,10 +411,10 @@ func (e *EmitContext) emitPYRun(
 
 	cmdArgs = append(cmdArgs, interp, scriptVFS.any())
 
-	auxToolTokens := prAuxToolTokens(auxTools)
+	auxToolArgs := prAuxToolTokens(auxTools)
 
 	for _, aTok := range stmt.Args {
-		if value, replaced := replaceAuxToolArg(aTok, auxToolTokens); replaced {
+		if value, replaced := replaceAuxToolArg(aTok, auxToolArgs); replaced {
 			cmdArgs = append(cmdArgs, value)
 
 			continue

@@ -40,6 +40,7 @@ const (
 	outputNoAuto
 	outputTemporary
 	outputUndeclared
+	outputMain
 )
 
 func actionOutputModifiers(flags macroFlags) actionOutputFlags {
@@ -52,6 +53,10 @@ func actionOutputModifiers(flags macroFlags) actionOutputFlags {
 	}
 	if flags&modTmp != 0 {
 		output |= outputTemporary
+	}
+
+	if flags&modMain != 0 {
+		output |= outputMain
 	}
 	return output
 }

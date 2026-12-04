@@ -3,7 +3,6 @@ package main
 import (
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -27,25 +26,8 @@ type RunProgramNodeSpec struct {
 	outVFSByToken map[ANY]VFS
 	stdoutVFS     VFS
 	outputs       []VFS
-	command       *runProgramCommand
 	closureSource []VFS
 	closureBuild  []VFS
-}
-
-type runProgramCommand struct {
-	args      []ANY
-	outputs   []VFS
-	resources []STR
-}
-
-func (spec *RunProgramNodeSpec) isOutput(v VFS) bool {
-	for _, out := range spec.outVFSByToken {
-		if out == v {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (e *EmitContext) emitRunProgramStmt(stmt *RunProgramStmt, plan runOutputPlan) {
@@ -81,15 +63,24 @@ func (e *EmitContext) emitRunProgramStmt(stmt *RunProgramStmt, plan runOutputPla
 }
 
 func (e *EmitContext) prepareRunProgramOutputs(stmt *RunProgramStmt) runOutputPlan {
+	split := len(stmt.INFiles) - stmt.INNoParse
 	locals := [...]confMacroBinding{
 		nativeCommandLocal("Args", stmt.Args),
 		nativeCommandLocal("Tool", []ANY{stmt.ToolPath}),
+		nativeCommandLocal("IN", stmt.INFiles[:split]),
+		nativeCommandLocal("IN_NOPARSE", stmt.INFiles[split:]),
+		nativeCommandLocal("IN_DEPS", nil),
+		nativeCommandLocal("TOOL", stmt.ToolPaths),
+		nativeCommandLocal("OUTPUT_INCLUDES", stmt.OutputIncludes),
+		nativeCommandLocal("INDUCED_DEPS", stmt.InducedDeps),
+		nativeCommandLocal("ENV", stmt.EnvPairs),
+		nativeCommandLocal("CWD", runScalar(stmt.CWD)),
 	}
 	operands := runOutputOperands{
 		out: stmt.OUTFiles, noAuto: stmt.OUTNoAutoFiles,
 		stdout: stmt.StdoutFile, stdoutNoAuto: stmt.StdoutNoAuto,
 	}
-	return e.planRunOutputs("RUN_PROGRAM", operands, nil, locals[:])
+	return e.planRunOutputs("RUN_PROGRAM", operands, stmt.Args, locals[:])
 }
 
 func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt, plan runOutputPlan) bool {
@@ -119,8 +110,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt, plan runOutputPlan) b
 	if !e.checkActionOutputs("RUN_PROGRAM", plan.paths, slices.ContainsFunc(plan.flags, actionOutputFlags.queued)) {
 		return false
 	}
-	commandOutputs := ctx.na.vfsList(plan.paths...)
-	mainOutputVFS := commandOutputs[0]
+	commandOutputs := plan.graphOutputs(ctx.na)
 
 	protoImportPbH := prProtoImportPbH(ctx.parsers, inVFSs, e.dirScratch[:0])
 
@@ -173,15 +163,6 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt, plan runOutputPlan) b
 		outputs:       commandOutputs,
 	}
 
-	if e.archiveInputExts.declared() && slices.ContainsFunc(commandOutputs, e.archiveInputExts.accepts) {
-		// AUTO_INPUT follows the order of the producer's resolved outputs.
-		command := spec.renderCommand(ctx.na, Environment{s: &e.frame.ifEnv})
-
-		spec.command = &command
-		commandOutputs = command.outputs
-		mainOutputVFS = commandOutputs[0]
-	}
-
 	pe := func() {
 		inputClosure := prInputClosure(snap, stmt)
 		inputInduced := prInputInducedIncludes(ctx, e.codegen, snap.scanner, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
@@ -200,18 +181,15 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt, plan runOutputPlan) b
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for i, out := range commandOutputs {
+	for i, out := range plan.paths {
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		parsed := prOutputParsedIncludes(ctx.na, out.any(), stmt, protoImportPbH)
-		if spec.command != nil {
-			i = slices.Index(plan.paths, out)
-		}
 		e.registerActionOutput(GeneratedFileSpec{
 			OutputPath:      out,
 			BuildInputs:     snap.inVFSs,
 			ProducerRef:     prRef,
-			ProducerMainOut: mainOutputVFS,
+			ProducerMainOut: plan.main,
 			GeneratorRefs:   generatorRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, parsed),
 			OnUse:           pending,
@@ -409,24 +387,24 @@ func collectRunProgramAuxTools(toolPaths []string, resolve func(ARG) *ModuleEmit
 	return out
 }
 
-func prAuxToolTokens(tools []RunProgramAuxTool) []PrFileToken {
-	toks := make([]PrFileToken, 0, len(tools))
+func prAuxToolTokens(tools []RunProgramAuxTool) BareFileArgs {
+	if len(tools) == 0 {
+		return BareFileArgs{}
+	}
+
+	files := BareFileArgs{index: make(map[string]BareFileArg, len(tools))}
 
 	for _, tool := range tools {
 		if !tool.rooted {
-			toks = append(toks, PrFileToken{token: tool.token, rooted: tool.bin.string(), vfs: tool.bin})
+			files.add(tool.token, tool.bin)
 		}
 	}
 
-	sort.SliceStable(toks, func(i, j int) bool {
-		return len(toks[i].token) > len(toks[j].token)
-	})
-
-	return toks
+	return files
 }
 
-func replaceAuxToolArg(arg ANY, tools []PrFileToken) (ANY, bool) {
-	rooted, file, whole := rootBareFileArg(arg.string(), tools)
+func replaceAuxToolArg(arg ANY, tools BareFileArgs) (ANY, bool) {
+	rooted, file, whole := tools.root(arg.string())
 
 	if file == 0 {
 		return arg, false
@@ -500,7 +478,7 @@ func (ctx *GenCtx) programInputVFSID(instance ModuleInstance, srcDirs []VFS, rel
 	return resolveSourceOrGeneratedID(ctx, instance, rel, srcDirs)
 }
 
-func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) runProgramCommand {
+func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) ([]ANY, []STR) {
 	stmt := spec.stmt
 	var resourceUses []STR
 	var args []ANY
@@ -519,27 +497,18 @@ func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) r
 	cmdArgs := na.anys.alloc(1 + len(args) + len(induced))[:0]
 	cmdArgs = append(cmdArgs, spec.toolBinPath.any())
 
-	fileTokens := prBareFileTokens(stmt, spec.inVFSs, spec.outVFSByToken)
-	auxToolTokens := prAuxToolTokens(spec.auxTools)
-	outputs := na.vfs.alloc(len(spec.outputs))[:0]
-	emittedOut := map[VFS]bool{}
+	var fileArgs, toolArgs BareFileArgs
 
-	appendOutput := func(v VFS) {
-		if !emittedOut[v] {
-			emittedOut[v] = true
-			outputs = append(outputs, v)
-		}
+	if len(args) != 0 {
+		fileArgs = prBareFileArgs(stmt, spec.inVFSs, spec.outVFSByToken)
+		toolArgs = prAuxToolTokens(spec.auxTools)
 	}
 
 	for _, aTok := range args {
-		key, toolReplaced := replaceAuxToolArg(aTok, auxToolTokens)
+		key, toolReplaced := replaceAuxToolArg(aTok, toolArgs)
 
 		if !toolReplaced {
-			if rooted, file, whole := rootBareFileArg(aTok.string(), fileTokens); file != 0 {
-				if spec.isOutput(file) {
-					appendOutput(file)
-				}
-
+			if rooted, file, whole := fileArgs.root(aTok.string()); file != 0 {
 				if whole {
 					cmdArgs = append(cmdArgs, file.any())
 
@@ -556,13 +525,7 @@ func (spec RunProgramNodeSpec) renderCommand(na *NodeArenas, dirs Environment) r
 	cmdArgs = append(cmdArgs, induced...)
 	na.anys.commit(len(cmdArgs))
 
-	for _, output := range spec.outputs {
-		appendOutput(output)
-	}
-
-	na.vfs.commit(len(outputs))
-
-	return runProgramCommand{args: cmdArgs[:len(cmdArgs):len(cmdArgs)], outputs: outputs[:len(outputs):len(outputs)], resources: resourceUses}
+	return cmdArgs[:len(cmdArgs):len(cmdArgs)], resourceUses
 }
 
 func (e *EmitContext) emitPR(spec RunProgramNodeSpec, id NodeRef) {
@@ -610,17 +573,9 @@ func (e *EmitContext) emitPR(spec RunProgramNodeSpec, id NodeRef) {
 		env = EnvVars(block[:len(block):len(block)])
 	}
 
-	command := spec.command
-
-	if command == nil {
-		rendered := spec.renderCommand(na, dirs)
-		command = &rendered
-	}
-
-	resourceUses = resourceKeyUnion(resourceUses, command.resources)
-	outputs := command.outputs
-
-	e.codegen.setMainOut(id, outputs)
+	args, argResources := spec.renderCommand(na, dirs)
+	resourceUses = resourceKeyUnion(resourceUses, argResources)
+	outputs := spec.outputs
 
 	tools := na.vfs.alloc(1 + len(spec.auxTools))[:0]
 
@@ -668,7 +623,7 @@ func (e *EmitContext) emitPR(spec RunProgramNodeSpec, id NodeRef) {
 	toolRefs = toolRefs[:len(toolRefs):len(toolRefs)]
 
 	cmd := Cmd{
-		CmdArgs: na.chunkList(command.args),
+		CmdArgs: na.chunkList(args),
 		Env:     env, Resources: resourceUses,
 	}
 
@@ -701,23 +656,24 @@ func (e *EmitContext) emitPR(spec RunProgramNodeSpec, id NodeRef) {
 	e.ctx.emit.emitReservedNodePtr(&node.Node, id)
 }
 
-type PrFileToken struct {
-	token  string
-	rooted string
-	vfs    VFS
+type BareFileArg struct {
+	path  VFS
+	order int
 }
 
-func prBareFileTokens(stmt *RunProgramStmt, inVFSs []VFS, outVFSByToken map[ANY]VFS) []PrFileToken {
-	toks := make([]PrFileToken, 0, len(stmt.INFiles)+len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles))
+type BareFileArgs struct {
+	index  map[string]BareFileArg
+	minLen int
+	maxLen int
+}
+
+func prBareFileArgs(stmt *RunProgramStmt, inVFSs []VFS, outVFSByToken map[ANY]VFS) BareFileArgs {
+	files := BareFileArgs{index: make(map[string]BareFileArg, len(stmt.INFiles)+len(outVFSByToken))}
 
 	add := func(tok ANY, vfs VFS) {
-		if vfs == 0 || tok.vfs() != 0 {
-			return
+		if vfs != 0 && tok.vfs() == 0 {
+			files.add(tok.string(), vfs)
 		}
-
-		t := tok.string()
-
-		toks = append(toks, PrFileToken{token: t, rooted: vfs.string(), vfs: vfs})
 	}
 
 	for i, f := range stmt.INFiles {
@@ -732,35 +688,73 @@ func prBareFileTokens(stmt *RunProgramStmt, inVFSs []VFS, outVFSByToken map[ANY]
 		add(f, outVFSByToken[f])
 	}
 
-	sort.SliceStable(toks, func(i, j int) bool {
-		return len(toks[i].token) > len(toks[j].token)
-	})
-
-	return toks
+	return files
 }
 
-func rootBareFileArg(arg string, toks []PrFileToken) (rooted string, file VFS, whole bool) {
-	for _, c := range toks {
-		idx := strings.Index(arg, c.token)
+func (files *BareFileArgs) add(text string, path VFS) {
+	if text == "" {
+		return
+	}
 
-		if idx < 0 {
+	if _, exists := files.index[text]; exists {
+		return
+	}
+
+	files.index[text] = BareFileArg{path: path, order: len(files.index)}
+
+	if files.minLen == 0 || len(text) < files.minLen {
+		files.minLen = len(text)
+	}
+
+	files.maxLen = max(files.maxLen, len(text))
+}
+
+func (files BareFileArgs) match(arg string) (path VFS, start, end int) {
+	if file, ok := files.index[arg]; ok {
+		return file.path, 0, len(arg)
+	}
+
+	// Match the longest declared spelling at the same boundaries as
+	// ymake's deep replacement. The number of files does not bound this scan.
+	longest, first := 0, 0
+
+	for begin := 0; files.minLen != 0 && begin+files.minLen <= len(arg); begin++ {
+		if begin != 0 && !isBareTokenBoundary(arg[begin-1]) {
 			continue
 		}
 
-		end := idx + len(c.token)
-		beforeOK := idx == 0 || isBareTokenBoundary(arg[idx-1])
-		afterOK := end == len(arg) || isBareTokenBoundary(arg[end])
-
-		if beforeOK && afterOK {
-			if idx == 0 && end == len(arg) {
-				return "", c.vfs, true
+		for limit := min(begin+files.maxLen, len(arg)); limit >= begin+max(files.minLen, longest); limit-- {
+			if limit != len(arg) && !isBareTokenBoundary(arg[limit]) {
+				continue
 			}
 
-			return arg[:idx] + c.rooted + arg[end:], c.vfs, false
+			text := arg[begin:limit]
+			file, ok := files.index[text]
+
+			if ok && (len(text) > longest || file.order < first) && strings.Index(arg, text) == begin {
+				longest, first = len(text), file.order
+				path, start, end = file.path, begin, limit
+
+				break
+			}
 		}
 	}
 
-	return arg, 0, false
+	return path, start, end
+}
+
+func (files BareFileArgs) root(arg string) (rooted string, file VFS, whole bool) {
+	file, start, end := files.match(arg)
+
+	if file == 0 {
+		return arg, 0, false
+	}
+
+	if start == 0 && end == len(arg) {
+		return "", file, true
+	}
+
+	return arg[:start] + file.string() + arg[end:], file, false
 }
 
 func isBareTokenBoundary(c byte) bool {

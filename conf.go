@@ -3293,9 +3293,19 @@ func (f *ConfFile) activeStatements(env Environment, wanted func(ENV) bool, visi
 
 type ConfKeywordKind uint8
 
+type ConfKeywordPath uint8
+
+const (
+	confKeywordPlain ConfKeywordPath = iota
+	confKeywordInput
+	confKeywordOutput
+	confKeywordTool
+)
+
 type ConfKeyword struct {
 	name    STR
 	kind    ConfKeywordKind
+	path    ConfKeywordPath
 	present []ANY
 	missing []ANY
 }
@@ -3526,12 +3536,22 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 		}
 
 		name, rest := param[:n], strings.TrimSpace(param[n:])
+		path := confKeywordPlain
 
 		if strings.HasPrefix(rest, "{") {
 			end := strings.IndexByte(rest, '}')
 
 			if end < 0 {
 				throwFmt("conf: %s: malformed macro parameter %q", rel, param)
+			}
+
+			switch rest[1:end] {
+			case "input":
+				path = confKeywordInput
+			case "output":
+				path = confKeywordOutput
+			case "tool":
+				path = confKeywordTool
 			}
 
 			rest = strings.TrimSpace(rest[end+1:])
@@ -3541,9 +3561,9 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 		case rest == "":
 			sig.positional = append(sig.positional, internStr(name))
 		case rest == "[]":
-			sig.keywords = append(sig.keywords, ConfKeyword{name: internStr(name), kind: confKeywordArray})
+			sig.keywords = append(sig.keywords, ConfKeyword{name: internStr(name), kind: confKeywordArray, path: path})
 		case strings.HasPrefix(rest, "?"):
-			keyword := ConfKeyword{name: internStr(name), kind: confKeywordFlag, present: []ANY{internStr(name).any()}}
+			keyword := ConfKeyword{name: internStr(name), kind: confKeywordFlag, path: path, present: []ANY{internStr(name).any()}}
 
 			if init := strings.TrimSpace(rest[1:]); init != "" {
 				onTrue, rest := cutConfQuoted(rel, init)
@@ -3564,7 +3584,7 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 
 			sig.keywords = append(sig.keywords, keyword)
 		case strings.HasPrefix(rest, "="):
-			keyword := ConfKeyword{name: internStr(name), kind: confKeywordScalar}
+			keyword := ConfKeyword{name: internStr(name), kind: confKeywordScalar, path: path}
 			value, tail := cutConfQuoted(rel, rest[1:])
 
 			if strings.TrimSpace(tail) != "" {
