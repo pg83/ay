@@ -17,6 +17,8 @@ const (
 	yaToolchainSuffix  = ".toolchain.json"
 )
 
+var yaToolsConfTools = internStr("TOOLS")
+
 func expandResourceFileArgs(args []ANY, env Environment) []string {
 	return anyStrs(expandRootDeferredTokens(args, env, tokenExpandLazy))
 }
@@ -417,7 +419,39 @@ func globSegMatch(pat, name string) bool {
 	return px == len(pat)
 }
 
-func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][]string {
+func (d *ModuleData) addYaToolsConf(fs *Tree, conf *Conf, modulePath string, stmt UnknownStmt, onWarn func(Warn)) {
+	macro := conf.alias(tokYaToolsConf.str())
+
+	if macro == nil || len(macro.sig.positional) != 1 {
+		throwFmt("YA_TOOLS_CONF: missing configured directory parameter")
+	}
+
+	binding := conf.state.bind(macro, stmt.Args)
+
+	if binding.failure != "" {
+		throwFmt("YA_TOOLS_CONF: %s", binding.failure)
+	}
+
+	dir := binding.locals[len(macro.sig.keywords)].values[0].string()
+	toolsIndex := macro.sig.keyword(yaToolsConfTools.any())
+
+	var tools []string
+
+	if toolsIndex >= 0 {
+		tools = anyStrs(binding.locals[toolsIndex].values)
+	}
+
+	report := func(msg string) {
+		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
+	}
+
+	// The older one-argument declaration uses the legacy manifest.
+	for _, args := range yaToolsConfResourceFiles(fs, dir, tools, toolsIndex < 0, report) {
+		applyResourceFiles(fs, modulePath, args, stmt.Line, d)
+	}
+}
+
+func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, manifest bool, report func(string)) [][]string {
 	confDir = strings.TrimRight(confDir, "/")
 
 	confAbs := fs.root() + "/" + confDir
@@ -428,16 +462,7 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		return nil
 	}
 
-	confFile := confDir + "/" + yaConfJSONName
-	confAbsFile := confAbs + "/" + yaConfJSONName
-
-	if !fs.isFile(srcRootRel, confFile) {
-		report(`File "` + confAbsFile + `" not found`)
-
-		return nil
-	}
-
-	calls := [][]string{{"STRIP", confDir + "/", confFile}}
+	var calls [][]string
 	formulas := map[string]bool{}
 
 	addFormula := func(formula any, referencedFrom string) {
@@ -486,20 +511,32 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		}
 	}
 
-	conf := readJSONObject(fs, confFile)
-	simpleTools, _ := conf["simple_tools"].(map[string]any)
+	if manifest {
+		confFile := confDir + "/" + yaConfJSONName
+		confAbsFile := confAbs + "/" + yaConfJSONName
 
-	for name, info := range simpleTools {
-		tool, _ := info.(map[string]any)
+		if !fs.isFile(srcRootRel, confFile) {
+			report(`File "` + confAbsFile + `" not found`)
 
-		if resource, ok := tool["resource"].(string); ok {
-			name = resource
+			return nil
 		}
 
-		addFormula(fmt.Sprintf(yaToolsFormulaTmpl, name), `simple tool "`+name+`" in "`+confAbsFile+`"`)
-	}
+		calls = append(calls, []string{"STRIP", confDir + "/", confFile})
+		conf := readJSONObject(fs, confFile)
+		simpleTools, _ := conf["simple_tools"].(map[string]any)
 
-	addBottles(conf, confAbsFile)
+		for name, info := range simpleTools {
+			tool, _ := info.(map[string]any)
+
+			if resource, ok := tool["resource"].(string); ok {
+				name = resource
+			}
+
+			addFormula(fmt.Sprintf(yaToolsFormulaTmpl, name), `simple tool "`+name+`" in "`+confAbsFile+`"`)
+		}
+
+		addBottles(conf, confAbsFile)
+	}
 
 	var resourceFiles []string
 
@@ -507,9 +544,38 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		resourceFiles = append(resourceFiles, tiers)
 	}
 
-	toolsDir := confDir + "/tools/tools/"
+	if registry := confDir + "/tools/internal/ya-tool-registry.json"; !manifest && fs.isFile(srcRootRel, registry) {
+		resourceFiles = append(resourceFiles, registry)
+	}
 
-	for _, rel := range ymakeGlob(fs, toolsDir+"**/*"+yaToolSuffix) {
+	toolsDir := confDir + "/tools/tools/"
+	var toolFiles []string
+
+	if len(tools) == 0 {
+		toolFiles = ymakeGlob(fs, toolsDir+"**/*"+yaToolSuffix)
+	} else {
+		slices.Sort(tools)
+
+		for _, tool := range slices.Compact(tools) {
+			if strings.ContainsAny(tool, `/\`) {
+				report(`Tool name "` + tool + `" must not contain path separators`)
+
+				continue
+			}
+
+			rel := toolsDir + tool + yaToolSuffix
+
+			if !fs.isFile(srcRootRel, rel) {
+				report(`Tool config "` + fs.root() + "/" + rel + `" is not found`)
+
+				continue
+			}
+
+			toolFiles = append(toolFiles, rel)
+		}
+	}
+
+	for _, rel := range toolFiles {
 		resourceFiles = append(resourceFiles, rel)
 
 		tool, _ := readJSONObject(fs, rel)["tool"].(map[string]any)

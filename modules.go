@@ -1899,7 +1899,7 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 	if call.Name == tokGenerateImplib {
 		d.addImplib(platform.conf, call.Args)
 	} else {
-		applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
+		applyUnknownStmt(ctx.fs, platform.conf, modulePath, call, d, env, onWarn)
 	}
 }
 
@@ -3408,7 +3408,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					if expanded.Name == tokGenerateImplib {
 						d.addImplib(platform.conf, expanded.Args)
 					} else {
-						handled = applyUnknownStmt(fs, modulePath, expanded, d, env, onWarn)
+						handled = applyUnknownStmt(fs, platform.conf, modulePath, expanded, d, env, onWarn)
 					}
 
 					if !handled {
@@ -3756,7 +3756,7 @@ func warnUnmodelledMacro(onWarn func(Warn), modulePath string, name TOK) {
 	onWarn(Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q not modelled — implement its upstream semantics (see yatool/build/conf, yatool/build/ymake.core.conf); skipped", modulePath, name.string())})
 }
 
-func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
+func applyUnknownStmt(fs *Tree, conf *Conf, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
 	if applyRustMacro(v, modulePath, env, d) {
 		return true
 	}
@@ -3997,17 +3997,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokRestrictPath:
 		restrictPath(modulePath, expandStmtTokens(v.Args, env), onWarn)
 	case tokYaToolsConf:
-		if len(v.Args) != 1 {
-			throwFmt("%s: YA_TOOLS_CONF expects one directory, got %d arguments", modulePath, len(v.Args))
-		}
-
-		report := func(msg string) {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
-		}
-
-		for _, args := range yaToolsConfResourceFiles(fs, expandStmtTokenAny(v.Args[0], env).string(), report) {
-			applyResourceFiles(fs, modulePath, args, v.Line, d)
-		}
+		d.addYaToolsConf(fs, conf, modulePath, v, onWarn)
 	case tokSetResourceUriFromJson:
 		name := "SET_RESOURCE_URI_FROM_JSON"
 
@@ -4811,10 +4801,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{DeclSeq: d.nextDeclSeq(), Statement: astOne(astUnknowns, stmt), ResourceOffset: len(d.resources), Prio: stmtPrioSrcs})
 	case tokAllPytestSrcs:
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, conf, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokAllPySrcs:
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, conf, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokPyMain:
 		reportPythonVersion(modulePath, "PY_MAIN", env, onWarn)
 
@@ -4880,11 +4870,11 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			throwFmt("TASKLET expects no arguments, got %d", len(v.Args))
 		}
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokCppProtoPlugin, Args: internAnys([]string{
+		applyUnknownStmt(fs, conf, modulePath, UnknownStmt{Name: tokCppProtoPlugin, Args: internAnys([]string{
 			"tasklet_cpp", "tasklet/v1/gen/cpp", ".tasklet.h",
 		})}, d, env, onWarn)
 
-		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPyProtoPlugin2, Args: internAnys([]string{
+		applyUnknownStmt(fs, conf, modulePath, UnknownStmt{Name: tokPyProtoPlugin2, Args: internAnys([]string{
 			"tasklet_py", "_tasklet.py", "_sbtask.py", "tasklet/v1/gen/python", "DEPS",
 			"tasklet/v1/domain/sandbox", "tasklet/v1/runtime", "sandbox/sdk2",
 		})}, d, env, onWarn)
