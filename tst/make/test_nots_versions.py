@@ -1,19 +1,14 @@
 import base64
 import json
 import platform
-import sys
-from importlib import import_module
-from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
 
 from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
+from tst.make.nots_lockfile import LOCKFILE_PLUGIN, REGISTRY, accepts_v6, lockfile_api
 
 
 DIST = "-DTS_LOCAL_CLI=no"
 LOCAL = "-DTS_LOCAL_CLI=yes"
-REGISTRY = "https://npm.yandex-team.ru"
 INTEGRITY = "sha512-" + base64.b64encode(bytes(64)).decode()
-LOCKFILE_PLUGIN = "build/plugins/lib/nots/package_manager/lockfile.py"
 
 
 class NotsVersionsTest(MakeTest):
@@ -23,17 +18,8 @@ class NotsVersionsTest(MakeTest):
     def lockfile_plugin(self):
         return (self.root / LOCKFILE_PLUGIN).read_text()
 
-    def lockfile_api(self):
-        # Load the configured implementation for test expectations. The API
-        # checks use JSON lockfiles, which need no external YAML dependency.
-        package = ModuleType("_nots_lockfile_reference")
-        package.__path__ = [str((self.root / LOCKFILE_PLUGIN).parent)]
-        yaml = SimpleNamespace(CSafeLoader=None, load=lambda stream, **_: json.load(stream))
-        with patch.dict(sys.modules, {package.__name__: package, "ymakeyaml": yaml}), patch.object(sys, "dont_write_bytecode", True):
-            return import_module(f"{package.__name__}.lockfile").Lockfile
-
     def registry_only_tarballs(self):
-        lockfile = self.lockfile_api()(str(self.project / "pnpm-lock.yaml"))
+        lockfile = lockfile_api(self.root)(str(self.project / "pnpm-lock.yaml"))
         archive = "archive/-/other.tgz"
         lockfile.data = {"packages": {"package@1.2": {"resolution": {"tarball": archive, "integrity": INTEGRITY}}}}
         try:
@@ -191,18 +177,9 @@ class NotsVersionsTest(MakeTest):
             "packages": {"/package@1.2.3": {"resolution": {"integrity": INTEGRITY}}},
         }))
 
-    def accepts_v6(self):
-        try:
-            lockfile = self.lockfile_api().load(str(self.project / "pnpm-lock.yaml"))
-        except Exception as error:
-            self.assertIn("lockfileVersion", str(error))
-            return False
-        self.assertEqual(lockfile.data["lockfileVersion"], "9.0")
-        return True
-
     def test_legacy_lockfile_version_follows_the_package_manager(self):
         self.write_v6_lockfile()
-        if self.accepts_v6():
+        if accepts_v6(self.root, self.project / "pnpm-lock.yaml"):
             self.assert_tarball(self.prepared(DIST), "package", "1.2.3")
         else:
             self.assert_lockfile_error("lockfileVersion", DIST)
@@ -210,7 +187,7 @@ class NotsVersionsTest(MakeTest):
     def test_lockfile_version_follows_the_active_reader(self):
         self.write_v6_lockfile()
         plugin = self.lockfile_plugin()
-        if self.accepts_v6():
+        if accepts_v6(self.root, self.project / "pnpm-lock.yaml"):
             plugin = plugin.replace("ensure_v9", "normalize_lockfile").replace(
                 "self.data = PnpmLockfileHelper.normalize_lockfile(data)",
                 "normalize = PnpmLockfileHelper.normalize_lockfile\n            self.data = normalize(data)")

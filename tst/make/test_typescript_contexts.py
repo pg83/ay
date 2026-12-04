@@ -1,6 +1,7 @@
 import json
 
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
+from tst.make.nots_lockfile import accepts_v6
 
 
 class TypescriptContextsTest(MakeTest):
@@ -49,9 +50,43 @@ class TypescriptContextsTest(MakeTest):
         self.node(self.graph(), "output.tar")
 
     def test_lockfile_v6(self):
+        version = "5.9.3"
+        integrity = "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
         self.write("ya.make", "TS_PACKAGE()\nWITH_NODE_MODULES()\nDISABLE_HERMETIC_NODE_MODULES()\nEND()\n")
-        self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}, "dependencies": {"typescript": "5.9.3"}}))
-        self.write("pnpm-lock.yaml", "lockfileVersion: '6.0'\ndependencies:\n  typescript:\n    specifier: 5.9.3\n    version: 5.9.3\npackages:\n  /typescript@5.9.3:\n    resolution:\n      integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==\n")
+        self.write("package.json", json.dumps({
+            "name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()},
+            "dependencies": {"typescript": version},
+        }))
+        package = f"typescript@{version}"
+        dependencies = {"typescript": {"specifier": version, "version": version}}
+        metadata = {"resolution": {"integrity": integrity}}
+        reference = self.work / "pnpm-lock.yaml"
+        reference.write_text(json.dumps({
+            "lockfileVersion": "6.0",
+            "dependencies": dependencies,
+            "packages": {f"/{package}": metadata},
+        }))
+        self.write("pnpm-lock.yaml", f"""lockfileVersion: '6.0'
+dependencies:
+  typescript:
+    specifier: {version}
+    version: {version}
+packages:
+  /{package}:
+    resolution:
+      integrity: {integrity}
+""")
+        if not accepts_v6(self.root, reference):
+            result = self.make()
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertRegex(result.stderr, r'pnpm-lock\.yaml[^\n]*\blockfileVersion:?[ \t]+"?6\.0\b')
+            self.assertIn("ya tool nots --clean update-lockfile", result.stderr)
+            self.write("pnpm-lock.yaml", json.dumps({
+                "lockfileVersion": "9.0",
+                "importers": {".": {"dependencies": dependencies}},
+                "packages": {package: metadata},
+                "snapshots": {package: {}},
+            }))
         self.node(self.graph(), "output.tar")
 
     def test_test_depends_on_build(self):
