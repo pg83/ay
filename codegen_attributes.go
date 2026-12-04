@@ -84,7 +84,7 @@ func (r *CodegenRegistry) store(dst *GeneratedFileInfo, spec GeneratedFileSpec) 
 	r.infoCount++
 	var rare *GeneratedFileRare
 
-	if spec.BuildInputs != nil || spec.OnUse != nil || spec.ClosureLeaves != nil || spec.InputLoopSources != nil || spec.LateOutputs != nil || spec.ModuleOutputs != nil || spec.IncludedBuildInputs != nil || spec.IncludedInputs != nil {
+	if spec.BuildInputs != nil || spec.OnUse != nil || spec.ClosureLeaves != nil || spec.InputLoopSources != nil || spec.LateOutputs != nil || spec.IncludedBuildInputs != nil || spec.IncludedInputs != nil {
 		rare = r.na.genRares.one()
 		*rare = GeneratedFileRare{
 			BuildInputs:         spec.BuildInputs,
@@ -92,7 +92,6 @@ func (r *CodegenRegistry) store(dst *GeneratedFileInfo, spec GeneratedFileSpec) 
 			ClosureLeaves:       spec.ClosureLeaves,
 			InputLoopSources:    spec.InputLoopSources,
 			LateOutputs:         spec.LateOutputs,
-			ModuleOutputs:       spec.ModuleOutputs,
 			IncludedBuildInputs: spec.IncludedBuildInputs,
 			IncludedInputs:      spec.IncludedInputs,
 		}
@@ -181,7 +180,6 @@ func (info *GeneratedFileInfo) specification() GeneratedFileSpec {
 		ClosureLeaves:       info.closureLeaves(),
 		InputLoopSources:    info.inputLoopSources(),
 		LateOutputs:         info.lateOutputs(),
-		ModuleOutputs:       info.moduleOutputs(),
 		ParsedIncludes:      info.parsedIncludes(),
 		IncludedBuildInputs: info.includedBuildInputs(),
 		IncludedInputs:      info.includedInputs(),

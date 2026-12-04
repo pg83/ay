@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -100,14 +101,63 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 
 	e.includeNodeInputs(&node)
 	node.Inputs = e.appendModuleInputs(node.Inputs, peers, buildFrom, useGlobals)
-	e.appendModuleOutputs(&node)
 	e.resolveNodeCodegenRefs(&node)
+	e.appendModuleExtraOutputs(&node.Node)
 
 	ref := e.ctx.emit.emitNodePtr(&node.Node)
 
 	e.codegen.moduleBuildDeps.put(ref, buildDeps)
 
 	return ref
+}
+
+func (e *EmitContext) appendModuleExtraOutputs(node *Node) {
+	if len(e.moduleExtraOutputs) == 0 {
+		return
+	}
+
+	var paths [4]VFS
+	var producers [4]NodeRef
+	inputs, refs := paths[:0], producers[:0]
+
+	for _, output := range e.moduleExtraOutputs {
+		if !slices.Contains(node.Outputs, output) {
+			node.Outputs = append(node.Outputs, output)
+		}
+
+		info := e.codegen.lookup(output)
+		if info == nil || info.ProducerRef == 0 {
+			continue
+		}
+
+		// The visitor reports the producer of a visited add_to_outs file.
+		// Looking up its registered action keeps unused declarations lazy.
+		producer := e.ctx.emit.nodes.s[info.ProducerRef]
+		if producer == nil || len(producer.Cmds) == 0 {
+			continue
+		}
+
+		main := info.ProducerMainOut
+		if main == 0 {
+			main = producer.Outputs[0]
+		}
+		if !slices.Contains(inputs, main) && !slices.ContainsFunc(node.Inputs, func(chunk []VFS) bool {
+			return slices.Contains(chunk, main)
+		}) {
+			inputs = append(inputs, main)
+		}
+		if !slices.Contains(node.DepRefs, info.ProducerRef) && !slices.Contains(refs, info.ProducerRef) {
+			refs = append(refs, info.ProducerRef)
+		}
+	}
+
+	na := e.ctx.na
+	if len(inputs) > 0 {
+		node.Inputs = appendInputChunks(na, node.Inputs, na.inputList(na.vfsList(inputs...)))
+	}
+	if len(refs) > 0 {
+		node.DepRefs = na.refsJoined(node.DepRefs, refs)
+	}
 }
 
 func (e *EmitContext) deferBuildFromSources(node *Node, peers []VFS) {

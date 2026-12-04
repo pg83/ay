@@ -26,6 +26,7 @@ type EmitContext struct {
 	moduleGlobals      []VFS
 	ownModuleGlobals   []VFS
 	moduleGlobalInputs []VFS
+	moduleExtraOutputs []VFS
 	globalSources      []VFS
 	unknownSources     []VFS
 	ctx                *GenCtx
@@ -174,6 +175,8 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 	frame.emitCtx = EmitContext{
 		ctx: ctx, frame: frame, serial: frame.serial, instance: instance, d: d, peers: peers, scanner: scanner, codegen: scanner.codegen,
 		resources: d.resources[:k:k],
+
+		moduleExtraOutputs: prev.moduleExtraOutputs[:0],
 
 		ccPending:         scrub(prev.ccPending),
 		filePending:       scrub(prev.filePending),
@@ -741,6 +744,9 @@ func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 
 	if info.OutputFlags.queued() {
 		e.collectScriptOutput(info.OutputPath)
+		if info.OutputFlags&outputToModule != 0 {
+			e.moduleExtraOutputs = append(e.moduleExtraOutputs, info.OutputPath)
+		}
 	}
 
 	generated := e.codegen.register(info)
@@ -758,16 +764,6 @@ func (e *EmitContext) collectScriptOutput(output VFS) {
 
 	if e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary {
 		e.outs = append(e.outs, output)
-	}
-}
-
-func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {
-	for _, meta := range e.metas {
-		if src := meta.Source.vfs(); src != 0 && src.isBuild() {
-			if info := e.codegen.lookup(src); info != nil && info.OwnerModule == e.instance.Path && len(info.moduleOutputs()) > 0 {
-				node.Outputs = append(node.Outputs, info.moduleOutputs()...)
-			}
-		}
 	}
 }
 

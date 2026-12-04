@@ -32,8 +32,8 @@ func (e *EmitContext) emitARNamed(
 	buildDeps := node.DepRefs
 
 	e.includeNodeInputs(&node)
-	e.appendModuleOutputs(&node)
 	e.resolveNodeCodegenRefs(&node)
+	e.appendModuleExtraOutputs(&node.Node)
 
 	ref := emit.emitNode(node)
 

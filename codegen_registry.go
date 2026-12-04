@@ -41,6 +41,7 @@ const (
 	outputTemporary
 	outputUndeclared
 	outputMain
+	outputToModule
 )
 
 func actionOutputModifiers(flags macroFlags) actionOutputFlags {
@@ -58,6 +59,9 @@ func actionOutputModifiers(flags macroFlags) actionOutputFlags {
 	if flags&modMain != 0 {
 		output |= outputMain
 	}
+	if flags&modAddToOuts != 0 {
+		output |= outputToModule
+	}
 	return output
 }
 
@@ -71,7 +75,6 @@ type GeneratedFileRare struct {
 	ClosureLeaves       []VFS
 	InputLoopSources    []VFS
 	LateOutputs         []VFS
-	ModuleOutputs       []VFS
 	IncludedBuildInputs []VFS
 	IncludedInputs      *IncludedInputPlan
 }
@@ -124,14 +127,6 @@ func (info *GeneratedFileInfo) lateOutputs() []VFS {
 	return nil
 }
 
-func (info *GeneratedFileInfo) moduleOutputs() []VFS {
-	if info.rare != nil {
-		return info.rare.ModuleOutputs
-	}
-
-	return nil
-}
-
 func (info *GeneratedFileInfo) includedBuildInputs() []VFS {
 	if info.rare != nil {
 		return info.rare.IncludedBuildInputs
@@ -165,7 +160,6 @@ type GeneratedFileSpec struct {
 	ClosureLeaves      []VFS
 	InputLoopSources   []VFS
 	LateOutputs        []VFS
-	ModuleOutputs      []VFS
 	ParsedIncludes     ParsedIncludeSet
 
 	IncludedBuildInputs []VFS

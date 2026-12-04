@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,21 @@ func (e *EmitContext) emitNativeSwigSource(meta SrcMeta, python bool) {
 	}
 
 	moduleOutput := build(instance.Path.relString(), "/", name, extension)
+	outputs := na.vfsList(cpp, moduleOutput)
+	var flags [2]actionOutputFlags
+
+	if command := instance.Platform.conf.program.commands["_SRC:swg"]; command != nil && command.cmd != "" {
+		locals := [...]confMacroBinding{
+			nativeCommandLocal("SRC", []ANY{internAny(srcRel)}),
+			nativeCommandLocal("REALPRJNAME", []ANY{internAny(name)}),
+		}
+		e.visitConfiguredOutputs(command, locals[:], func(output VFS, declared macroFlags) {
+			if i := slices.Index(outputs, output); i >= 0 {
+				flags[i] |= actionOutputModifiers(declared)
+			}
+		})
+	}
+
 	swigRef, swigBin := e.tool(argContribToolsSwig)
 	ref := ctx.emit.reserve()
 
@@ -54,7 +70,7 @@ func (e *EmitContext) emitNativeSwigSource(meta SrcMeta, python bool) {
 
 		e.emitReservedNode(NodeSpec{Node: Node{Platform: instance.Platform,
 			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS}),
-			Env:  envVarsVCS, Inputs: inputs, Outputs: na.vfsList(cpp, moduleOutput),
+			Env:  envVarsVCS, Inputs: inputs, Outputs: outputs,
 			KV:             &swigJNIKV,
 			ForeignDepRefs: na.refList(swigRef)}, input: InputSpec{roots: roots},
 		}, ref)
@@ -64,7 +80,7 @@ func (e *EmitContext) emitNativeSwigSource(meta SrcMeta, python bool) {
 		OutputPath:    cpp,
 		ProducerRef:   ref,
 		GeneratorRefs: na.refList(swigRef),
-		ModuleOutputs: na.vfsList(moduleOutput),
+		OutputFlags:   flags[0],
 		OnUse:         pending,
 	})
 
@@ -73,6 +89,7 @@ func (e *EmitContext) emitNativeSwigSource(meta SrcMeta, python bool) {
 		ProducerRef:     ref,
 		ProducerMainOut: cpp,
 		GeneratorRefs:   na.refList(swigRef),
+		OutputFlags:     flags[1],
 		OnUse:           pending,
 	})
 }
