@@ -139,9 +139,35 @@ type ConfFile struct {
 }
 
 type confModuleDefinition struct {
-	name       STR
-	parent     STR
-	properties [modulePropertyCount]STR
+	name            STR
+	parent          STR
+	properties      [modulePropertyCount]STR
+	inputExts       confInputExts
+	globalInputExts confInputExts
+}
+
+type confInputExts struct {
+	names map[string]struct{}
+	all   bool
+}
+
+func (e *confInputExts) add(value string) {
+	for ext := range strings.FieldsSeq(value) {
+		if ext == ".*" {
+			e.all = true
+			continue
+		}
+
+		if e.names == nil {
+			e.names = make(map[string]struct{})
+		}
+
+		e.names[internStr(strings.TrimPrefix(ext, ".")).string()] = struct{}{}
+	}
+}
+
+func (e confInputExts) declared() bool {
+	return e.all || len(e.names) > 0
 }
 
 func (m *confModuleDefinition) readProperty(line string) bool {
@@ -172,6 +198,12 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleEpilogue
 	case ".TRANSITION":
 		property = moduleTransition
+	case ".EXTS":
+		m.inputExts.add(value)
+		return true
+	case ".GLOBAL_EXTS":
+		m.globalInputExts.add(value)
+		return true
 	default:
 		return false
 	}
@@ -2832,6 +2864,29 @@ func (c *Conf) moduleProperty(module *confModule, property confModuleProperty) S
 	}
 
 	return 0
+}
+
+func (c *Conf) moduleInputExts(module *confModule) (inputs, globals confInputExts) {
+	if module == nil {
+		return
+	}
+
+	inputs, globals = module.inputExts, module.globalInputExts
+
+	if !inputs.declared() || !globals.declared() {
+		parentInputs, parentGlobals := c.moduleInputExts(c.tables.module(module.parent, ""))
+
+		if !inputs.declared() {
+			inputs = parentInputs
+		}
+
+		if !globals.declared() {
+			globals = parentGlobals
+			globals.all = parentInputs.all
+		}
+	}
+
+	return
 }
 
 func (c *Conf) moduleAlias(module *confModule, name STR) STR {

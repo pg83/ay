@@ -20,7 +20,7 @@ func hasGeneratedSourceClass(d *ModuleData, class SrcExtClass) bool {
 	}
 
 	for _, stmt := range d.runPython {
-		if hasOutput(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
+		if hasOutput(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto) || hasOutput(stmt.OUTGlobalFiles, nil, false) {
 			return true
 		}
 	}

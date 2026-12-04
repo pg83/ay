@@ -215,13 +215,17 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 }
 
 func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
-	name := meta.Source.relOrSelf().string()
+	input := meta.Resolved.Path
+	configured := e.archiveInputExts.declared()
 
-	if !strings.HasSuffix(name, ".o") && !strings.HasSuffix(name, ".obj") {
+	if configured {
+		if !e.archiveInputExts.accepts(input) {
+			return false
+		}
+	} else if name := input.relString(); !strings.HasSuffix(name, ".o") && !strings.HasSuffix(name, ".obj") {
 		return false
 	}
 
-	input := e.sourceForEmission(meta)
 	info := e.codegen.lookup(input)
 
 	if input.isBuild() && info == nil {
@@ -229,7 +233,7 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 	}
 
 	if input.isBuild() && e.noAutoOutput(input) {
-		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
+		e.warnUnconfiguredSource(input)
 
 		return true
 	}
@@ -244,9 +248,17 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 		ref = info.ProducerRef
 	}
 
-	e.collectObj(ref, input, meta)
+	if configured {
+		e.collectArchiveInput(input, ref, meta)
+	} else {
+		e.collectObj(ref, input, meta)
+	}
 
 	return true
+}
+
+func (e *EmitContext) warnUnconfiguredSource(input VFS) {
+	e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
 }
 
 func (e *EmitContext) noAutoOutput(v VFS) bool {
@@ -277,7 +289,7 @@ func (e *EmitContext) noAutoOutput(v VFS) bool {
 
 func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
 	for i, input := range paths {
-		if !input.isSource() {
+		if !input.isSource() && (i == 0 || refs[i] != refs[i-1]) {
 			continue
 		}
 
@@ -285,8 +297,8 @@ func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
 
 		out = append(out, refs[:i]...)
 
-		for j := i + 1; j < len(paths); j++ {
-			if !paths[j].isSource() {
+		for j := i; j < len(paths); j++ {
+			if !paths[j].isSource() && (len(out) == 0 || out[len(out)-1] != refs[j]) {
 				out = append(out, refs[j])
 			}
 		}

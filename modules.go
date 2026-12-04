@@ -870,6 +870,7 @@ func expandRunPythonStmt(stmt *RunPythonStmt, env Environment) *RunPythonStmt {
 	expanded.INFiles, expanded.INNoParse = expandInFiles(stmt.INFiles, stmt.INNoParse, env, false)
 	expanded.OUTFiles = expandStmtTokens(stmt.OUTFiles, env)
 	expanded.OUTNoAutoFiles = expandStmtTokens(stmt.OUTNoAutoFiles, env)
+	expanded.OUTGlobalFiles = expandStmtTokens(stmt.OUTGlobalFiles, env)
 	expanded.EnvPairs = expandStmtTokens(stmt.EnvPairs, env)
 	expanded.ToolPaths = expandStmtTokens(stmt.ToolPaths, env)
 	expanded.OutputIncludes = expandStmtTokens(stmt.OutputIncludes, env)
@@ -1256,6 +1257,7 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 
 	for _, stmt := range d.runPython {
 		generated(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto)
+		generated(stmt.OUTGlobalFiles, nil, false)
 	}
 
 	for _, stmt := range d.fromArchives {

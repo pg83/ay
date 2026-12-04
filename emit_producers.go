@@ -421,16 +421,20 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		})
 	}
 
-	runOuts := func(outFiles, outNoAuto []ANY, stdout *ANY, stdoutNoAuto bool) int32 {
+	runOuts := func(outFiles, outNoAuto, outGlobal []ANY, stdout *ANY, stdoutNoAuto bool) int32 {
 		for _, f := range outFiles {
 			backing = append(backing, copyFileOutputVFS(module, f.string()))
 		}
 
-		auto := int32(len(outFiles))
+		auto := int32(len(outFiles) + len(outGlobal))
 
 		if stdout != nil && !stdoutNoAuto {
 			backing = append(backing, copyFileOutputVFS(module, stdout.string()))
 			auto++
+		}
+
+		for _, f := range outGlobal {
+			backing = append(backing, copyFileOutputVFS(module, f.string()))
 		}
 
 		for _, f := range outNoAuto {
@@ -540,7 +544,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, entry := range d.fromArchives {
 		start := len(backing)
 
-		auto := runOuts(entry.OUTFiles, entry.OUTNoAutoFiles, nil, false)
+		auto := runOuts(entry.OUTFiles, entry.OUTNoAutoFiles, nil, nil, false)
 
 		outEnd := len(backing)
 
@@ -569,7 +573,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, run := range d.antlrRuns {
 		start := len(backing)
 
-		auto := runOuts(run.OUTFiles, run.OUTNoAutoFiles, nil, false)
+		auto := runOuts(run.OUTFiles, run.OUTNoAutoFiles, nil, nil, false)
 
 		outEnd := len(backing)
 
@@ -682,7 +686,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, rp := range d.runPrograms {
 		start := len(backing)
 
-		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile, rp.StdoutNoAuto)
+		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, nil, rp.StdoutFile, rp.StdoutNoAuto)
 
 		outEnd := len(backing)
 
@@ -716,7 +720,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i, rp := range d.runPython {
 		start := len(backing)
 
-		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile, rp.StdoutNoAuto)
+		auto := runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.OUTGlobalFiles, rp.StdoutFile, rp.StdoutNoAuto)
 
 		outEnd := len(backing)
 
@@ -752,6 +756,11 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		if !meta.Auto && (e.deferCC || isCodegenProducingSrcID(meta.Source)) {
 			e.resolveSrc(meta)
+
+			if e.collectExplicitArchiveInput(*meta) {
+				continue
+			}
+
 			srcs = append(srcs, *meta)
 		}
 	}
@@ -1233,6 +1242,7 @@ func (e *EmitContext) producerInputPending(input VFS, pi int) bool {
 
 func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta) {
 	blocked := 0
+	e.archiveAction = e.archiveInputExts.declared()
 
 	for e.commandHead < len(e.prodOrder) {
 		pi := e.prodOrder[e.commandHead]
@@ -1302,11 +1312,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 			e.srcs[pos.index] = SrcMeta{}
 			e.emitOneSource(meta)
 		case prodFromSandbox:
-			refs, paths := e.emitFromSandbox(e.d.fromSandboxes[pos.index])
-
-			for i, ref := range refs {
-				e.collectObj(ref, paths[i], SrcMeta{Prio: stmtPrioDefault})
-			}
+			e.emitFromSandbox(e.d.fromSandboxes[pos.index])
 		case prodBundle:
 			e.emitBundle(e.d.bundles[pos.index])
 		case prodPireInline:
@@ -1407,5 +1413,11 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 		case prodLuaCompile:
 			e.emitLuaCompile(e.d.luaCompile[pos.index])
 		}
+
+		if len(e.actionArchiveInputs) != 0 {
+			e.collectActionArchiveInputs()
+		}
 	}
+
+	e.archiveAction = false
 }

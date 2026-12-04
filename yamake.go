@@ -513,6 +513,7 @@ type RunPythonStmt struct {
 	INNoParse      int
 	OUTFiles       []ANY
 	OUTNoAutoFiles []ANY
+	OUTGlobalFiles []ANY
 	StdoutFile     *ANY
 	StdoutNoAuto   bool
 	EnvPairs       []ANY
@@ -1676,17 +1677,13 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 			fail("RUN_PYTHON3 expects at least 1 argument (script path)")
 		}
 
-		return parseRunPython(args, line)
+		return parseRunPython(args, line, false)
 	case stmtKindRunLua:
 		if len(args) == 0 {
 			fail("RUN_LUA expects at least 1 argument (script path)")
 		}
 
-		stmt := parseRunPython(args, line)
-
-		stmt.Lua = true
-
-		return stmt
+		return parseRunPython(args, line, true)
 	case stmtKindSplitCodegen:
 		if len(args) < 2 {
 			fail("SPLIT_CODEGEN expects at least 2 arguments (tool prefix), got %d", len(args))
@@ -1991,8 +1988,8 @@ func parseRunProgram(args []ANY, line int) *RunProgramStmt {
 	return stmt
 }
 
-func parseRunPython(args []ANY, line int) *RunPythonStmt {
-	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line}
+func parseRunPython(args []ANY, line int, lua bool) *RunPythonStmt {
+	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line, Lua: lua}
 	i := 1
 	currentSection := kwARGS.any()
 
@@ -2001,7 +1998,7 @@ func parseRunPython(args []ANY, line int) *RunPythonStmt {
 	for i < len(args) {
 		tok := args[i]
 
-		if runProgramKeywords.has(uint32(tok.str())) {
+		if runProgramKeywords.has(uint32(tok.str())) || !lua && tok == kwOUT_GLOBAL.any() {
 			currentSection = tok
 			i++
 
@@ -2019,6 +2016,8 @@ func parseRunPython(args []ANY, line int) *RunPythonStmt {
 			stmt.OUTFiles = append(stmt.OUTFiles, tok)
 		case kwOUT_NOAUTO.any():
 			stmt.OUTNoAutoFiles = append(stmt.OUTNoAutoFiles, tok)
+		case kwOUT_GLOBAL.any():
+			stmt.OUTGlobalFiles = append(stmt.OUTGlobalFiles, tok)
 		case kwSTDOUT.any(), kwSTDOUT_NOAUTO.any():
 			if stmt.StdoutFile == nil {
 				stmt.StdoutFile = &tok

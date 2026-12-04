@@ -91,6 +91,11 @@ type EmitContext struct {
 	pyccOk             bool
 	protoResVal        ProtoSrcsResult
 	commandOutputs     map[VFS]bool
+
+	archiveInputExts    confInputExts
+	archiveGlobalExts   confInputExts
+	archiveAction       bool
+	actionArchiveInputs []archiveActionInput
 }
 
 type CollectedObjs struct {
@@ -198,6 +203,8 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		producerOutputs:   clearedMap(prev.producerOutputs),
 		protoPaths:        prev.protoPaths[:0],
 		commandOutputs:    clearedMap(prev.commandOutputs),
+
+		actionArchiveInputs: scrub(prev.actionArchiveInputs),
 	}
 
 	return &frame.emitCtx
@@ -619,6 +626,15 @@ func (e *EmitContext) resStr2(a, b string) string {
 }
 
 func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
+	for i := range e.actionArchiveInputs {
+		input := &e.actionArchiveInputs[i]
+		if input.path == out && input.ref == ref {
+			// An object producer can attach source metadata to its registered output.
+			input.meta = meta
+			return
+		}
+	}
+
 	if isPythonProtoModule(e.d) && meta.Global {
 		if e.objcopyRes == nil {
 			e.objcopyRes = &ObjcopyEmitResult{}
@@ -638,6 +654,12 @@ func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
 func (e *EmitContext) enqueueSrc(meta SrcMeta) {
 	if e.instance.Language == LangDocsProto && srcExtClassOf(meta.Source) != srcExtProto {
 		return
+	}
+
+	for _, input := range e.actionArchiveInputs {
+		if input.path == meta.Source.vfs() {
+			return
+		}
 	}
 
 	meta.Resolved = ResolvedSource{}
@@ -669,7 +691,12 @@ func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 
 	e.collectScriptOutput(info.OutputPath)
 
-	return e.codegen.register(info)
+	generated := e.codegen.register(info)
+	if e.archiveAction {
+		e.registerArchiveInput(generated, info.GlobalOutput)
+	}
+
+	return generated
 }
 
 func (e *EmitContext) collectScriptOutput(output VFS) {
@@ -714,6 +741,10 @@ func (e *EmitContext) emit() {
 	d := e.d
 	name := d.moduleStmt.Name
 	archived := !e.producersOnly() && !isLinkingModuleType(name) && !isGoModuleType(name)
+
+	if archived && name != tokCudaDeviceLinkLibrary && name != tokResourcesLibrary {
+		e.archiveInputExts, e.archiveGlobalExts = e.instance.Platform.conf.moduleInputExts(d.confModule)
+	}
 
 	e.ownModuleGlobals = e.emitSdcMetas(archived)
 	e.globalSources = dedup(e.peers.GlobalSources, e.ownModuleGlobals)

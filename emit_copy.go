@@ -38,7 +38,12 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
 	st, info := e.registerCopyFile(entry, dst)
 	demanded := !e.producersOnly()
 
-	if demanded && extIsArchiveMember(entry.Dst) {
+	if info == nil && e.archiveAction {
+		// A sibling can reuse a registered copy without submitting a new node.
+		e.registerArchiveInput(e.codegen.lookup(st.dstVFS), false)
+	}
+
+	if !e.archiveInputExts.declared() && demanded && extIsArchiveMember(entry.Dst) {
 		e.collectObj(st.ref, st.dstVFS, SrcMeta{Prio: stmtPrioDefault})
 	}
 

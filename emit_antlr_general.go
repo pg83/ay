@@ -44,18 +44,15 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 	outVFSByToken := make(map[ANY]VFS, len(run.OUTFiles)+len(run.OUTNoAutoFiles))
 	outputs := make([]VFS, 0, len(run.OUTFiles)+len(run.OUTNoAutoFiles))
 
-	for _, outTok := range run.OUTFiles {
-		vfs := copyFileOutputVFS(instance.Path.relString(), outTok.string())
-
-		outVFSByToken[outTok] = vfs
-		outputs = append(outputs, vfs)
-	}
-
-	for _, outTok := range run.OUTNoAutoFiles {
-		vfs := copyFileOutputVFS(instance.Path.relString(), outTok.string())
-
-		outVFSByToken[outTok] = vfs
-		outputs = append(outputs, vfs)
+	for _, group := range [...][]ANY{run.OUTFiles, run.OUTNoAutoFiles} {
+		for _, token := range group {
+			if _, present := outVFSByToken[token]; present {
+				continue
+			}
+			vfs := copyFileOutputVFS(instance.Path.relString(), token.string())
+			outVFSByToken[token] = vfs
+			outputs = append(outputs, vfs)
+		}
 	}
 
 	args := antlrRunCmdArgs(instance, run, inVFSByToken, outVFSByToken)
@@ -82,7 +79,7 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 		e.collectCPPStyleInputs(inputs...)
 	}
 
-	for _, outVFS := range outVFSByToken {
+	for _, outVFS := range outputs {
 		e.register(GeneratedFileSpec{
 			OutputPath:      outVFS,
 			ProducerRef:     jvRef,

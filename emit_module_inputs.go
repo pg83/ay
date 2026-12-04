@@ -1,6 +1,9 @@
 package main
 
-import "path"
+import (
+	"path"
+	"strings"
+)
 
 func moduleOutputPath(result *ModuleEmitResult) VFS {
 	if result.ARPath != nil {
@@ -192,19 +195,100 @@ func (e *EmitContext) collectModuleGlobalSource(meta SrcMeta) bool {
 	input := e.moduleSourceVFS(src)
 
 	if input.isSource() {
-		sc := e.scanner.getScanCtx(e.d.scanCtx, scanDomainCC, nil)
-		closure := sc.closureOf(input)
-
-		e.scanner.putScanCtx(sc)
-		e.moduleGlobals = append(e.moduleGlobals, input)
-		e.moduleGlobalInputs = append(e.moduleGlobalInputs, closure.self)
-
-		for _, bucket := range closure.bucketList() {
-			e.moduleGlobalInputs = append(e.moduleGlobalInputs, bucket...)
-		}
+		e.addModuleGlobalInput(input)
 	}
 
 	return true
+}
+
+func (e confInputExts) accepts(input VFS) bool {
+	if e.all {
+		return true
+	}
+
+	if len(e.names) == 0 {
+		return false
+	}
+
+	_, ok := e.names[strings.TrimPrefix(path.Ext(input.relString()), ".")]
+
+	return ok
+}
+
+func (e *EmitContext) collectExplicitArchiveInput(meta SrcMeta) bool {
+	// Direct SRCS inputs are resolved before ymake runs the action queue.
+	if !e.archiveInputExts.accepts(meta.Resolved.Path) {
+		return false
+	}
+
+	input := e.sourceForEmission(meta)
+
+	if input.isBuild() {
+		if info := e.codegen.lookup(input); info != nil {
+			e.collectArchiveInput(input, info.ProducerRef, meta)
+		} else {
+			e.warnUnconfiguredSource(input)
+		}
+	} else if meta.Resolved.Existing {
+		e.collectArchiveInput(input, 0, meta)
+	} else {
+		e.ctx.onWarn(Warn{Kind: WarnMissingSource, Message: "source file not found: " + input.string(),
+			Where: makeFileWhere(e.instance.Path.relString()), Error: "cannot find source file: " + meta.Source.string()})
+	}
+
+	return true
+}
+
+type archiveActionInput struct {
+	path VFS
+	ref  NodeRef
+	meta SrcMeta
+}
+
+func (e *EmitContext) registerArchiveInput(info *GeneratedFileInfo, global bool) {
+	// ymake routes the committed action's outputs before processing them by extension.
+	if info != nil && info.ProducerRef != 0 && e.archiveInputExts.accepts(info.OutputPath) {
+		e.actionArchiveInputs = append(e.actionArchiveInputs, archiveActionInput{
+			path: info.OutputPath, ref: info.ProducerRef, meta: SrcMeta{Global: global},
+		})
+	}
+}
+
+func (e *EmitContext) collectActionArchiveInputs() {
+	inputs := e.actionArchiveInputs
+	e.actionArchiveInputs = inputs[:0]
+	for _, input := range inputs {
+		e.collectArchiveInput(input.path, input.ref, input.meta)
+	}
+	clear(inputs)
+}
+
+func (e *EmitContext) collectArchiveInput(input VFS, ref NodeRef, meta SrcMeta) {
+	if meta.Global && !e.archiveGlobalExts.accepts(input) {
+		e.addModuleGlobalInput(input)
+		return
+	}
+
+	e.collectObj(ref, input, meta)
+}
+
+func (e *EmitContext) addModuleGlobalInput(input VFS) {
+	e.moduleGlobals = append(e.moduleGlobals, input)
+
+	if !input.isSource() {
+		e.moduleGlobalInputs = append(e.moduleGlobalInputs, input)
+		return
+	}
+
+	sc := e.scanner.getScanCtx(e.d.scanCtx, scanDomainCC, nil)
+	closure := sc.closureOf(input)
+
+	e.scanner.putScanCtx(sc)
+	e.moduleGlobalInputs = append(e.moduleGlobalInputs, closure.self)
+
+	for _, bucket := range closure.bucketList() {
+		e.moduleGlobalInputs = append(e.moduleGlobalInputs, bucket...)
+	}
 }
 
 func (d *ModuleData) useGlobalCmd(p *Platform) bool {

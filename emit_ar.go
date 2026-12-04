@@ -211,10 +211,13 @@ func (e *EmitContext) composeARNode(instance ModuleInstance, archivePath VFS, gl
 	cmdEnv := hostP.toolEnv()
 	deps := na.refList(na.objectBuildRefs(objRefs, objPaths)...)
 	args, inputs, deps, tools := e.bindArchiveCommand(global, archivePath, objPaths, deps, tc, na)
+	var inputChunks [4][]VFS
+	chunks := appendRootInputRuns(inputChunks[:0], inputs)
+	chunks = na.inputs.list(appendRootInputRuns(chunks, na.vfsList(objPaths...))...)
 
 	return NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: args, Env: cmdEnv}),
-		Env:  cmdEnv, Inputs: na.rootInputList(inputs, na.vfsList(objPaths...)), KV: &arKV,
+		Env:  cmdEnv, Inputs: chunks, KV: &arKV,
 		Outputs: na.vfsList(archivePath),
 		DepRefs: deps, ForeignDepRefs: tools,
 		Resources: instance.Platform.UsesPython3Clang},

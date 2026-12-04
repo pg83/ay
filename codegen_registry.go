@@ -149,6 +149,7 @@ type GeneratedFileSpec struct {
 	InputsOnly          bool
 	ResourceObjcopy     bool
 	SharedCompile       bool
+	GlobalOutput        bool
 }
 
 type CollectionPeerInfo struct {

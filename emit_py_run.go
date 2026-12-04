@@ -29,6 +29,7 @@ func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
 
 	for _, token := range outs {
 		out := token.string()
+		global := slices.Contains(rp.OUTGlobalFiles, token)
 
 		if isGoModuleType(e.d.unit.Type) && strings.HasSuffix(out, ".go") {
 			file := copyFileOutputVFS(instance.Path.relString(), out)
@@ -39,21 +40,19 @@ func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
 			continue
 		}
 
-		if !slices.Contains(rp.OUTFiles, token) && (rp.StdoutFile == nil || rp.StdoutNoAuto || token != *rp.StdoutFile) {
+		if !global && !slices.Contains(rp.OUTFiles, token) && (rp.StdoutFile == nil || rp.StdoutNoAuto || token != *rp.StdoutFile) {
 			continue
 		}
 
 		switch {
-		case extIsArchiveMember(out):
+		case !e.archiveInputExts.declared() && extIsArchiveMember(out):
 			if !e.producersOnly() {
 				path := copyFileOutputVFS(instance.Path.relString(), out)
 
-				e.collectObj(e.codegen.mustInfo(path).ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq})
+				e.collectObj(e.codegen.mustInfo(path).ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq, Global: global})
 			}
-		case isNativeSourceExt(out):
-			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true})
-		case isCodegenProducingSrc(out):
-			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true})
+		case isNativeSourceExt(out) || isCodegenProducingSrc(out):
+			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true, Global: global})
 		}
 	}
 }
@@ -86,14 +85,13 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 
 	e.collectSCInputs(inVFSs[:len(inVFSs)-stmt.INNoParse])
 
-	outVFSByToken := make(map[ANY]VFS, len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles)+1)
+	outVFSByToken := make(map[ANY]VFS, len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles)+len(stmt.OUTGlobalFiles)+1)
+	declaredOutputs := [...][]ANY{stmt.OUTFiles, stmt.OUTNoAutoFiles, stmt.OUTGlobalFiles}
 
-	for _, f := range stmt.OUTFiles {
-		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
-	}
-
-	for _, f := range stmt.OUTNoAutoFiles {
-		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
+	for _, group := range declaredOutputs {
+		for _, f := range group {
+			outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
+		}
 	}
 
 	var stdoutVFS *VFS
@@ -119,7 +117,7 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 		}
 	}
 
-	for _, list := range [][]ANY{stmt.OUTFiles, stmt.OUTNoAutoFiles} {
+	for _, list := range declaredOutputs {
 		for _, token := range list {
 			addOutput(token)
 		}
@@ -238,7 +236,10 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	registerPYOutput := func(out VFS, parsed []IncludeDirective) {
+	for i, token := range outputTokens {
+		out := outputs[i]
+		parsed := e.pyEmitsIncludes(stmt, token.string(), splitSrcs, hasCCShard)
+
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		e.register(GeneratedFileSpec{
@@ -248,19 +249,8 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 			GeneratorRefs:   toolRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, ParsedIncludeSet{parsedIncludesLocal: parsed}),
 			OnUse:           pending,
+			GlobalOutput:    slices.Contains(stmt.OUTGlobalFiles, token),
 		})
-	}
-
-	for _, f := range stmt.OUTFiles {
-		registerPYOutput(outVFSByToken[f], e.pyEmitsIncludes(stmt, f.string(), splitSrcs, hasCCShard))
-	}
-
-	for _, f := range stmt.OUTNoAutoFiles {
-		registerPYOutput(outVFSByToken[f], e.pyEmitsIncludes(stmt, f.string(), splitSrcs, hasCCShard))
-	}
-
-	if stmt.StdoutFile != nil {
-		registerPYOutput(*stdoutVFS, e.pyEmitsIncludes(stmt, stmt.StdoutFile.string(), splitSrcs, hasCCShard))
 	}
 
 	return outputTokens

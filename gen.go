@@ -2900,8 +2900,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	local, global := e.partitionCollected()
 
-	for _, out := range local.outs {
-		e.codegen.use(out)
+	if !e.archiveInputExts.declared() || !d.fakeModuleSet() {
+		for _, out := range local.outs {
+			e.codegen.use(out)
+		}
 	}
 
 	for _, out := range global.outs {
