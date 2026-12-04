@@ -698,20 +698,17 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 			}
 			value = internAny(modified)
 		}
+		if flags&modOutput == 0 {
+			value = structuredPath(value, flags)
+		}
 		if attributes && (flags&modOutput != 0 || !b.planning && flags&(modCwd|modOutputInclude) != 0) {
 			value = b.effects.attribute(flags, operand, value)
 		}
 		if b.discardArgs || flags&(modHide|modCwd) != 0 {
 			continue
 		}
-		if flags&modRootRel != 0 {
-			if file := value.vfs(); file != 0 {
-				value = file.rel().any()
-			} else if text := value.string(); vfsHasPrefix(text) || strings.HasPrefix(text, "$S/") || strings.HasPrefix(text, "$B/") || text == "$(S)" || text == "$(B)" {
-				value = internAny(bytesString(appendResolvedMacroPath(nil, text, flags, false)))
-			}
-		} else if flags&modRootDir != 0 {
-			value = internAny(bytesString(appendResolvedMacroPath(nil, value.string(), flags, false)))
+		if flags&modOutput != 0 {
+			value = structuredPath(value, flags)
 		}
 
 		if separate {
@@ -721,4 +718,18 @@ func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroV
 	}
 
 	return out
+}
+
+func structuredPath(value ANY, flags macroFlags) ANY {
+	if flags&(modRootRel|modRootDir) == 0 {
+		return value
+	}
+	if file := value.vfs(); file != 0 && flags&modRootRel != 0 {
+		return file.rel().any()
+	}
+	text := value.string()
+	if vfsHasPrefix(text) || strings.HasPrefix(text, "$S/") || strings.HasPrefix(text, "$B/") || text == "$(S)" || text == "$(B)" {
+		return internAny(bytesString(appendResolvedMacroPath(nil, text, flags, false)))
+	}
+	return value
 }

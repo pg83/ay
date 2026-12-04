@@ -309,11 +309,8 @@ type JavaData struct {
 	buildFiles             []string
 	srcDirs                []VFS
 	srcs                   []string
-	kotlinProto            bool
 	javaProtoCommonVersion string
-	protoCommand           *javaProtoCommand
-	protocFlags            []string
-	protoNamespace         string
+	protoCommands          []javaProtoCommand
 	protoAddIncl           []javaAddIncl
 	excludeTags            map[string]bool
 	onlyTags               bool

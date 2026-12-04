@@ -61,7 +61,7 @@ type configuredNativeCommand struct {
 	env       EnvVars
 	kv        KV
 	extra     []KVExt
-	cwd       VFS
+	cwd       ANY
 }
 
 func nativeCommandLocal(name string, values []ANY) confMacroBinding {
@@ -146,7 +146,7 @@ func (c *configuredNativeCommand) attribute(flags macroFlags, value string) {
 			c.env = append(c.env, EnvVar{Name: key, Value: value})
 		}
 	case flags&modCwd != 0:
-		c.cwd = internClean(value)
+		c.cwd = cwdANY(value)
 	case flags&modKeyValue != 0:
 		c.extra = appendCommandKV(&c.kv, c.extra, value)
 	}

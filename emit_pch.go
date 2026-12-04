@@ -100,7 +100,7 @@ func (p *pchCommand) node(scope *CommandScope) NodeSpec {
 	e, na := p.emit, p.emit.ctx.na
 	command := e.bindNativeCommand(p.command, p.bindings(scope), KV{})
 	env := command.commandEnv(na, envVarsVCS)
-	cmd := Cmd{CmdArgs: na.chunkList(command.args), Env: env, Cwd: command.cwd.cwd()}
+	cmd := Cmd{CmdArgs: na.chunkList(command.args), Env: env, Cwd: command.cwd}
 	roots := na.rootInputList(na.vfsList(command.inputs...))
 	inputs := appendInputChunks(na, roots, na.inputList(na.vfsList(command.tools...)))
 

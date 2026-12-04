@@ -75,7 +75,7 @@ func commandVariableUseIn(text string, env Environment, name ENV, stack []ENV) c
 	return usage
 }
 
-func configuredCommandText(text, commandVar, argsVar string, env Environment) string {
+func configuredCommandText(text, commandVar string, env Environment) string {
 	command := commandWithRef(text, commandVar)
 
 	if command != "" {
@@ -87,7 +87,7 @@ func configuredCommandText(text, commandVar, argsVar string, env Environment) st
 	expanded := substMacroDeeply(text, nil, env, nil, &substPolicy{
 		command:       true,
 		keepModifiers: true,
-		literal:       func(name string) bool { return name == commandVar || name == argsVar },
+		literal:       func(name string) bool { return name == commandVar },
 	})
 
 	// An expanded alias can supply the executable reference or a command separator.
@@ -99,7 +99,7 @@ func configuredCommandText(text, commandVar, argsVar string, env Environment) st
 }
 
 func configuredCommandEnv(text, commandVar string, env Environment, na *NodeArenas) EnvVars {
-	expanded := configuredCommandText(text, commandVar, "", env)
+	expanded := configuredCommandText(text, commandVar, env)
 	values := map[string]string{}
 
 	for ref := range commandRefs(expanded) {
@@ -116,10 +116,10 @@ func configuredCommandEnv(text, commandVar string, env Environment, na *NodeAren
 		setCommandEnvironment(values, env.expand(value))
 	}
 
-	return commandEnvironment(values, na)
+	return commandEnvironment(values, na, nil)
 }
 
-func commandEnvironment(values map[string]string, na *NodeArenas) EnvVars {
+func commandEnvironment(values map[string]string, na *NodeArenas, previous EnvVars) EnvVars {
 	if len(values) == 0 {
 		return envVarsVCS
 	}
@@ -129,6 +129,22 @@ func commandEnvironment(values map[string]string, na *NodeArenas) EnvVars {
 
 		if _, ok := values[name]; !ok {
 			values[name] = entry.Value.string()
+		}
+	}
+
+	if len(values) == len(previous) {
+		same := true
+
+		for _, entry := range previous {
+			if value, ok := values[entry.Name.string()]; !ok || value != entry.Value.string() {
+				same = false
+
+				break
+			}
+		}
+
+		if same {
+			return previous
 		}
 	}
 

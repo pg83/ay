@@ -252,7 +252,7 @@ func (r *rosCommandExpansion) setEnv(text string) {
 }
 
 func (r *rosCommandExpansion) endCommand() {
-	r.attributes = append(r.attributes, rosCommandAttributes{r.cwd, commandEnvironment(r.vars, r.emit.ctx.na)})
+	r.attributes = append(r.attributes, rosCommandAttributes{r.cwd, commandEnvironment(r.vars, r.emit.ctx.na, nil)})
 	r.cwd = 0
 	clear(r.vars)
 }

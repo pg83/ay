@@ -415,7 +415,7 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	if wrapper != nil {
 		env = wrapper.commandEnv(na, env)
 		compilerCmd.Env = env
-		compilerCmd.Cwd = wrapper.cwd.cwd()
+		compilerCmd.Cwd = wrapper.cwd
 		compilerCmd.Resources = resourceKeyUnion(compilerCmd.Resources, wrapper.resources)
 		foreignRefs = na.refList(wrapper.toolRefs...)
 		kv, extra = &wrapper.kv, nodeExtraKVExts(wrapper.extra)

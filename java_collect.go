@@ -181,7 +181,6 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	d.embedSbom = d.embedSbom || ctx.sbomEnabled && env.bool(envEmbedSbom)
 	d.needSbomInfo = env.bool(envNeedSbomInfo)
 	d.modver = sbomModuleVersion(env)
-	d.protoNamespace = env.string(envProtoNamespace)
 
 	for _, id := range javaUberjarFlagVars {
 		value, _ := env.lookupENV(id)
@@ -793,10 +792,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		}
 
 		d.setRawVar(nameID, rawValue)
-
-		if args[0] == "_PROTOC_FLAGS" {
-			d.protocFlags = append(d.protocFlags, args[1:]...)
-		}
 	case kwJDK_VERSION, kwDEFAULT_JDK_VERSION:
 		d.jdkChecks = append(d.jdkChecks, arg0)
 		javaSetJDK(d, env, arg0, javaArgSTR(ids, 0, arg0))
@@ -1121,8 +1116,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwEXPORT_YMAPS_PROTO:
 		env.setString(envProtoNamespace, "maps/doc/proto")
 		d.addProtoInclude([]string{"maps/doc/proto"}, true)
-	case kwPROTOC_FATAL_WARNINGS:
-		d.protocFlags = append(d.protocFlags, "--fatal_warnings")
 	case kwONLY_TAGS, kwINCLUDE_TAGS, kwEXCLUDE_TAGS:
 		if d.excludeTags == nil {
 			d.excludeTags = map[string]bool{}
@@ -1177,8 +1170,6 @@ func javaArgSTR(ids []ANY, i int, text string) STR {
 
 func javaEnableFlag(d *JavaData, name string, on bool) {
 	switch name {
-	case "KOTLIN_PROTO":
-		d.kotlinProto = on
 	case "DISABLE_SCRIPTGEN":
 		d.disableScriptgen = on
 	}
