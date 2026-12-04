@@ -348,7 +348,7 @@ type commandEffects struct {
 	argCache       *commandArgCache
 }
 
-func (b commandBindings) usesAttribute(flags macroFlags) bool {
+func (b *commandBindings) usesAttribute(flags macroFlags) bool {
 	return b.effects != nil && b.effects.attribute != nil &&
 		(b.effects.attributeFlags == 0 || flags&b.effects.attributeFlags != 0)
 }
@@ -363,7 +363,7 @@ type commandArgCache struct {
 	args   []ANY
 }
 
-func (b commandBindings) value(ref *macroRef) macroValues {
+func (b *commandBindings) value(ref *macroRef) macroValues {
 	if ref.raw {
 		return macroValues{single: commandLiteral(ref.name, true).literal, one: true}
 	}
@@ -373,7 +373,7 @@ func (b commandBindings) value(ref *macroRef) macroValues {
 	return values
 }
 
-func (b commandBindings) lookup(ref *macroRef) macroValues {
+func (b *commandBindings) lookup(ref *macroRef) macroValues {
 	values := b.value(ref)
 
 	if !ref.raw && values.one && values.vfs == 0 {
@@ -393,7 +393,7 @@ func (b commandBindings) lookup(ref *macroRef) macroValues {
 	return values
 }
 
-func (b commandBindings) operand(values macroValues, i int) ANY {
+func (b *commandBindings) operand(values macroValues, i int) ANY {
 	if values.vfs != 0 {
 		return values.vfs.any()
 	}
@@ -415,12 +415,12 @@ func commandOperand(env Environment, arg ANY) ANY {
 	return arg
 }
 
-func (b commandBindings) condition(term commandTerm) bool {
+func (b *commandBindings) condition(term *commandTerm) bool {
 	if term.choice != nil {
 		branch := b.selected(term.choice)
 
 		if len(branch) == 1 && len(branch[0].terms) == 1 {
-			return b.condition(branch[0].terms[0])
+			return b.condition(&branch[0].terms[0])
 		}
 	}
 
@@ -431,7 +431,7 @@ func (b commandBindings) condition(term commandTerm) bool {
 	return b.boolean(term)
 }
 
-func (b commandBindings) boolean(term commandTerm) bool {
+func (b *commandBindings) boolean(term *commandTerm) bool {
 	values := b.lookup(term.ref)
 	n := values.count()
 
@@ -446,8 +446,8 @@ func (b commandBindings) boolean(term commandTerm) bool {
 	return (n == 1 && stringIsTruthy(b.operand(values, 0).string())) != term.test.invert
 }
 
-func (b commandBindings) selected(choice *commandIf) structuredCommand {
-	if b.condition(choice.condition) {
+func (b *commandBindings) selected(choice *commandIf) structuredCommand {
+	if b.condition(&choice.condition) {
 		return choice.then
 	}
 
@@ -476,7 +476,7 @@ func (b commandBindings) visitOutputs(command structuredCommand, visit func(macr
 	b.appendArgs(nil, command)
 }
 
-func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY {
+func (b *commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY {
 	for _, arg := range command {
 		switch len(arg.terms) {
 		case 0: // &&
@@ -489,14 +489,14 @@ func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY 
 			}
 			continue
 		case 1:
-			out = b.appendTerm(out, arg.terms[0], false)
+			out = b.appendTerm(out, &arg.terms[0], false)
 			continue
 		}
 
 		mark := len(out)
 
-		for _, term := range arg.terms {
-			out = b.appendTerm(out, term, true)
+		for i := range arg.terms {
+			out = b.appendTerm(out, &arg.terms[i], true)
 		}
 		if b.discardArgs {
 			continue
@@ -515,7 +515,7 @@ func (b commandBindings) appendArgs(out []ANY, command structuredCommand) []ANY 
 	return out
 }
 
-func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []ANY {
+func (b *commandBindings) appendTerm(out []ANY, term *commandTerm, inline bool) []ANY {
 	switch {
 	case term.choice != nil:
 		selected := b.selected(term.choice)
@@ -527,8 +527,8 @@ func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []
 		switch len(selected) {
 		case 0:
 		case 1:
-			for _, term := range selected[0].terms {
-				out = b.appendTerm(out, term, true)
+			for i := range selected[0].terms {
+				out = b.appendTerm(out, &selected[0].terms[i], true)
 			}
 		default:
 			throwFmt("IF in a structured command term must select one argument")
@@ -553,17 +553,18 @@ func (b commandBindings) appendTerm(out []ANY, term commandTerm, inline bool) []
 	}
 }
 
-func (b commandBindings) nested() commandBindings {
+// A child scope carries changes to flags and bindings for its expansion.
+func (b *commandBindings) nested() commandBindings {
 	if b.depth == confMacroCallStackSize {
 		throwFmt("recursion in structured command expansion")
 	}
 
-	b.depth++
-
-	return b
+	scope := *b
+	scope.depth++
+	return scope
 }
 
-func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
+func (b *commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 	if b.conf == nil {
 		throwFmt("no configuration for command call %s", call.name)
 	}
@@ -607,12 +608,12 @@ func (b commandBindings) appendCall(out []ANY, call *commandCall) []ANY {
 	return b.appendMacroCommand(out, command, args, call.name)
 }
 
-func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, args []ANY, name string) []ANY {
-	b = b.nested()
+func (b *commandBindings) appendMacroCommand(out []ANY, command *confCommand, args []ANY, name string) []ANY {
+	scope := b.nested()
 	body := b.conf.state.structuredMacroBody(command)
 	macro := command.macro
 	if macro == nil {
-		return b.appendArgs(out, body)
+		return scope.appendArgs(out, body)
 	}
 
 	outer := b.moduleVars
@@ -634,24 +635,24 @@ func (b commandBindings) appendMacroCommand(out []ANY, command *confCommand, arg
 		for _, local := range macro.locals {
 			bound = append(bound, confMacroBinding{name: local.name, values: []ANY{local.value}, bound: true})
 		}
-		b.locals = append(bound, outer...)
+		scope.locals = append(bound, outer...)
 		arena.commit(total - n)
-		return b.appendArgs(out, body)
+		return scope.appendArgs(out, body)
 	}
 
 	binding := b.conf.state.bind(macro, args)
 	if binding.failure != "" {
 		throwFmt("%s: %s", name, binding.failure)
 	}
-	b.locals = binding.locals
+	scope.locals = binding.locals
 	if len(outer) != 0 {
 		var scratch [16]confMacroBinding
-		b.locals = append(append(scratch[:0], binding.locals...), outer...)
+		scope.locals = append(append(scratch[:0], binding.locals...), outer...)
 	}
-	return b.appendArgs(out, body)
+	return scope.appendArgs(out, body)
 }
 
-func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
+func (b *commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	flags := ref.flags
 	attributes := b.usesAttribute(flags)
 	induced := !b.planning && flags&modInducedDeps != 0 && b.effects != nil && b.effects.inducedInclude != nil
@@ -662,10 +663,10 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 	if b.discardArgs && flags != 0 && !expandValue && !tracksInput && !tracksAttribute && !induced {
 		return out
 	}
-	b.noUID = b.noUID || ref.noUID
+	noUID := b.noUID || ref.noUID
 	if flags&(modEnv|modKeyValue|modRequirements) != 0 {
 		if attributes && !b.planning {
-			if b.noUID && flags&modEnv != 0 {
+			if noUID && flags&modEnv != 0 {
 				flags |= commandEnvNoUID
 			}
 			values := b.value(ref)
@@ -684,8 +685,9 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 
 	var values macroValues
 
+	discardArgs := b.discardArgs
 	if expandValue {
-		b.discardArgs = b.discardArgs || flags&modHide != 0
+		discardArgs = discardArgs || flags&modHide != 0
 		values = b.value(ref)
 
 		if values.one && values.vfs == 0 {
@@ -695,17 +697,17 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 				return out
 			}
 
-			if plainCommandWord(text) {
-				if b.discardArgs {
+			if discardArgs {
+				if !strings.ContainsAny(text, "$&") {
 					return out
 				}
+			} else if plainCommandWord(text) {
 				return append(out, internAny(text))
 			}
 
-			if b.discardArgs && !strings.ContainsAny(text, "$&") {
-				return out
-			}
-			return b.nested().appendArgs(out, b.conf.state.structuredTemplate(text))
+			scope := b.nested()
+			scope.discardArgs, scope.noUID = discardArgs, noUID
+			return scope.appendArgs(out, b.conf.state.structuredTemplate(text))
 		}
 	} else {
 		values = b.lookup(ref)
@@ -715,7 +717,7 @@ func (b commandBindings) appendRef(out []ANY, ref *macroRef) []ANY {
 		}
 	}
 
-	if values.count() == 0 || b.discardArgs && expandValue {
+	if values.count() == 0 || discardArgs && expandValue {
 		return out
 	}
 
@@ -741,7 +743,7 @@ func plainCommandWord(text string) bool {
 	return !strings.ContainsAny(text, "$ \\&\"'") && strings.IndexFunc(text, unicode.IsSpace) < 0
 }
 
-func (b commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes, induced bool) []ANY {
+func (b *commandBindings) appendRefValues(out []ANY, ref *macroRef, values macroValues, attributes, induced bool) []ANY {
 	flags := ref.flags
 	prefix, suffix := ref.affixes(b.locals, b.env, nil, substCommand)
 	var inducedKind STR
