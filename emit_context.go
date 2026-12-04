@@ -643,6 +643,11 @@ func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
 			}
 		}
 		if e.archiveInputExts.accepts(out) {
+			// Compound producers can submit direct outputs before reserving a compile.
+			// Route those outputs before collecting the reserved object.
+			if len(e.actionArchiveInputs) != 0 {
+				e.collectActionArchiveInputs()
+			}
 			e.collectArchiveInput(out, ref, meta)
 		}
 		return
