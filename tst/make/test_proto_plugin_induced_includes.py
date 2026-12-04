@@ -161,6 +161,73 @@ PREPARE_INDUCED_DEPS(TO_BOTH h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/includes/shared.h
             "SET_APPEND(CPP_PROTO_OPTS $TO_HEADER $TO_SOURCE $TO_BOTH)", f"$(S)/{PROJECT}/answer.proto",
         )
 
+    def test_module_variable_in_protoc_output_includes(self):
+        self.tool("writer")
+        self.library(rf"""
+SET(HEADER_DEPS ${{ARCADIA_ROOT}}/{PROJECT}/includes/local.h ${{ARCADIA_BUILD_ROOT}}/{PROJECT}/generated/extra.h)
+SET_APPEND(CPP_PROTO_OPTS \${{hide;induced_deps=h:HEADER_DEPS}})
+RUN_PYTHON3(generate.py OUT_NOAUTO generated/extra.h OUTPUT_INCLUDES ${{ARCADIA_ROOT}}/{PROJECT}/includes/extra.h)
+GENERATE_ENUM_SERIALIZATION(answer.pb.h)
+""")
+        self.write("generate.py", "pass\n")
+        self.schema()
+        self.headers("local", "extra")
+        graph = self.graph("-k")
+        induced = self.header_inputs("local", "extra") | self.paths("B", "generated/extra.h")
+        producer = self.node(graph, "answer.pb.h")
+        generated = self.node(graph, "generated/extra.h")
+        self.assertTrue(induced.isdisjoint(producer["inputs"]))
+        self.assertNotIn(generated["uid"], producer["deps"])
+
+        for output in ("use_base.cpp.o", "use_writer.cpp.o", "answer.pb.h_serialized.cpp"):
+            with self.subTest(output=output):
+                consumer = self.node(graph, output)
+                self.assertIn(producer["uid"], consumer["deps"])
+                self.assertIn(generated["uid"], consumer["deps"])
+                self.assertEqual(induced - set(consumer["inputs"]), set())
+        for output in ("answer.pb.cc.o", "answer.writer.cc.o", "plain.cpp.o"):
+            with self.subTest(output=output):
+                self.assertTrue(induced.isdisjoint(self.node(graph, output)["inputs"]))
+
+    def test_imported_protoc_output_includes_follow_the_header(self):
+        self.write("ya.make", f"""\
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO)
+PEERDIR({PROJECT}/schemas)
+PROTO_ADDINCL({PROJECT}/schemas)
+SRCS(answer.proto independent.proto)
+END()
+""")
+        self.write("schemas/ya.make", rf"""
+SET(UNUSED_HEADER ${{ARCADIA_ROOT}}/{PROJECT}/includes/unused.h)
+SET_APPEND(UNUSED_PROTO_OPTS \${{hide;induced_deps=h:UNUSED_HEADER}})
+PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO PY3_PROTO)
+SET(HEADER_DEPS ${{ARCADIA_ROOT}}/{PROJECT}/includes/imported.h)
+IF(MODULE_TAG == PY3_PROTO)
+    SET(OTHER_HEADER ${{ARCADIA_ROOT}}/{PROJECT}/includes/other_tag.h)
+    SET_APPEND(CPP_PROTO_OPTS \${{hide;induced_deps=h:OTHER_HEADER}})
+ENDIF()
+SET_APPEND(CPP_PROTO_OPTS \${{hide;induced_deps=h:HEADER_DEPS}})
+SRCS(dependency.proto)
+END()
+""")
+        self.schema('import "dependency.proto";')
+        self.write("independent.proto", 'syntax = "proto3";\nmessage Independent {}\n')
+        self.write("schemas/dependency.proto", 'syntax = "proto3";\nmessage Dependency {}\n')
+        self.headers("imported", "unused", "other_tag")
+        graph = self.graph("-k")
+        imported = self.node(graph, "schemas/dependency.pb.h")
+        consumer = self.node(graph, "answer.pb.cc.o")
+        independent = self.node(graph, "independent.pb.cc.o")
+        self.assertIn(imported["uid"], consumer["deps"])
+        self.assertIn(f"$(B)/{PROJECT}/schemas/dependency.pb.h", consumer["inputs"])
+        self.assertEqual(self.header_inputs("imported") - set(consumer["inputs"]), set())
+        inactive = self.header_inputs("unused", "other_tag")
+        for node in (imported, consumer, independent):
+            self.assertTrue(inactive.isdisjoint(node["inputs"]))
+        self.assertTrue(self.header_inputs("imported").isdisjoint(independent["inputs"]))
+
     def test_generated_schema_passes_typed_includes_to_extra_outputs(self):
         self.write("generate.py", "pass\n")
         graph = self.check_typed_includes(
