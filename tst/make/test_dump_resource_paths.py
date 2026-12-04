@@ -16,6 +16,8 @@ class DumpResourcePathsTest(MakeTest):
             ("$(B)/resources/YMAKE_PYTHON3/bin/python3", "$(YMAKE_PYTHON3)/bin/python3"),
             ("$(CLANG-sbr:123456789)/bin/clang++", "$(CLANG)/bin/clang++"),
             ("$(JDK17-123456789)/bin/java", "$(JDK17)/bin/java"),
+            ("$(RESOURCE_a2b3-sbr:123456789)", "$(RESOURCE_a2b3)"),
+            ("$(B)/resources/RESOURCE_a2b3", "$(RESOURCE_a2b3)"),
         )
         source = self.work / "nodes.jsonl"
         for index, (output, query) in enumerate(paths):

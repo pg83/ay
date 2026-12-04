@@ -145,6 +145,8 @@ class DumpTest(unittest.TestCase):
                 "$(SOURCE_ROOT)/a/b.c",
                 "$(CLANG-243881345)/bin/clang",
                 "$(LLD_ROOT-12)/x $(YMAKE_PYTHON3-9)/p",
+                "$(RESOURCE_a2b3-sbr:123456789)",
+                "$(B)/resources/RESOURCE_a2b3/bin/python3",
                 "/usr/bin/clang",
             ],
         )
@@ -155,6 +157,8 @@ class DumpTest(unittest.TestCase):
                 "$(B)/a/b.o",
                 "$(CLANG)/bin/clang",
                 "$(LLD_ROOT)/x $(YMAKE_PYTHON3)/p",
+                "$(RESOURCE_a2b3)",
+                "$(RESOURCE_a2b3)/bin/python3",
                 "$(S)/a/b.c",
                 "/usr/bin/clang",
             ],
