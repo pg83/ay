@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path"
 	"slices"
 	"strings"
 )
@@ -168,88 +167,6 @@ func expandResourceFiles(d *ModuleData, out []ResourceEntry, args []string) []Re
 	}
 
 	return out
-}
-
-func expandAllResourceFiles(d *ModuleData, out []ResourceEntry, fs *Tree, modulePath string, env Environment, stmt *AllResourceFilesStmt) []ResourceEntry {
-	prefix := ""
-	strip := ""
-
-	var ext string
-	var dirs []ANY
-
-	i := 0
-
-	if !stmt.FromDirs {
-		ext = expandStmtTokenAny(stmt.Args[0], env).string()
-		i = 1
-	}
-
-	for i < len(stmt.Args) {
-		switch stmt.Args[i] {
-		case kwPREFIX.any():
-			if i+1 < len(stmt.Args) {
-				prefix = expandStmtTokenAny(stmt.Args[i+1], env).string()
-			}
-
-			i += 2
-		case kwSTRIP.any():
-			if i+1 < len(stmt.Args) {
-				strip = expandStmtTokenAny(stmt.Args[i+1], env).string()
-			}
-
-			i += 2
-		default:
-			dirs = append(dirs, stmt.Args[i])
-			i++
-		}
-	}
-
-	suffix := ""
-
-	if !stmt.FromDirs {
-		suffix = "." + ext
-	}
-
-	rfArgs := make([]string, 0, len(dirs)*8)
-
-	if prefix != "" {
-		rfArgs = append(rfArgs, "PREFIX", prefix)
-	}
-
-	rfArgs = append(rfArgs, "STRIP", d.resStr4("${ARCADIA_ROOT}/", modulePath, "/", strip))
-
-	dedupers.with(func(deduper *DeDuper) {
-		for _, dir := range dirs {
-			rel, ok := allResourceDir(modulePath, expandStmtTokenAny(dir, env).string())
-
-			if !ok {
-				continue
-			}
-
-			globVisit(fs, rel+"/*"+suffix, func(match string, _ bool) {
-				if deduper.add(internStr(match).strID()) {
-					rfArgs = append(rfArgs, d.resStr2("${ARCADIA_ROOT}/", match))
-				}
-			})
-		}
-	})
-
-	return expandResourceFiles(d, out, rfArgs)
-}
-
-func allResourceDir(modulePath, dir string) (rel string, ok bool) {
-	switch {
-	case strings.HasPrefix(dir, "$(S)/"):
-		rel = dir[len("$(S)/"):]
-	case strings.HasPrefix(dir, "${ARCADIA_ROOT}/"):
-		rel = dir[len("${ARCADIA_ROOT}/"):]
-	case strings.HasPrefix(dir, "$") || strings.HasPrefix(dir, "/"):
-		return "", false
-	default:
-		rel = modulePath + "/" + dir
-	}
-
-	return path.Clean(rel), true
 }
 
 func globMatch(fs *Tree, pattern string) []string {

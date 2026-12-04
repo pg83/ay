@@ -78,6 +78,21 @@ func docsSource(s string) VFS {
 	return sourceClean(strings.TrimPrefix(s, "${ARCADIA_ROOT}/"))
 }
 
+func docsSourceDir(module, dir string) (rel string, ok bool) {
+	switch {
+	case strings.HasPrefix(dir, "$(S)/"):
+		rel = dir[len("$(S)/"):]
+	case strings.HasPrefix(dir, "${ARCADIA_ROOT}/"):
+		rel = dir[len("${ARCADIA_ROOT}/"):]
+	case strings.HasPrefix(dir, "$") || strings.HasPrefix(dir, "/"):
+		return "", false
+	default:
+		rel = module + "/" + dir
+	}
+
+	return path.Clean(rel), true
+}
+
 func (d *DocsData) addSources(fs *Tree, module string, args []string) {
 	srcdir := "."
 	exclude := false
@@ -108,7 +123,7 @@ func (d *DocsData) addSources(fs *Tree, module string, args []string) {
 	var matches []string
 
 	for _, pattern := range patterns {
-		rel, ok := allResourceDir(module, path.Join(srcdir, pattern))
+		rel, ok := docsSourceDir(module, path.Join(srcdir, pattern))
 
 		if ok {
 			matches = append(matches, ymakeGlob(fs, rel)...)

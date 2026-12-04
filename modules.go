@@ -1721,7 +1721,17 @@ func (d *ModuleData) bindBody(ctx *GenCtx, modulePath string, kind ModuleKind, l
 		if handledMacroTokens[v.Name] {
 			d.expandBodyAtParse(ctx, modulePath, kind, language, v.Raw, expandStmtTokens(v.Args, env), v.Line, env, onWarn, platform)
 		} else if name := platform.conf.moduleAlias(d.confModule, v.Raw); platform.conf.alias(name) != nil {
-			return d.flattenConfMacro(ctx, modulePath, kind, language, v, name, expandStmtTokens(v.Args, env), env, onWarn, platform)
+			args := v.Args
+
+			// RESOURCE_FILES uses the written paths to size and name its resource objects.
+			// Arguments from a configured caller already preserve those roots.
+			if platform.conf.statementKey(name).name != kwRESOURCE_FILES {
+				args = expandStmtTokens(args, env)
+			} else if d.confMacroDepth == 0 {
+				args = expandRootDeferredTokens(args, env, tokenExpandLazy)
+			}
+
+			return d.flattenConfMacro(ctx, modulePath, kind, language, v, name, args, env, onWarn, platform)
 		}
 	case *ResourceStmt:
 		d.expandBodyAtParse(ctx, modulePath, kind, language, kwRESOURCE, nil, v.Line, env, func(Warn) {}, platform)
@@ -2174,12 +2184,6 @@ func stmtMacroName(s Stmt) string {
 		}
 
 		return "CFLAGS"
-	case *AllResourceFilesStmt:
-		if v.FromDirs {
-			return "ALL_RESOURCE_FILES_FROM_DIRS"
-		}
-
-		return "ALL_RESOURCE_FILES"
 	case *GenerateEnumSerializationStmt:
 		return v.Macro.string()
 	case *MacroGuardStmt:
@@ -2249,12 +2253,6 @@ func stmtMacroNameID(s Stmt) STR {
 		}
 
 		return kwCFLAGS
-	case *AllResourceFilesStmt:
-		if v.FromDirs {
-			return strAllResourceFilesFromDirs
-		}
-
-		return strAllResourceFiles
 	case *GenerateEnumSerializationStmt:
 		return v.Macro
 	case *MacroGuardStmt:
@@ -3195,34 +3193,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				})
 			}
 		case *ResourceFilesStmt:
-			applyResourceFiles(fs, modulePath, expandResourceFileArgs(v.Args, env), v.Line, d)
-		case *AllResourceFilesStmt:
-			if slices.ContainsFunc(v.Args, func(arg ANY) bool { return arg.string() == "*" || arg.string() == "?" }) {
-				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Wildcards in [[imp]]" + stmtMacroName(v) + "[[rst]] are not allowed"})
-			}
-
-			if isGoModuleType(d.unit.Type) {
-				entries := expandAllResourceFiles(d, nil, fs, modulePath, env, v)
-
-				applyGoResource(fs, modulePath, entries, d)
-
-				break
-			}
-
-			d.resourcePeerDeferred = true
-
-			before := len(d.resources)
-
-			d.resources = expandAllResourceFiles(d, d.resources, fs, modulePath, env, v)
-
-			seq := d.nextDeclSeq()
-
-			for i := before; i < len(d.resources); i++ {
-				d.resources[i].DeclSeq = seq
-			}
-
-			if len(d.resources) > before {
-				d.resources[len(d.resources)-1].EndsBatch = true
+			// Configured macro bodies also submit RESOURCE_FILES for each variant.
+			if !dropsMacro(d, modulePath, kwRESOURCE_FILES, onWarn) {
+				applyResourceFiles(fs, modulePath, expandResourceFileArgs(v.Args, env), v.Line, d)
 			}
 
 		case *DeclareResourceStmt:
@@ -3818,6 +3791,14 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 	if dropsMacro(d, modulePath, v.macroName(), onWarn) {
 		return true
+	}
+
+	if v.Raw == strAllResourceFiles || v.Raw == strAllResourceFilesFromDirs {
+		if slices.ContainsFunc(v.Args, func(arg ANY) bool { return arg.string() == "*" || arg.string() == "?" }) {
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Wildcards in [[imp]]" + v.Raw.string() + "[[rst]] are not allowed"})
+		}
+
+		return false
 	}
 
 	if v.macroName() == strAddCheckPyImports {

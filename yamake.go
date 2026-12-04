@@ -120,24 +120,22 @@ var stmtKindNames = [...][]string{
 	stmtKindGenerateEnumSerialization: {"GENERATE_ENUM_SERIALIZATION"},
 	stmtKindAliceGenerateNoexceptEnumSerialization: {"ALICE_GENERATE_NOEXCEPT_ENUM_SERIALIZATION"},
 	stmtKindGenerateEnumSerializationWithHeader:    {"GENERATE_ENUM_SERIALIZATION_WITH_HEADER"},
-	stmtKindDefault:                  {"DEFAULT"},
-	stmtKindConfigureFile:            {"CONFIGURE_FILE"},
-	stmtKindCreateBuildinfoFor:       {"CREATE_BUILDINFO_FOR"},
-	stmtKindRunAntlr4Cpp:             {"RUN_ANTLR4_CPP"},
-	stmtKindRunAntlr4CppSplit:        {"RUN_ANTLR4_CPP_SPLIT"},
-	stmtKindRunAntlr4Python2:         {"RUN_ANTLR4_PYTHON2", "RUN_ANTLR4_PYTHON3"},
-	stmtKindRunAntlr:                 {"RUN_ANTLR", "RUN_ANTLR4"},
-	stmtKindRunProgram:               {"RUN_PROGRAM", "RUN_PY3_PROGRAM"},
-	stmtKindRunPython3:               {"RUN_PYTHON3"},
-	stmtKindRunLua:                   {"RUN_LUA"},
-	stmtKindSplitCodegen:             {"SPLIT_CODEGEN"},
-	stmtKindBaseCodegen:              {"BASE_CODEGEN"},
-	stmtKindStructCodegen:            {"STRUCT_CODEGEN"},
-	stmtKindFromSandbox:              {"FROM_SANDBOX"},
-	stmtKindResource:                 {"RESOURCE"},
-	stmtKindResourceFiles:            {"RESOURCE_FILES"},
-	stmtKindAllResourceFiles:         {"ALL_RESOURCE_FILES"},
-	stmtKindAllResourceFilesFromDirs: {"ALL_RESOURCE_FILES_FROM_DIRS"},
+	stmtKindDefault:            {"DEFAULT"},
+	stmtKindConfigureFile:      {"CONFIGURE_FILE"},
+	stmtKindCreateBuildinfoFor: {"CREATE_BUILDINFO_FOR"},
+	stmtKindRunAntlr4Cpp:       {"RUN_ANTLR4_CPP"},
+	stmtKindRunAntlr4CppSplit:  {"RUN_ANTLR4_CPP_SPLIT"},
+	stmtKindRunAntlr4Python2:   {"RUN_ANTLR4_PYTHON2", "RUN_ANTLR4_PYTHON3"},
+	stmtKindRunAntlr:           {"RUN_ANTLR", "RUN_ANTLR4"},
+	stmtKindRunProgram:         {"RUN_PROGRAM", "RUN_PY3_PROGRAM"},
+	stmtKindRunPython3:         {"RUN_PYTHON3"},
+	stmtKindRunLua:             {"RUN_LUA"},
+	stmtKindSplitCodegen:       {"SPLIT_CODEGEN"},
+	stmtKindBaseCodegen:        {"BASE_CODEGEN"},
+	stmtKindStructCodegen:      {"STRUCT_CODEGEN"},
+	stmtKindFromSandbox:        {"FROM_SANDBOX"},
+	stmtKindResource:           {"RESOURCE"},
+	stmtKindResourceFiles:      {"RESOURCE_FILES"},
 }
 
 var stmtKinds = func() []uint8 {
@@ -250,8 +248,6 @@ const (
 	stmtKindFromSandbox
 	stmtKindResource
 	stmtKindResourceFiles
-	stmtKindAllResourceFiles
-	stmtKindAllResourceFilesFromDirs
 )
 
 func strKeySet(words ...string) BitSet {
@@ -581,12 +577,6 @@ type ResourceStmt struct {
 type ResourceFilesStmt struct {
 	Args []ANY
 	Line int
-}
-
-type AllResourceFilesStmt struct {
-	Args     []ANY
-	FromDirs bool
-	Line     int
 }
 
 type CondKind uint8
@@ -1715,15 +1705,11 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 		return &ResourceStmt{Args: args, Line: line}
 	case stmtKindResourceFiles:
 		return &ResourceFilesStmt{Args: astArgs.list(args...), Line: line}
-	case stmtKindAllResourceFiles:
-		if len(args) == 0 {
+	default:
+		if nameID == strAllResourceFiles && len(args) == 0 {
 			fail("ALL_RESOURCE_FILES expects at least 1 argument (the extension)")
 		}
 
-		return &AllResourceFilesStmt{Args: astArgs.list(args...), Line: line}
-	case stmtKindAllResourceFilesFromDirs:
-		return &AllResourceFilesStmt{Args: astArgs.list(args...), FromDirs: true, Line: line}
-	default:
 		if assertion := varNameAssertion(nameID); assertion != "" && len(args) == 0 {
 			fail("%s", assertion)
 		}
@@ -2884,9 +2870,6 @@ func (*ResourceStmt) stmtMarker() {
 }
 
 func (*ResourceFilesStmt) stmtMarker() {
-}
-
-func (*AllResourceFilesStmt) stmtMarker() {
 }
 
 func (*MissingIncludeStmt) stmtMarker() {
