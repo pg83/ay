@@ -4,6 +4,7 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 PCH_CONF = "build/internal/conf/project_specific/sdc/sdc.conf"
+LD_CONF = "build/conf/linkers/ld.conf"
 CROSS = ("--target-platform=default-linux-aarch64", "--host-platform=default-linux-x86_64")
 
 
@@ -46,6 +47,60 @@ END()
         self.assertIn(f"$(B)/{PROJECT}/prefix/cache.pch", archive["inputs"])
         self.assertNotIn(f"$(B)/{PROJECT}/prefix/cache.pch", self.command(archive))
         self.assertIn(f"$(S)/{PROJECT}/prefix/detail.h", pch["inputs"])
+
+    def test_pch_extra_input_follows_the_selected_archive_recipe(self):
+        config = (self.root / LD_CONF).read_text()
+        common_tail = "_LD_TAIL_LINK_LIB=$AUTO_INPUT $_LD_LINK_LIB_EXTRA_INPUT"
+        global_archive = "GLOBAL_LINK_LIB=$_LD_ARCHIVER $GLOBAL_TARGET $_LD_TAIL_LINK_LIB"
+        self.assertIn(common_tail, config)
+        self.assertIn(global_archive, config)
+        self.write_tree(LD_CONF, config.replace(common_tail, "_LD_TAIL_LINK_LIB=$AUTO_INPUT").replace(
+            global_archive, global_archive + " $_LD_LINK_LIB_EXTRA_INPUT",
+        ))
+        self.write("ya.make", "RECURSE(prefix)\n")
+        self.pch_library("prefix", after="SET(_PCH_FLAGS_GLOBAL)\nSRCS(anchor.cpp GLOBAL registration.cpp)")
+        self.write("prefix/anchor.cpp", "int anchor;\n")
+        self.write("prefix/registration.cpp", "int registration;\n")
+        graph = self.graph()
+
+        pch = self.node(graph, "prefix/cache.pch")
+        for output, consumes in (("libprefix.a", False), ("libprefix.global.a", True)):
+            with self.subTest(output=output):
+                archive = self.node(graph, f"prefix/{output}")
+                self.assertEqual(pch["uid"] in archive["deps"], consumes)
+                self.assertEqual(pch["outputs"][0] in archive["inputs"], consumes)
+                self.assertNotIn(pch["outputs"][0], self.command(archive))
+
+    def test_pch_resources_follow_the_configured_recipe(self):
+        config = (self.root / PCH_CONF).read_text()
+        recipe = (
+            f'${{tool:"{PROJECT}/generator"}} '
+            '${env:"PCH_DATA=${E2E_PCH_DATA_RESOURCE_GLOBAL}/payload"} '
+            '${input:PrivateFile} ${noauto;output:PCHFile} $_SDC_PCH_KV'
+        )
+        config, count = re.subn(r"(?m)^(    \.CMD=)\$SDC_PCH_GENERATOR\b.*$", lambda m: m[1] + recipe, config)
+        self.assertEqual(count, 1)
+        self.write_tree(PCH_CONF, config)
+        self.write("ya.make", "RECURSE(prefix)\n")
+        self.tool("generator", "builder")
+        self.write("data/ya.make", "RESOURCES_LIBRARY()\nDECLARE_EXTERNAL_RESOURCE(E2E_PCH_DATA sbr:123456789)\nEND()\n")
+        self.pch_library("prefix", before=f"PEERDIR({PROJECT}/data)")
+        graph = self.graph()
+
+        pch = self.node(graph, "prefix/cache.pch")
+        tool = self.node(graph, "generator/builder")
+        self.assertEqual(self.command(pch), [
+            f"$(B)/{PROJECT}/generator/builder", f"$(S)/{PROJECT}/prefix/prefix.h", f"$(B)/{PROJECT}/prefix/cache.pch",
+        ])
+        self.assertEqual(pch["cmds"][0]["env"], pch["env"])
+        data = pch["env"]["PCH_DATA"].replace("$(BUILD_ROOT)", "$(B)").removesuffix("/payload")
+        if data.startswith("$(B)/"):
+            self.assertEqual(data, "$(B)/resources/E2E_PCH_DATA")
+            fetch, = [node for node in graph["graph"] if data in node["outputs"]]
+            self.assertCountEqual(pch["deps"], [tool["uid"], fetch["uid"]])
+        else:
+            self.assertIn(data[2:-1], {item["pattern"] for item in graph["conf"]["resources"]})
+            self.assertEqual(pch["deps"], [tool["uid"]])
 
     def test_pch_uses_the_configured_generator_and_command(self):
         config = (self.root / PCH_CONF).read_text()

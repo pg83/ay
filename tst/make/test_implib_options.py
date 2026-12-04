@@ -191,6 +191,32 @@ class ImplibOptionsTest(MakeTest):
         ])
         self.assert_bundle_input(graph, bundled)
 
+    def test_import_library_named_commands_schedule_the_selected_hidden_input(self):
+        self.configure_implib(f"{IMPLIB_TOOL} {IMPLIB_OPTIONS}", operand="$E2E_IMPLIB_OPERAND($FROM_BUNDLE $Path)")
+        path = "build/ymake.core.conf"
+        core = (self.root / path).read_text()
+        self.write_tree(path, core + """
+macro E2E_IMPLIB_OPERAND(Bundled, Name) {
+    .CMD=$E2E_IMPLIB_SELECT($Bundled $Name)
+}
+macro E2E_IMPLIB_SELECT(Bundled, Name) {
+    .CMD=$IF(${parse_bool:Bundled} THEN ${hide;input:"symbols.list"} ${input:Name} ELSE $Name)
+}
+""")
+        self.write("symbols.txt", "answer\n")
+        self.write_import_library_pair(later="COPY_FILE(symbols.txt symbols.list)\n")
+        graph = self.graph()
+
+        external = self.node(graph, "libexternal.so.init.c")
+        bundled = self.node(graph, "libanswer.so.init.c")
+        symbols = self.node(graph, "symbols.list")
+        self.assertEqual(self.implib_args(graph, external), [IMPLIB, *self.option_args(), "/usr/lib/libexternal.so"])
+        self.assertEqual(self.implib_args(graph, bundled), [IMPLIB, *self.option_args(), f"$(B)/{PROJECT}/libanswer.so"])
+        self.assertEqual(external["inputs"], [IMPLIB])
+        self.assertIn(symbols["outputs"][0], bundled["inputs"])
+        self.assertIn(symbols["uid"], bundled["deps"])
+        self.assert_bundle_input(graph, bundled)
+
     def test_import_library_uses_the_tool_and_order_from_the_macro_command(self):
         uri = "sbr:123456789"
         self.write("llvm/ya.make", "RESOURCES_LIBRARY()\n"

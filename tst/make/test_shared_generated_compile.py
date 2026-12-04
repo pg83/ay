@@ -99,6 +99,51 @@ END()
         self.write("ya.make", "RECURSE(excluded)\n")
         self.assert_copy_scope(self.graph(), "excluded", False)
 
+    def test_shared_compile_uses_the_declaring_variant_wrapper_and_hidden_input(self):
+        self.require_cow()
+        config = "build/internal/conf/project_specific/apphost.conf"
+        content = (self.root / config).read_text()
+        self.write_tree(config, content + f"""
+E2E_CC_WRAPPER=$E2E_WRAP_OWNER($E2E_STAMP)
+macro E2E_WRAP_OWNER(Stamp) {{
+    .CMD=${{tool:"{PROJECT}/wrapper"}} ${{hide;input:Stamp}} --
+}}
+""")
+        self.write("ya.make", rf"""PROTO_LIBRARY()
+ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)
+COPY_FILE(source.tmpl shared.cpp AUTO)
+COPY_FILE(stamp.txt wrapper.stamp)
+IF (MODULE_TAG == CPP_PROTO)
+    SRCS(answer.proto handwritten.cpp)
+ENDIF()
+IF (MODULE_TAG == CPP_COW_PROTO)
+    SET(E2E_STAMP wrapper.stamp)
+    SET(_C_CPP_WRAPPER \$E2E_CC_WRAPPER)
+ENDIF()
+END()
+""")
+        self.write("answer.proto", 'syntax = "proto3"; message Answer {}\n')
+        self.write("handwritten.cpp", "int handwritten;\n")
+        self.write("source.tmpl", "int shared;\n")
+        self.write("stamp.txt", "wrapper stamp\n")
+        self.write("wrapper/ya.make", "PROGRAM(wrap)\nSRCS(main.cpp)\nEND()\n")
+        self.write("wrapper/main.cpp", "int main() { return 0; }\n")
+        graph = self.graph()
+
+        obj = self.node(graph, "shared.cpp.o")
+        stamp = self.node(graph, "wrapper.stamp")
+        tool = self.node(graph, "wrapper/wrap")
+        command, = obj["cmds"]
+        argv = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
+        self.assertEqual(argv[:2], [tool["outputs"][0], "--"])
+        self.assertNotIn(stamp["outputs"][0], argv)
+        for producer in (stamp, tool, self.node(graph, "shared.cpp")):
+            self.assertIn(producer["outputs"][0], obj["inputs"])
+            self.assertIn(producer["uid"], obj["deps"])
+        handwritten = self.node(graph, "handwritten.cpp.o")
+        self.assertNotIn(stamp["outputs"][0], handwritten["inputs"])
+        self.assertNotIn(tool["uid"], handwritten["deps"])
+
     def test_platform_exclusion_overrides_the_makefile_tags(self):
         self.require_cow()
         self.proto_peers()

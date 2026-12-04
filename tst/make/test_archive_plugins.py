@@ -220,6 +220,26 @@ END()
         options = f"$(S)/{PROJECT}/scripts/options.txt"
         self.assert_library_recipe(self.graph(LINUX), ["--config", options], [options])
 
+    def test_archive_recipe_resolves_typed_inputs_without_a_plugin(self):
+        self.configure_archives(
+            ("_LD_ARCHIVER_KV_PLUGIN=\n", "_LD_ARCHIVER_KV_PLUGIN=\nARCHIVE_CONFIG=\nARCHIVE_STAMP=\n"),
+            ("$_LD_AR_PLUGIN -- $_LD_ARCHIVER_KV_PLUGIN --",
+             "$_LD_AR_PLUGIN -- $IF(${not;empty:ARCHIVE_CONFIG} THEN "
+             "--config ${input:ARCHIVE_CONFIG} ${hide;input:ARCHIVE_STAMP}) --"),
+        )
+        self.generator()
+        self.library("SET(ARCHIVE_CONFIG scripts/options.txt)\n"
+                     "SET(ARCHIVE_STAMP scripts/stamp.txt)\n"
+                     "RUN_PYTHON3(generate.py notes.txt scripts/stamp.txt OUT_NOAUTO notes.txt scripts/stamp.txt)")
+        self.write("scripts/options.txt", "format=gnu\n")
+        graph = self.graph(LINUX)
+        options = f"$(S)/{PROJECT}/scripts/options.txt"
+        self.assertIn(options, self.command(self.node(graph, "libanswer.a")))
+        producer = self.node(graph, "scripts/stamp.txt")
+        self.assert_library_recipe(graph, ["--config", options], [options, *producer["outputs"]])
+        for output in ("libanswer.a", "libanswer.global.a"):
+            self.assertEqual(self.node(graph, output)["deps"].count(producer["uid"]), 1)
+
     def check_archive_recipe_scope(self, *, regular):
         regular_options = "$_LD_ARCHIVER_KV_PLUGIN " if regular else ""
         global_options = "" if regular else "$_LD_ARCHIVER_KV_PLUGIN "
