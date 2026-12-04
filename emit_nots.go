@@ -895,7 +895,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	argv := na.chunkList(na.anyList(tool.args...), base, na.anyList(appendInternAnys(nil, prepArgs)...))
 	cmd := Cmd{CmdArgs: argv, Env: tool.env, Resources: tool.resources}
 	inputs := na.rootInputList(na.vfsList(append(prepInputs, tool.inputs...)...))
-	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(tool.toolRefs...), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
+	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: tool.env, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(tool.toolRefs...), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
 
 	for i, uri := range uris {
 		prep.Extra.ResourceURIs[i] = internStr(uri)
@@ -1145,7 +1145,8 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		nodeResources = resourceKeyUnion(nodeResources, copyResources)
 	}
 
-	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: nodeResources}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
+	// The node environment summarizes the assignments on its commands.
+	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: tool.env, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: nodeResources}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
 	ref := e.emitNotsNode(n, toolInputs...)
 	info := e.codegen.lookup(output)
 
