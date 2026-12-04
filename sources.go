@@ -418,8 +418,11 @@ func (scanner *IncludeScanner) discoverInput(input VFS, ctx *ScanContext) {
 }
 
 func (scanner *IncludeScanner) collectSearchIncludes(roots []VFS, ctx *ScanContext, inputs []VFS) []VFS {
-	parser, cfg := scanner.parsers.registry.defaultParser, ctx.config(scanDomainCC)
-	sc := ScanCtx{scanner: scanner, context: ctx, cfg: cfg, parser: parser, noResolve: ctx.dontResolveIncludes, readOnly: true}
+	var sc ScanCtx
+	if ctx != nil {
+		sc = ScanCtx{scanner: scanner, context: ctx, cfg: ctx.config(scanDomainCC),
+			parser: scanner.parsers.registry.defaultParser, noResolve: ctx.dontResolveIncludes, readOnly: true}
+	}
 	var seen IdSet
 
 	seen.reset(vfsBound())
@@ -459,7 +462,7 @@ func (scanner *IncludeScanner) collectSearchIncludes(roots []VFS, ctx *ScanConte
 
 		entry, cached := scanner.codegen.files.get1(file)
 
-		if cached && !entry.Deferred {
+		if ctx == nil || cached && !entry.Deferred {
 			for _, child := range entry.Paths {
 				visit(child)
 			}

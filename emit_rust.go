@@ -89,6 +89,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		}
 
 		if moduleInputs := info.moduleInputs(); moduleInputs != nil {
+			e.peers.addSearchFix(moduleInputs.SearchFix, buildFromPeers && peerOutput.isBuild())
 			inputs = append(inputs, moduleInputs.Includes...)
 			if search := moduleInputs.SearchIncludes; len(search) > 0 {
 				e.peers.SearchIncludes = append(e.peers.SearchIncludes, search)
@@ -272,6 +273,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...)), text: na.vfsList(textInputs...)},
 	}
 	e.deferBuildFromSources(&node.Node, sourcePeers)
+	e.deferBuildFromSearch(&node.Node, e.peers.BuildFromSearch)
 
 	// The JSON visitor passes peer outputs and their included producers through
 	// PassPeers. A template's included sources follow only a direct BuildFrom edge.

@@ -8,8 +8,10 @@ import (
 type PeerContext struct {
 	Modules           []VFS
 	SearchIncludes    InputChunks
+	SearchFixes       []FixID
 	BuildFromInputs   InputChunks
 	BuildFromPeers    []VFS
+	BuildFromSearch   []FixID
 	GlobalSources     []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
@@ -20,6 +22,15 @@ type PeerContext struct {
 	LDFlagsGlobal     []ANY
 	GoLDFlagsGlobal   []ANY
 	LDResources       []STR
+}
+
+func (p *PeerContext) addSearchFix(fix FixID, buildFrom bool) {
+	if fix != 0 {
+		p.SearchFixes = append(p.SearchFixes, fix)
+		if buildFrom {
+			p.BuildFromSearch = append(p.BuildFromSearch, fix)
+		}
+	}
 }
 
 type EmitContext struct {
