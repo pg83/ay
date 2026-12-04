@@ -1174,14 +1174,25 @@ type confCommand struct {
 	addincl string
 }
 
+type confConditionalTarget struct {
+	variable  ENV
+	memo      bool
+	stmts     []ConfStmtRef
+	reads     []ENV
+	memoReads []confRead
+}
+
+type confConditionalState struct {
+	inherited ConfValue
+	last      *confRecalc
+}
+
 type confTables struct {
 	state       *ConfState
 	program     *confProgram
 	source      []ConfStmtRef
-	byVariable  DenseMap[ENV, []ENV]
-	byTarget    DenseMap[ENV, []ConfStmtRef]
-	targetReads DenseMap[ENV, []ENV]
-	recalcReads DenseMap[ENV, []confRead]
+	byVariable  DenseMap[ENV, []uint32]
+	targets     []confConditionalTarget
 	modules     DenseMap[STR, *confModule]
 	variants    DenseMap[STR, []ConfVariant]
 	peers       DenseMap[STR, []confPeerVariant]
@@ -1755,10 +1766,21 @@ func (t *confTables) build() {
 
 	slices.SortFunc(names, func(a, b ENV) int { return strings.Compare(a.string(), b.string()) })
 
-	var ranks DenseMap[ENV, int32]
+	var ranks DenseMap[ENV, uint32]
+	refs := make([]ConfStmtRef, len(t.source))
+	t.targets = make([]confConditionalTarget, len(names))
 
-	for i, name := range names {
-		ranks.put(name, int32(i))
+	for i, key := range names {
+		ranks.put(key, uint32(i))
+		n, _ := counts.get(key)
+		t.targets[i] = confConditionalTarget{variable: key, stmts: refs[:0:n]}
+		refs = refs[n:]
+	}
+
+	for _, r := range t.source {
+		slot, _ := ranks.get(r.stmt.name)
+		target := &t.targets[slot]
+		target.stmts = append(target.stmts, r)
 	}
 
 	slices.SortFunc(dependencies, func(a, b confDependency) int {
@@ -1774,40 +1796,26 @@ func (t *confTables) build() {
 
 	dependencies = slices.Compact(dependencies)
 
-	targets := make([]ENV, len(dependencies))
+	targets := make([]uint32, len(dependencies))
 
 	for i := 0; i < len(dependencies); {
 		start, variable := i, dependencies[i].variable
 
 		for i < len(dependencies) && dependencies[i].variable == variable {
-			targets[i] = dependencies[i].target
+			targets[i], _ = ranks.get(dependencies[i].target)
 			i++
 		}
 
 		t.byVariable.put(variable, targets[start:i:i])
 	}
 
-	refs := make([]ConfStmtRef, len(t.source))
-
-	counts.idx.each(func(key, slot uint32) {
-		n := counts.vals.s[slot]
-
-		t.byTarget.put(ENV(key), refs[:0:n])
-		refs = refs[n:]
-	})
-
-	for _, r := range t.source {
-		stmts, _ := t.byTarget.get(r.stmt.name)
-
-		t.byTarget.put(r.stmt.name, append(stmts, r))
-	}
-
 	reads := make([]ENV, 0, len(dependencies))
 
-	t.byTarget.idx.each(func(key, slot uint32) {
+	for i := range t.targets {
+		target := &t.targets[i]
 		start := len(reads)
 
-		for _, r := range t.byTarget.vals.s[slot] {
+		for _, r := range target.stmts {
 			r.file.condVars(r.stmt.branch, func(variable ENV) {
 				if !slices.Contains(reads[start:], variable) {
 					reads = append(reads, variable)
@@ -1815,19 +1823,15 @@ func (t *confTables) build() {
 			})
 		}
 
-		t.targetReads.put(ENV(key), reads[start:len(reads):len(reads)])
-	})
-
-	t.byTarget.idx.each(func(key, slot uint32) {
-		target := ENV(key)
+		target.reads = reads[start:len(reads):len(reads)]
 
 		var all []confRead
 
 		literal := false
 
-		for _, r := range t.byTarget.vals.s[slot] {
+		for _, r := range target.stmts {
 			r.file.condInputs(r.stmt.branch, func(variable ENV, truth bool) {
-				if variable == target {
+				if variable == target.variable {
 					return
 				}
 
@@ -1840,9 +1844,9 @@ func (t *confTables) build() {
 		}
 
 		if !literal {
-			t.recalcReads.put(target, all)
+			target.memo, target.memoReads = true, all
 		}
-	})
+	}
 
 	for _, module := range t.modules.vals.s {
 		if module != nil {
@@ -2495,7 +2499,9 @@ func (t *confTables) plan(module *confModule) *confModule {
 
 		targets, _ := t.byVariable.get(step.variable)
 
-		for _, target := range targets {
+		for _, slot := range targets {
+			plan := &t.targets[slot]
+			target := plan.variable
 			writeVar(target)
 
 			if !original[target] {
@@ -2503,9 +2509,7 @@ func (t *confTables) plan(module *confModule) *confModule {
 				module.originals = append(module.originals, target)
 			}
 
-			reads, _ := t.targetReads.get(target)
-
-			for _, key := range reads {
+			for _, key := range plan.reads {
 				readVar(key)
 			}
 		}
@@ -2522,12 +2526,12 @@ type Conf struct {
 	program       *confProgram
 	tables        *confTables
 	platformEnv   Environment
-	inherited     DenseMap[ENV, ConfValue]
+	conditional   []confConditionalState
 	base          *EnvStore
 	bases         [][]ConfAssignment
 	deepReads     [][]bool
 	sysinclList   []string
-	recalcs       map[uint64][]confRecalc
+	recalcs       map[uint64]*confRecalc
 	inputs        []uint64
 	keys          DenseMap[STR, confStatementKey]
 	dirs          map[string][]*confCommandDirs
@@ -2650,6 +2654,7 @@ func builtinStatement(name STR) bool {
 }
 
 type confRecalc struct {
+	next     *confRecalc
 	target   ENV
 	original STR
 	inputs   []uint64
@@ -2769,9 +2774,11 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 
 	c.sysinclList = strings.Fields(env.expandVariable(env.string(envSYSINCL)))
 
-	tables.byTarget.idx.each(func(key, _ uint32) {
-		c.inherited.put(ENV(key), confStringBinding(platformEnv, ENV(key)))
-	})
+	c.conditional = make([]confConditionalState, len(tables.targets))
+
+	for slot := range tables.targets {
+		c.conditional[slot].inherited = confStringBinding(platformEnv, tables.targets[slot].variable)
+	}
 
 	return c
 }
@@ -2811,18 +2818,21 @@ func (c *Conf) set(env Environment, variable ENV, originals *SetVars) {
 func (c *Conf) recalcInto(env Environment, variable ENV, originals *SetVars, recording []ConfAssignment) {
 	targets, _ := c.tables.byVariable.get(variable)
 
-	for _, target := range targets {
+	for _, slot := range targets {
+		plan := &c.tables.targets[slot]
+		state := &c.conditional[slot]
+		target := plan.variable
 		original := originals.get(target.str())
-		reads, memo := c.tables.recalcReads.get(target)
 
 		var key uint64
 
-		if memo {
-			key = c.recalcKey(env, target, original, reads)
+		if plan.memo {
+			var cached *confRecalc
+			cached, key = c.recalcLookup(env.s, plan, state.last, original)
 
-			if value, ok := c.recalcHit(key, target, original); ok {
-				env.unbind(target)
-				value.apply(env, target)
+			if cached != nil {
+				state.last = cached
+				cached.value.apply(env, target)
 
 				if recording != nil {
 					recordConfAssignment(recording, target, env)
@@ -2834,8 +2844,7 @@ func (c *Conf) recalcInto(env Environment, variable ENV, originals *SetVars, rec
 
 		env.unbind(target)
 
-		stmts, _ := c.tables.byTarget.get(target)
-		base, _ := c.inherited.get(target)
+		base := state.inherited
 
 		if original != 0 {
 			if inherited := c.platformEnv.string(target); base.kind != envAbsent && inherited != "" {
@@ -2847,14 +2856,14 @@ func (c *Conf) recalcInto(env Environment, variable ENV, originals *SetVars, rec
 			base.apply(env, target)
 		}
 
-		for _, r := range stmts {
+		for _, r := range plan.stmts {
 			if r.file.holds(r.stmt.branch, env) {
 				applyConfStmt(env, *r.stmt, true)
 			}
 		}
 
-		if memo {
-			c.recalcPut(key, target, original, confEnvValue(env, target))
+		if plan.memo {
+			state.last = c.recalcPut(key, target, original, confEnvValue(env, target))
 		}
 
 		if recording != nil {
@@ -2863,8 +2872,8 @@ func (c *Conf) recalcInto(env Environment, variable ENV, originals *SetVars, rec
 	}
 }
 
-func (c *Conf) recalcKey(env Environment, target ENV, original STR, reads []confRead) uint64 {
-	s := env.s
+func (c *Conf) recalcLookup(s *EnvStore, plan *confConditionalTarget, last *confRecalc, original STR) (*confRecalc, uint64) {
+	reads := plan.memoReads
 
 	if len(s.appends) != 0 {
 		for _, read := range reads {
@@ -2874,27 +2883,27 @@ func (c *Conf) recalcKey(env Environment, target ENV, original STR, reads []conf
 		}
 	}
 
-	inputs := slices.Grow(c.inputs[:0], len(reads))[:len(reads)]
 	kinds, values := s.kind, s.val
+
+	// Repeated assignments often leave a target's conditional inputs unchanged.
+	// Compare the previous inputs directly before building the hash key.
+	if last != nil && last.original == original {
+		i := 0
+
+		for i < len(reads) && reads[i].input(kinds, values) == last.inputs[i] {
+			i++
+		}
+
+		if i == len(reads) {
+			return last, 0
+		}
+	}
+
+	inputs := slices.Grow(c.inputs[:0], len(reads))[:len(reads)]
 	h := uint64(14695981039346656037)
 
 	for i, read := range reads {
-		input := uint64(0)
-
-		if int(read.variable) < len(kinds) {
-			if kind := kinds[read.variable]; kind != envAbsent {
-				value := values[read.variable]
-
-				switch {
-				case !read.truth:
-					input = uint64(kind)<<32 | uint64(value)
-				case kind == envStr && (value == 0 || value == strEmpty):
-					input = 1
-				default:
-					input = 2
-				}
-			}
-		}
+		input := read.input(kinds, values)
 
 		inputs[i] = input
 		h = (h ^ input) * 1099511628211
@@ -2902,25 +2911,51 @@ func (c *Conf) recalcKey(env Environment, target ENV, original STR, reads []conf
 
 	c.inputs = inputs
 
-	return (h ^ (uint64(target)<<32 | uint64(original))) * 1099511628211
-}
+	target := plan.variable
+	key := (h ^ (uint64(target)<<32 | uint64(original))) * 1099511628211
 
-func (c *Conf) recalcHit(key uint64, target ENV, original STR) (ConfValue, bool) {
-	for _, r := range c.recalcs[key] {
-		if r.target == target && r.original == original && slices.Equal(r.inputs, c.inputs) {
-			return r.value, true
+	for memo := c.recalcs[key]; memo != nil; memo = memo.next {
+		if memo.target == target && memo.original == original && slices.Equal(memo.inputs, inputs) {
+			return memo, key
 		}
 	}
 
-	return ConfValue{}, false
+	return nil, key
 }
 
-func (c *Conf) recalcPut(key uint64, target ENV, original STR, value ConfValue) {
-	if c.recalcs == nil {
-		c.recalcs = map[uint64][]confRecalc{}
+func (read confRead) input(kinds []EnvKind, values []STR) uint64 {
+	if int(read.variable) >= len(kinds) {
+		return 0
 	}
 
-	c.recalcs[key] = append(c.recalcs[key], confRecalc{target: target, original: original, inputs: slices.Clone(c.inputs), value: value})
+	kind := kinds[read.variable]
+
+	if kind == envAbsent {
+		return 0
+	}
+
+	value := values[read.variable]
+
+	if !read.truth {
+		return uint64(kind)<<32 | uint64(value)
+	}
+
+	if kind == envStr && (value == 0 || value == strEmpty) {
+		return 1
+	}
+
+	return 2
+}
+
+func (c *Conf) recalcPut(key uint64, target ENV, original STR, value ConfValue) *confRecalc {
+	if c.recalcs == nil {
+		c.recalcs = map[uint64]*confRecalc{}
+	}
+
+	memo := &confRecalc{next: c.recalcs[key], target: target, original: original, inputs: slices.Clone(c.inputs), value: value}
+	c.recalcs[key] = memo
+
+	return memo
 }
 
 func (c *Conf) hasModule(name STR) bool {
