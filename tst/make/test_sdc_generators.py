@@ -3,77 +3,161 @@ import re
 from tst.make.lib import MakeTest, PROJECT
 
 
-DESCRIPTIONS = "sdg/sdc/ros/monitorings/diag_updater/etc/Descriptions"
+DIAG_UPDATER = "sdg/sdc/ros/monitorings/diag_updater"
+DESCRIPTIONS = f"{DIAG_UPDATER}/etc/Descriptions"
+DIAG_PLUGIN = "build/internal/plugins/sdc_diagnostics.py"
+FIXTURE = "AyE2e"
+MANIFEST = "name: null\nmeta: {}\n"
+DIAGNOSTIC = """\
+description:
+    ru: Проверка готовности датчика
+    en: Sensor readiness check
+messages:
+    Ready:
+        level: OK
+        text:
+            en: Sensor is ready
+messenger_chat: 'SDC e2e fixture|e2e-fixture'
+"""
 
 
 def args(node):
     return [arg.replace("$(SOURCE_ROOT)", "$(S)").replace("$(BUILD_ROOT)", "$(B)") for command in node["cmds"] for arg in command["cmd_args"]]
 
 
-class SdcV3GeneratorsTest(MakeTest):
-    project_name = "sdg/sdc/ros/monitorings/diag_updater/__ay_e2e__"
+class SdcDiagnosticsFixture(MakeTest):
+    def supports_v3(self):
+        plugin = (self.root / DIAG_PLUGIN).read_text(encoding="utf-8")
+        return re.search(r"(?m)^def SDC_DIAGS_SPLIT_GENERATOR_V3\(", plugin) is not None
 
-    def test_diagnostics_v3_files_groups_and_nested_groups(self):
-        cases = (
-            ("e2e_direct.yaml", "e2e_direct.h", "--diag-file", "e2e_direct"),
-            ("E2E_fixture", "E2E_fixture/_group.h", "--group-manifest", "E2E_fixture"),
-            ("E2E_fixture/child", "E2E_fixture/child/_group.h", "--group-manifest", "E2E_fixture::child"),
-            ("E2E_fixture/child/diag.yaml", "E2E_fixture/child/diag.h", "--diag-file", "E2E_fixture::child::diag"),
-        )
-        for file, _, kind, _ in cases:
-            self.write_tree(f"{DESCRIPTIONS}/{file}" + ("/_manifest_.yaml" if kind == "--group-manifest" else ""), "{}\n")
-        commands = ["LIBRARY()", "ADDINCL(sdg/sdc/ros/monitorings/diag_updater/include)",
-                    "PEERDIR(contrib/restricted/boost/hana sdg/sdc/ros/misc/protocol/msg/diagnostic)"]
-        generated_root = "sdg/sdc/ros/monitorings/diag_updater/gen_diags/diagnostics/v3/"
-        for index, (file, output, _, _) in enumerate(cases):
-            commands.extend((f"SDC_DIAGS_SPLIT_GENERATOR_V3({DESCRIPTIONS}/{file})",
-                             f"RESOURCE(${{ARCADIA_BUILD_ROOT}}/{generated_root}{output} /diagnostic{index})"))
+    def write_diagnostics(self, *diagnostics):
+        self.write_tree(f"{DESCRIPTIONS}/{FIXTURE}/_manifest_.yaml", MANIFEST)
+        for name in diagnostics:
+            self.write_tree(f"{DESCRIPTIONS}/{name}.yaml", DIAGNOSTIC)
+
+    def write_v4_module(self, tag, diagnostics, peer=None):
+        paths = "\n".join(f"    ${{ARCADIA_ROOT}}/{DESCRIPTIONS}/{name}.yaml" for name in diagnostics)
+        peerdir = f"PEERDIR({peer})\n" if peer else ""
+        self.write("ya.make", (
+            f"SDC_DIAGS_LIBRARY()\nONLY_TAGS({tag})\n{peerdir}"
+            f"SDC_DIAGS_SPLIT_GENERATOR_V4(\n{paths}\n)\nEND()\n"
+        ))
+
+    def producer(self, graph, output):
+        matches = [node for node in graph["graph"] if output in node["outputs"]]
+        self.assertEqual(len(matches), 1, f"expected one producer of {output}")
+        return matches[0]
+
+    def assert_v4_generation(self, graph, tag, diagnostics, manifests):
+        inputs = [f"$(S)/{DESCRIPTIONS}/{name}.yaml" for name in diagnostics]
+        inputs.extend(f"$(S)/{DESCRIPTIONS}/{manifest}/_manifest_.yaml" for manifest in manifests)
+        if tag == "CPP_DIAG":
+            tool = "diags_split_gen"
+            out_dir = f"$(B)/{DIAG_UPDATER}/generated"
+            outputs = [f"{out_dir}/{name}.{ext}" for name in diagnostics for ext in ("h", "cpp")]
+            options = []
+        else:
+            tool = "diags_go_gen"
+            out_dir = f"$(B)/{self.project_name}"
+            outputs = [f"{out_dir}/{name.rsplit('/', 1)[-1]}.go" for name in diagnostics]
+            options = ["--package", self.project.name]
+        executable = f"$(B)/{DIAG_UPDATER}/gen_utils/{tool}/{tool}"
+        node = self.producer(graph, outputs[0])
+        self.assertCountEqual(node["outputs"], outputs)
+        self.assertCountEqual(node["inputs"], [executable, *inputs])
+        self.assertEqual(args(node), [executable, "--description_files", *inputs, "--out_dir", out_dir, *options])
+
+
+class SdcDiagnosticGroupsTest(SdcDiagnosticsFixture):
+    project_name = f"{DIAG_UPDATER}/{PROJECT}"
+
+    def test_diagnostics_files_groups_and_nested_groups(self):
+        group = FIXTURE
+        nested = f"{group}/Sensor"
+        diagnostics = (f"{nested}/Heartbeat", f"{group}/Ready")
+        self.write_tree(f"{DESCRIPTIONS}/{nested}/_manifest_.yaml", "name: ${sensor_id}\nmeta: {}\n")
+        self.write_diagnostics(*diagnostics)
+
+        if self.supports_v3():
+            self.assert_v3_generation(group, nested, diagnostics)
+        else:
+            self.write_v4_module("CPP_DIAG", diagnostics)
+            self.assert_v4_generation(self.graph(), "CPP_DIAG", diagnostics, (nested, group))
+
+    def assert_v3_generation(self, group, nested, diagnostics):
+        generated = f"{DIAG_UPDATER}/gen_diags"
+        commands = [
+            "LIBRARY()",
+            f"ADDINCL({DIAG_UPDATER}/include sdg/sdc ${{ARCADIA_BUILD_ROOT}}/{generated})",
+            "PEERDIR(contrib/restricted/boost/hana sdg/sdc/ros/misc/protocol/msg/diagnostic)",
+            "SRCS(consumer.cpp)",
+        ]
+        for path in (group, nested, *(f"{name}.yaml" for name in diagnostics)):
+            commands.append(f"SDC_DIAGS_SPLIT_GENERATOR_V3(${{ARCADIA_ROOT}}/{DESCRIPTIONS}/{path})")
         self.write("ya.make", "\n".join((*commands, "END()", "")))
+        self.write("consumer.cpp", "".join(f"#include <diagnostics/v3/{name}.h>\n" for name in diagnostics))
+
         graph = self.graph()
-        for file, output, kind, namespace in cases:
-            with self.subTest(diagnostic=file):
-                matches = [node for node in graph["graph"] if f"$(B)/{generated_root}{output}" in node["outputs"]]
-                self.assertEqual(len(matches), 1)
-                command = args(matches[0])
-                self.assertIn(kind, command)
-                self.assertIn("yandex::sdc::diagnostics::v3::" + namespace, command)
-                self.assertTrue(any(value.endswith(f"{DESCRIPTIONS}/{file}" + ("/_manifest_.yaml" if kind == "--group-manifest" else "")) for value in command))
-                self.assertEqual("--group-include-file" in command, "/" in file)
+        consumer = self.node(graph, "consumer.cpp.o")
+        tool = f"$(B)/{DIAG_UPDATER}/utils/diags_split_generator/diags_split_generator"
+        cases = (
+            (group, "--group-manifest", "/_manifest_.yaml", "/_group.h", None),
+            (nested, "--group-manifest", "/_manifest_.yaml", "/_group.h", group),
+            (diagnostics[0], "--diag-file", ".yaml", ".h", nested),
+            (diagnostics[1], "--diag-file", ".yaml", ".h", group),
+        )
+        for name, kind, source_suffix, header_suffix, parent in cases:
+            with self.subTest(diagnostic=name):
+                input_path = f"$(S)/{DESCRIPTIONS}/{name}{source_suffix}"
+                output = f"$(B)/{generated}/diagnostics/v3/{name}{header_suffix}"
+                node = self.producer(graph, output)
+                namespace = "yandex::sdc::diagnostics::v3::" + name.replace("/", "::")
+                parent_option = ["--group-include-file", f"diagnostics/v3/{parent}/_group.h"] if parent else []
+                command = [kind, input_path, "--cpp", output, "--cpp-namespace", namespace]
+                if kind == "--group-manifest":
+                    command.extend(parent_option)
+                else:
+                    command = parent_option + command
+                self.assertEqual(args(node), [tool, *command])
+                self.assertIn(input_path, node["inputs"])
+                self.assertIn(output, consumer["inputs"])
+                self.assertIn(node["uid"], consumer["deps"])
 
 
-class SdcGeneratorsTest(MakeTest):
+class SdcGeneratorsTest(SdcDiagnosticsFixture):
     def test_diagnostic_inputs_must_be_inside_the_descriptions_tree(self):
-        self.write("local.yaml", "{}\n")
+        self.write("local.yaml", DIAGNOSTIC)
         (self.project / "local").mkdir()
-        self.write("ya.make", "LIBRARY()\nEND()\n")
-        for macro, file in (("SDC_DIAGS_SPLIT_GENERATOR_V3", "local.yaml"),
-                            ("SDC_DIAGS_SPLIT_GENERATOR_V3", "local"),
-                            ("SDC_DIAGS_SPLIT_GENERATOR_V3", DESCRIPTIONS),
-                            ("SDC_DIAGS_SPLIT_GENERATOR_V4", "local.yaml")):
-            with self.subTest(macro=macro, file=file):
-                self.write("ya.make", f"LIBRARY()\n{macro}({file})\nEND()\n")
-                self.assertNotEqual(self.make().returncode, 0)
-
-    def diagnostic(self):
-        """A diagnostic description of the tree; their set changes with it."""
-        return min(entry.stem for entry in (self.root / DESCRIPTIONS / "Diagnostics").glob("*.yaml") if not entry.stem.startswith("_"))
+        versions = {"V4": ("local.yaml", DESCRIPTIONS)}
+        if self.supports_v3():
+            versions["V3"] = ("local.yaml", "local", DESCRIPTIONS)
+        for version, paths in versions.items():
+            for path in paths:
+                with self.subTest(version=version, path=path):
+                    self.write("ya.make", f"LIBRARY()\nSDC_DIAGS_SPLIT_GENERATOR_{version}({path})\nEND()\n")
+                    result = self.make()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertRegex(result.stderr, r"path must be inside DESCRIPTIONS_ROOT|Invalid call: report_configure_error")
 
     def test_diagnostics_v4(self):
-        name = self.diagnostic()
+        diagnostics = (f"{FIXTURE}/Ready",)
+        self.write_diagnostics(*diagnostics)
         for tag in ("CPP_DIAG", "GO_DIAG"):
             with self.subTest(tag=tag):
-                self.write("ya.make", f"SDC_DIAGS_LIBRARY()\nONLY_TAGS({tag})\nSDC_DIAGS_SPLIT_GENERATOR_V4({DESCRIPTIONS}/Diagnostics/{name}.yaml)\nEND()\n")
-                graph = self.graph()
-                self.assertTrue(any(path.endswith((f"{name}.cpp", f"{name}.go")) for node in graph["graph"] for path in node["outputs"]))
+                self.write_v4_module(tag, diagnostics)
+                self.assert_v4_generation(self.graph(), tag, diagnostics, (FIXTURE,))
 
-    def test_diagnostics_v3_restricted_peer(self):
-        name = self.diagnostic()
-        output = f"${{ARCADIA_BUILD_ROOT}}/sdg/sdc/ros/monitorings/diag_updater/gen_diags/diagnostics/v3/Diagnostics/{name}.h"
-        self.write("ya.make", f"LIBRARY()\nADDINCL(sdg/sdc/ros/monitorings/diag_updater/include)\nPEERDIR(contrib/restricted/boost/hana sdg/sdc/ros/misc/protocol/msg/diagnostic)\nSDC_DIAGS_SPLIT_GENERATOR_V3({DESCRIPTIONS}/Diagnostics)\nSDC_DIAGS_SPLIT_GENERATOR_V3({DESCRIPTIONS}/Diagnostics/{name}.yaml)\nRESOURCE({output} /diagnostic)\nEND()\n")
+    def test_diagnostics_restricted_peer(self):
+        diagnostics = (f"{FIXTURE}/Ready",)
+        self.write_diagnostics(*diagnostics)
+        self.write_v4_module("CPP_DIAG", diagnostics)
+        self.assert_v4_generation(self.graph(), "CPP_DIAG", diagnostics, (FIXTURE,))
+
+        peer = "contrib/restricted/boost/hana"
+        self.write_v4_module("CPP_DIAG", diagnostics, peer=peer)
         result = self.make()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("peerdir policy", result.stderr)
-        self.assertIn("contrib/restricted/boost/hana", result.stderr)
+        self.assertRegex(result.stderr, rf"{re.escape(peer)}[^\n]*prohibited by peerdir policy")
 
     def test_tasklet_registration(self):
         for macro, args in (("TASKLET_REG", "answer cpp e2e::Answer"), ("TASKLET_REG_EXT", "answer cpp e2e::Answer e2e::Wrapper")):
