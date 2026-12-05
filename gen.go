@@ -2814,8 +2814,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
 	var modulePeers []VFS
-	var peerBuildInputs InputChunks
-	var sourcePeers []VFS
+	peerCtx := PeerContext{
+		GlobalSources:     globalSources,
+		PeerAddInclGlobal: compilePeerIncludes,
+		ResourceGlobals:   resourceGlobalsClosure,
+		ProtoInclude:      peerProtoInclude,
+	}
 	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
 	for _, peer := range resolved {
@@ -2828,15 +2832,27 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		if info == nil {
 			continue
 		}
-		modulePeers = e.appendModulePeer(modulePeers, output, info.moduleInputs(), len(resolved))
+		moduleInputs := info.moduleInputs()
+		modulePeers = e.appendModulePeer(modulePeers, output, moduleInputs, len(resolved))
 
-		if buildFromPeers && output.isBuild() && !info.InputsOnly {
+		buildFrom := buildFromPeers && output.isBuild()
+		if moduleInputs != nil {
+			peerCtx.addSearchFix(moduleInputs.SearchFix, buildFrom)
+			if len(moduleInputs.SearchIncludes) > 0 {
+				peerCtx.SearchIncludes = append(peerCtx.SearchIncludes, moduleInputs.SearchIncludes)
+				if buildFrom {
+					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, moduleInputs.SearchIncludes)
+				}
+			}
+		}
+
+		if buildFrom && !info.InputsOnly {
 			if deps := info.buildFromDeps(); deps != nil {
 				if len(deps.Inputs) > 0 {
-					peerBuildInputs = append(peerBuildInputs, deps.Inputs)
+					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, deps.Inputs)
 				}
 				if len(deps.TemplateRoots) > 0 {
-					sourcePeers = append(sourcePeers, output)
+					peerCtx.BuildFromPeers = append(peerCtx.BuildFromPeers, output)
 				}
 			}
 		}
@@ -2846,15 +2862,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		ctx.na.vfs.commit(len(modulePeers))
 	}
 
-	frame.peerCtx = PeerContext{
-		Modules:           modulePeers,
-		BuildFromInputs:   peerBuildInputs,
-		BuildFromPeers:    sourcePeers,
-		GlobalSources:     globalSources,
-		PeerAddInclGlobal: compilePeerIncludes,
-		ResourceGlobals:   resourceGlobalsClosure,
-		ProtoInclude:      peerProtoInclude,
-	}
+	peerCtx.Modules = modulePeers
+	frame.peerCtx = peerCtx
 
 	frame.peerCtx.FlatcIncludeArgs = flatcIncludeArgs(ctx.na, moduleFlatcInclude)
 	frame.peerCtx.CythonInclude = e.moduleCythonIncludes(modulePeers)

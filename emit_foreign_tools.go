@@ -84,6 +84,10 @@ func (ctx *GenCtx) activateNodeInputs(node *Node, selectProducer func(NodeRef)) 
 	for _, id := range node.inputFixes() {
 		entry := f.entries.s[id-1]
 
+		if entry.kind == fixSearchIncludes {
+			continue
+		}
+
 		registry = entry.scanner.codegen
 		buildDeps, module = registry.moduleBuildDeps.get(node.Ref)
 

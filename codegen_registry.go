@@ -214,6 +214,8 @@ func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
 
 type ModuleInputInfo struct {
 	Includes             []VFS
+	SearchIncludes       []VFS
+	SearchFix            FixID
 	CythonGlobalIncludes []VFS
 	Globals              *ModuleGlobalInfo
 	PassPeers            bool
