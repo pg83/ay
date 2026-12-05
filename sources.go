@@ -417,6 +417,87 @@ func (scanner *IncludeScanner) discoverInput(input VFS, ctx *ScanContext) {
 	sc.closureOf(input)
 }
 
+func (scanner *IncludeScanner) collectSearchIncludes(roots []VFS, ctx *ScanContext, inputs []VFS) []VFS {
+	var sc ScanCtx
+	if ctx != nil {
+		sc = ScanCtx{scanner: scanner, context: ctx, cfg: ctx.config(scanDomainCC),
+			parser: scanner.parsers.registry.defaultParser, noResolve: ctx.dontResolveIncludes, readOnly: true}
+	}
+	var seen IdSet
+
+	seen.reset(vfsBound())
+
+	add := func(file VFS) {
+		if info := scanner.codegen.lookup(file); info != nil && info.ProducerRef != 0 {
+			inputs = append(inputs, file)
+		}
+	}
+
+	var visit func(VFS)
+	visit = func(file VFS) {
+		if seen.has(file) {
+			return
+		}
+
+		seen.add(file)
+
+		if file.isBuild() {
+			add(file)
+		}
+
+		// A complete closure stores the build paths in its first bucket.
+		if cl, cached := scanner.closure(file); cached && !cl.incomplete {
+			if cl.self != file && cl.self.isBuild() {
+				add(cl.self)
+			}
+
+			if buckets := cl.bucketList(); len(buckets) > 0 && buckets[0][0].isBuild() {
+				for _, input := range buckets[0] {
+					add(input)
+				}
+			}
+
+			return
+		}
+
+		entry, cached := scanner.codegen.files.get1(file)
+
+		if ctx == nil || cached && !entry.Deferred {
+			for _, child := range entry.Paths {
+				visit(child)
+			}
+
+			return
+		}
+
+		if file.isSource() && sc.noResolve {
+			return
+		}
+
+		// Resolve unsettled include edges in this declaration's scope. Keep
+		// these paths local to the traversal so compile scopes can bind them.
+		previousParser, previousConfig := sc.parser, sc.cfg
+
+		sc.setFileParser(file)
+		paths := append(vfsScratches.get(), entry.Paths...)
+		paths = sc.appendResolvedChildren(paths, file, entry)
+		sc.diagnostics = nil
+
+		for _, child := range paths {
+			visit(child)
+		}
+
+		vfsScratches.put(paths)
+		sc.parser, sc.cfg = previousParser, previousConfig
+	}
+
+	for _, root := range roots {
+		visit(root)
+	}
+
+	return inputs
+}
+
 func (scanner *IncludeScanner) establishedClosure(input VFS) Closure {
 	if cl, ok := scanner.closure(input); ok && !cl.incomplete {
 		return cl
