@@ -518,7 +518,9 @@ func (e *EmitContext) flushGoSrcs() {
 	nt := 0
 	push := func(x STR) { tail[nt] = x.any(); nt++ }
 
-	push(internStr(instance.Platform.Go.importPath(dir)))
+	// Like gobuild.py, use the package's import path for assembly symbols.
+	importPath := strings.TrimSuffix(instance.Platform.Go.importPath(dir), "/gotest")
+	push(internStr(importPath))
 
 	if instance.Platform.PIC {
 		push(strShared)
@@ -548,6 +550,8 @@ func (e *EmitContext) flushGoSrcs() {
 
 	e.goRes.SymabisRef = e.emitNode(node)
 	e.goRes.SymabisOut = out
+	// Go links resolve the epilogue output alongside other generated inputs.
+	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: e.goRes.SymabisRef})
 }
 
 func (e *EmitContext) goAsmIncludeSrcs() []VFS {
