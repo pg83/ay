@@ -2815,6 +2815,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	var modulePeers []VFS
 	peerCtx := PeerContext{
+		SearchIncludes:    scrub(frame.peerCtx.SearchIncludes),
 		GlobalSources:     globalSources,
 		PeerAddInclGlobal: compilePeerIncludes,
 		ResourceGlobals:   resourceGlobalsClosure,
@@ -2838,10 +2839,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		buildFrom := buildFromPeers && output.isBuild()
 		if moduleInputs != nil {
 			peerCtx.addSearchFix(moduleInputs.SearchFix, buildFrom)
-			if len(moduleInputs.SearchIncludes) > 0 {
-				peerCtx.SearchIncludes = append(peerCtx.SearchIncludes, moduleInputs.SearchIncludes)
+			if search := moduleInputs.searchIncludes(); len(search) > 0 {
+				peerCtx.SearchIncludes = append(peerCtx.SearchIncludes, search)
 				if buildFrom {
-					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, moduleInputs.SearchIncludes)
+					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, search)
 				}
 			}
 		}

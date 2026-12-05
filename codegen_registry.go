@@ -214,11 +214,19 @@ func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
 
 type ModuleInputInfo struct {
 	Includes             []VFS
-	SearchIncludes       []VFS
-	SearchFix            FixID
 	CythonGlobalIncludes []VFS
 	Globals              *ModuleGlobalInfo
+	SearchIncludes       *[]VFS
+	SearchFix            FixID
 	PassPeers            bool
+}
+
+func (i *ModuleInputInfo) searchIncludes() []VFS {
+	if i.SearchIncludes != nil {
+		return *i.SearchIncludes
+	}
+
+	return nil
 }
 
 type ModuleGlobalInfo struct {

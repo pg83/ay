@@ -178,9 +178,11 @@ func (e *EmitContext) deferBuildFromSources(node *Node, peers []VFS) {
 }
 
 func (e *EmitContext) deferBuildFromSearch(node *Node, peers []FixID) {
-	if fix := e.scanner.searchInputFix(nil, peers); fix != 0 {
-		e.scanner.fixer.addNodeFix(node, fix)
+	if len(peers) == 0 {
+		return
 	}
+
+	e.scanner.fixer.addNodeFix(node, e.scanner.searchInputFix(nil, peers))
 }
 
 func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, buildFrom InputChunks, useGlobals bool) InputChunks {
@@ -513,7 +515,12 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	}
 
 	includes := e.ctx.na.dedupClosure(ownIncludes, peerInputs)
-	inputs := ModuleInputInfo{Includes: includes, SearchIncludes: searchIncludes, SearchFix: searchFix, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+	inputs := ModuleInputInfo{Includes: includes, SearchFix: searchFix, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+
+	if len(searchIncludes) > 0 {
+		inputs.SearchIncludes = e.ctx.na.inputs.one()
+		*inputs.SearchIncludes = searchIncludes
+	}
 
 	if len(globals) > 0 {
 		inputs.Globals = e.ctx.na.moduleGlobals.one()
@@ -524,16 +531,20 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 }
 
 func (e *EmitContext) moduleSearchIncludes(scope *CommandScope, passPeerIncludes bool) ([]VFS, FixID) {
-	if e.instance.Platform.Flags[envSANDBOXING] != strYes {
-		return nil, 0
-	}
-
 	var peers InputChunks
 	var peerFixes []FixID
 
 	if passPeerIncludes && e.peers != nil {
 		peers = e.peers.SearchIncludes
 		peerFixes = e.peers.SearchFixes
+	}
+
+	if scope == nil && len(peers) == 0 && len(peerFixes) == 0 {
+		return nil, 0
+	}
+
+	if e.instance.Platform.Flags[envSANDBOXING] != strYes {
+		return nil, 0
 	}
 
 	// TJSONVisitor visits source Search edges in full-input mode. Their
