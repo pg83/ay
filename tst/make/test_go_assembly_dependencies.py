@@ -40,13 +40,14 @@ END()
                     symabis = self.node(graph, f"{module}/gen.symabis")
                     generated = f"{build}/{module}/gen.symabis"
                     asm_sources = [f"{source}/{srcdir}/{name}" for name in asm_files]
+                    args = self.normalized_args(symabis, "-gensymabis")
+                    self.assertEqual(args[args.index("-p") + 1], f"a.yandex-team.ru/{project}/{srcdir}")
+                    self.assertEqual(args[args.index("-o") + 1:], [generated, *asm_sources])
                     self.assertIn(symabis["uid"], link["deps"])
                     self.assertIn(generated, link["inputs"])
                     for asm in asm_sources:
                         self.assertIn(asm, symabis["inputs"])
 
-                    args = self.normalized_args(symabis, "-gensymabis")
-                    self.assertEqual(args[args.index("-o") + 1:], [generated, *asm_sources])
                     args = self.normalized_args(link, "++srcs")
                     auto = []
                     if module == "standalone":
