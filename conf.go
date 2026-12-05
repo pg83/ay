@@ -154,6 +154,7 @@ type confModuleDefinition struct {
 	properties      [modulePropertyCount]STR
 	inputExts       confInputExts
 	globalInputExts confInputExts
+	globalVariables []STR
 	ownAttrs        confModuleAttrs
 	overrides       confModuleAttrs
 }
@@ -213,6 +214,12 @@ func (m *confModuleDefinition) readProperty(line string) bool {
 		property = moduleEpilogue
 	case ".TRANSITION":
 		property = moduleTransition
+	case ".GLOBAL":
+		for name := range strings.FieldsSeq(value) {
+			m.globalVariables = append(m.globalVariables, internStr(name))
+		}
+
+		return true
 	case ".EXTS":
 		m.inputExts.add(value)
 		return true
@@ -2928,6 +2935,16 @@ func (c *Conf) moduleProperty(module *confModule, property confModuleProperty) S
 	return 0
 }
 
+func (c *Conf) allowsGlobalVariable(module *confModule, name STR) bool {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if slices.Contains(module.globalVariables, name) {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (c *Conf) moduleInputExts(module *confModule) (inputs, globals confInputExts) {
 	if module == nil {
 		return
@@ -3965,6 +3982,10 @@ func markImplicitPeers(stmts []Stmt) {
 }
 
 func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, depth *int, onWarn func(Warn), modulePath string, visit func(name STR, args []ANY)) {
+	if *depth == 0 {
+		defer rejectedGlobalAppend.recoverMatching()
+	}
+
 	if *depth == confMacroCallStackSize {
 		throwFmt("%s: config error: recursion in the calls of macro %s", modulePath, v.Raw.string())
 	}

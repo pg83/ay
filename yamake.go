@@ -354,6 +354,7 @@ type UnknownStmt struct {
 	LexicalArgs []ANY
 	Body        []Stmt
 	Line        int
+	file        STR
 	Internal    bool
 	Expanded    bool
 }
@@ -398,17 +399,20 @@ type AddInclStmt struct {
 type CFlagsStmt struct {
 	Flags  []ANY
 	Line   int
+	file   STR
 	Global bool
 }
 
 type CXXFlagsStmt struct {
 	Flags []ANY
-	Line  int
+	Line  int32
+	file  STR
 }
 
 type CONLYFlagsStmt struct {
 	Flags []ANY
-	Line  int
+	Line  int32
+	file  STR
 }
 
 type LDFlagsStmt struct {
@@ -1332,17 +1336,26 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 	}
 
 	args := p.parseMacroArgsLexical(nameTok, capture)
+	start := len(p.stmtScratch)
 
 	p.stmtScratch = appendMacroCallStmts(p.stmtScratch, nameTok.id, args, lexical, nameTok.line, func(format string, a ...any) {
 		p.lex.throwParse(nameTok.line, nameTok.col, format, a...)
 	})
 
-	if nameTok.lead != '_' {
+	if len(p.stmtScratch) == start {
 		return
 	}
 
-	if u, ok := p.stmtScratch[len(p.stmtScratch)-1].(*UnknownStmt); ok {
-		u.Internal = true
+	// Static includes flatten their statements into the including file's list.
+	switch stmt := p.stmtScratch[len(p.stmtScratch)-1].(type) {
+	case *UnknownStmt:
+		stmt.file, stmt.Internal = p.nameID, nameTok.lead == '_'
+	case *CFlagsStmt:
+		stmt.file = p.nameID
+	case *CXXFlagsStmt:
+		stmt.file = p.nameID
+	case *CONLYFlagsStmt:
+		stmt.file = p.nameID
 	}
 }
 
@@ -1571,9 +1584,9 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 	case stmtKindCflags:
 		return astOne(astCFlags, CFlagsStmt{Flags: args, Line: line, Global: name == "GLOBAL_CFLAGS"})
 	case stmtKindCxxflags:
-		return astOne(astCXXFlags, CXXFlagsStmt{Flags: args, Line: line})
+		return astOne(astCXXFlags, CXXFlagsStmt{Flags: args, Line: int32(line)})
 	case stmtKindConlyflags:
-		return &CONLYFlagsStmt{Flags: args, Line: line}
+		return &CONLYFlagsStmt{Flags: args, Line: int32(line)}
 	case stmtKindLdflags:
 		return &LDFlagsStmt{Flags: append([]ANY(nil), args...), Line: line}
 	case stmtKindSrcdir:

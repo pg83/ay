@@ -932,7 +932,10 @@ func resourceCommandError(fs *Tree, modulePath string, line int, name, forVar, m
 }
 
 func statementSyntaxError(fs *Tree, modulePath string, line int, name, what string) Warn {
-	file := joinRel(modulePath, "ya.make")
+	return fileStatementSyntaxError(fs, modulePath, joinRel(modulePath, "ya.make"), line, name, what)
+}
+
+func fileStatementSyntaxError(fs *Tree, modulePath, file string, line int, name, what string) Warn {
 	row, col := fs.statementEnd(file, line, name)
 	where := file + ":" + strconv.Itoa(row) + ":" + strconv.Itoa(col)
 

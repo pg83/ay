@@ -27,6 +27,34 @@ type CompilerFlagValue struct {
 
 type CompilerFlagKind uint8
 
+var compilerFlagVariables = [...]STR{
+	compilerFlagsCommon: strUserCflags,
+	compilerFlagsCxx:    strUserCxxflags,
+	compilerFlagsCOnly:  strUserConlyflags,
+}
+
+func (d *ModuleData) compilerFlagOperands(kind CompilerFlagKind) (global, local *[]ANY) {
+	switch kind {
+	case compilerFlagsCxx:
+		return &d.cxxFlagsGlobal, &d.cxxFlags
+	case compilerFlagsCOnly:
+		return &d.cOnlyFlagsGlobal, &d.cOnlyFlags
+	default:
+		return &d.cFlagsGlobal, &d.cFlags
+	}
+}
+
+func (d *ModuleData) addCompilerFlags(ctx *GenCtx, conf *Conf, env Environment, modulePath string, stmt Stmt, args []ANY, allGlobal bool, kind CompilerFlagKind, onWarn func(Warn)) {
+	name := compilerFlagVariables[kind]
+	global, local := d.compilerFlagOperands(kind)
+	var rejected []ANY
+	*global, *local, rejected = appendCompilerFlags(args, env, name, allGlobal, *global, *local, &d.compilerFlagUses[kind], conf, d.confModule)
+
+	if len(rejected) != 0 {
+		d.rejectGlobalAppend(ctx, modulePath, stmtLine(stmt), name, rejected, onWarn)
+	}
+}
+
 func (r *ModuleEmitResult) compilerFlagValues(kind CompilerFlagKind) []CompilerFlagValue {
 	switch kind {
 	case compilerFlagsCommon:
@@ -169,35 +197,23 @@ func literalCompilerFlag(arg ANY) bool {
 	return literal
 }
 
-func appendLiteralCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY) ([]ANY, []ANY) {
+func appendLiteralCompilerFlags(args []ANY, env Environment, name STR, allGlobal bool, global, own []ANY, conf *Conf, module *confModule) ([]ANY, []ANY, []ANY) {
 	globalStart, ownStart := len(global), len(own)
-	nextGlobal := false
-
-	for _, arg := range args {
-		if arg == kwGLOBAL.any() {
-			nextGlobal = true
-
-			continue
-		}
-
-		if allGlobal || nextGlobal {
-			global = append(global, arg)
-		} else {
-			own = append(own, arg)
-		}
-
-		nextGlobal = false
-	}
+	global, own = splitGlobalAppendOperands(args, allGlobal, global, own)
 
 	if len(own) > ownStart {
-		appendMacroEnvSTR(env, name, internAnyWords(own[ownStart:]))
+		appendMacroEnvSTR(env, name.string(), internAnyWords(own[ownStart:]))
 	}
 
 	if len(global) > globalStart {
-		appendMacroEnvSTR(env, name+"_GLOBAL", internAnyWords(global[globalStart:]))
+		if !conf.allowsGlobalVariable(module, name) {
+			return global[:globalStart], own, global[globalStart:]
+		}
+
+		appendMacroEnvSTR(env, name.string()+"_GLOBAL", internAnyWords(global[globalStart:]))
 	}
 
-	return global, own
+	return global, own, nil
 }
 
 func compilerFlagForwardingWithoutRoots(value string, env Environment, parameters map[string][]ANY) (string, []compilerFlagResourceOrigin) {

@@ -234,6 +234,7 @@ type GenCtx struct {
 	javaRuleExpansions  map[javaRuleExpansion][]ANY
 	dllForStack         []string
 	includeStack        []STR
+	statementFile       STR
 	walking             map[ModuleInstance]bool
 	cyclesTolerated     int
 	traceStack          []string

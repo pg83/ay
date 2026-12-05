@@ -54,14 +54,15 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 	tokProvides: {},
 	tokVersion:  {},
 
-	tokSetAppend:          {},
-	tokAsmPreinclude:      {},
-	tokSetListPreSuf:      {},
-	tokPrepareInducedDeps: {},
-	tokGoSkipTests:        {},
-	tokFlexFlags:          {},
-	tokSkipTest:           {},
-	tokNoBuildIf:          {}, tokBuildOnlyIf: {},
+	tokSetAppend:           {},
+	tokSetAppendWithGlobal: {},
+	tokAsmPreinclude:       {},
+	tokSetListPreSuf:       {},
+	tokPrepareInducedDeps:  {},
+	tokGoSkipTests:         {},
+	tokFlexFlags:           {},
+	tokSkipTest:            {},
+	tokNoBuildIf:           {}, tokBuildOnlyIf: {},
 }
 
 var serviceArgOK BitSet
