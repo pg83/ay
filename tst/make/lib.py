@@ -31,7 +31,11 @@ LEGACY_TS_IMPORTS = {
 
 
 def xfail_on_ay(reason):
-    """An expected failure on the ay backend only, while ay does not model the ymake behaviour in reason."""
+    """An expected failure on the ay backend only, for behaviour ay differs from ya in on purpose.
+
+    The reason names that decision. A test that fails because ay does not do something yet
+    stays red: this mark is not a list of work to do.
+    """
     def decorate(test):
         test.ay_xfail_reason = reason
         return unittest.expectedFailure(test) if os.environ.get("AY_E2E_BACKEND") == "ay" else test
