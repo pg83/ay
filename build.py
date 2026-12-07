@@ -313,7 +313,7 @@ python_test = command(
         *build.glob("$(S)/dev/*.py"),
     ],
     outputs=[python_test_stamp],
-    deps=[ay_index, ay_graph, ay_graphmerge, ay_indexmerge],
+    deps=[ay_index, ay_graph, ay_graphmerge, ay_indexmerge, ay_normalize, ay_sort],
     cmd=[
         ["python3", "-m", "unittest", "discover", "-s", "dev", "-p", "*_test.py"],
         touch(python_test_stamp),
@@ -324,6 +324,8 @@ python_test = command(
         "AY_GRAPH_BINARY": ay_graph.outputs[0],
         "AY_GRAPHMERGE_BINARY": ay_graphmerge.outputs[0],
         "AY_INDEXMERGE_BINARY": ay_indexmerge.outputs[0],
+        "AY_NORMALIZE_BINARY": ay_normalize.outputs[0],
+        "AY_SORT_BINARY": ay_sort.outputs[0],
     },
     descr="PY",
     color="green",
