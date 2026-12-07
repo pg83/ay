@@ -253,13 +253,13 @@ class MakeTest(unittest.TestCase):
                 node["inputs"] = sorted(node["inputs"])
         return graph
 
-    def run_process(self, cmd, cwd, extra):
+    def run_process(self, cmd, cwd, extra, *, stdin=None):
         env = os.environ.copy()
         for key in ("CC", "CXX", "CPP", "LD", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"):
             env.pop(key, None)
         env.update({"PYTHONDONTWRITEBYTECODE": "1", **extra})
         proc = subprocess.Popen(
-            cmd, cwd=cwd, env=env, start_new_session=True,
+            cmd, cwd=cwd, env=env, start_new_session=True, stdin=stdin,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
