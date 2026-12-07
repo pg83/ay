@@ -15,8 +15,8 @@ import (
 const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
   combines .indexed archives (dev/index.go). Shared paths must agree on kind,
   mode and size and are taken from the first input. Empty file placeholders
-  yield to non-empty files. Unresolved symlinks yield to resolved entries
-  or resolve against the union if their targets are present.
+  yield to non-empty files. Recorded symlinks resolve against the union if
+  their targets are present, otherwise retaining any stored contents.
 `
 
 const (
@@ -192,22 +192,24 @@ func newDir(mode uint32) *dir {
 type alias struct {
 	parent *dir
 	name   string
+	path   string
 	target uint64
 	mode   uint32
 	link   uint32
 }
 
-type unresolvedLink struct {
-	parent *dir
-	name   string
-	link   uint32
+type recordedLink struct {
+	parent        *dir
+	name          string
+	link          uint32
+	conflictInput string
 }
 
 type merger struct {
-	inputs     []*input
-	refs       map[[3]uint64]*ref
-	links      []string
-	unresolved map[string]unresolvedLink
+	inputs   []*input
+	refs     map[[3]uint64]*ref
+	links    []string
+	recorded map[string]*recordedLink
 }
 
 func (m *merger) fileRef(in int, off, size uint64) *ref {
@@ -224,6 +226,28 @@ func (m *merger) fileRef(in int, off, size uint64) *ref {
 	return r
 }
 
+func (m *merger) recordLink(in *input, k int, parent *dir, name, at string) uint32 {
+	text, hasText := in.links[k]
+
+	if previous := m.recorded[at]; previous != nil {
+		if hasText && m.links[previous.link-1] != text {
+			die("%s: %s disagrees with an earlier input", in.path, at)
+		}
+
+		return previous.link
+	}
+
+	if !hasText {
+		return 0
+	}
+
+	m.links = append(m.links, text)
+	link := uint32(len(m.links))
+	m.recorded[at] = &recordedLink{parent: parent, name: name, link: link}
+
+	return link
+}
+
 func (m *merger) walk(i int, in *input, index int, into *dir, where string, aliases *[]alias) {
 	e := in.entries[index]
 
@@ -233,32 +257,22 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 
 	for k := int(e.a); k < int(e.a+e.b); k++ {
 		c := in.entries[k]
-		at := where + "/" + c.name
+		var at string
 		var link uint32
 
 		if c.mode&modeSymlink != 0 {
-			if text, ok := in.links[k]; ok {
-				m.links = append(m.links, text)
-				link = uint32(len(m.links))
-			}
+			at = where + "/" + c.name
+			link = m.recordLink(in, k, into, c.name, at)
 		}
 
 		have, ok := into.children[c.name]
 
 		if c.kind == kindUnresolvedLink {
-			// Check shared unresolved rows even when a resolved row takes precedence.
-			if link != 0 {
-				if previous, seen := m.unresolved[at]; seen {
-					if m.links[previous.link-1] != m.links[link-1] {
-						die("%s: %s disagrees with an earlier input", in.path, at)
-					}
-				} else {
-					m.unresolved[at] = unresolvedLink{parent: into, name: c.name, link: link}
-				}
-			}
-
 			if !ok || have.file == nil && have.dir == nil && have.link == 0 {
 				into.children[c.name] = child{mode: c.mode, link: link}
+			} else if have.mode&modeSymlink != 0 && have.link == 0 && link != 0 {
+				have.link = link
+				into.children[c.name] = have
 			}
 
 			continue
@@ -278,21 +292,21 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 
 				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode, link: link}
 			case have.file == nil:
-				die("%s: %s disagrees with an earlier input", in.path, at)
+				die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
 			case c.b == 0 || have.file.size == c.b && have.mode == c.mode:
 				if have.mode == c.mode && have.link == 0 && link != 0 {
 					have.link = link
 					into.children[c.name] = have
 				}
 			default:
-				die("%s: %s disagrees with an earlier input", in.path, at)
+				die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
 			}
 
 			continue
 		}
 
 		if c.b > 0 && in.canonical[c.a] != k {
-			*aliases = append(*aliases, alias{parent: into, name: c.name, target: c.a, mode: c.mode, link: link})
+			*aliases = append(*aliases, alias{parent: into, name: c.name, path: at, target: c.a, mode: c.mode, link: link})
 
 			continue
 		}
@@ -302,13 +316,13 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 			have = child{dir: newDir(c.mode), mode: c.mode, link: link}
 			into.children[c.name] = have
 		case have.dir == nil || have.mode != c.mode:
-			die("%s: %s disagrees with an earlier input", in.path, at)
+			die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
 		case have.link == 0 && link != 0:
 			have.link = link
 			into.children[c.name] = have
 		}
 
-		m.walk(i, in, k, have.dir, at, aliases)
+		m.walk(i, in, k, have.dir, where+"/"+c.name, aliases)
 	}
 }
 
@@ -386,10 +400,12 @@ func (m *merger) lookup(root *dir, pending string) child {
 }
 
 func (m *merger) resolveLinks(root *dir) {
-	for at, link := range m.unresolved {
+	// Consult the merged namespace even for links that already have contents.
+	// A stored target may still be needed when --root-marker cropped its path.
+	for at, link := range m.recorded {
 		c := link.parent.children[link.name]
 
-		if c.dir != nil || c.file != nil {
+		if c.link != link.link {
 			continue
 		}
 
@@ -397,6 +413,8 @@ func (m *merger) resolveLinks(root *dir) {
 
 		if target.dir != nil || target.file != nil {
 			link.parent.children[link.name] = child{dir: target.dir, file: target.file, mode: target.mode | modeSymlink, link: c.link}
+		} else if link.conflictInput != "" {
+			die("%s: %s disagrees with an earlier input", link.conflictInput, at)
 		}
 	}
 }
@@ -474,7 +492,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	m := &merger{refs: map[[3]uint64]*ref{}, unresolved: map[string]unresolvedLink{}}
+	m := &merger{refs: map[[3]uint64]*ref{}, recorded: map[string]*recordedLink{}}
 
 	var wg sync.WaitGroup
 
@@ -523,13 +541,24 @@ func main() {
 				continue
 			}
 
-			if have.dir != target || have.mode != a.mode {
+			if have.dir == nil || have.mode != a.mode {
 				die("%s: link %s disagrees with an earlier input", in.path, a.name)
 			}
 
 			if have.link == 0 && a.link != 0 {
 				have.link = a.link
 				a.parent.children[a.name] = have
+			}
+
+			if have.dir != target {
+				// A directory alias may have a different stored range in
+				// each slice. Its text must resolve in the union for those
+				// ranges to describe a single shared path.
+				if a.link == 0 || have.link != a.link {
+					die("%s: link %s disagrees with an earlier input", in.path, a.name)
+				}
+
+				m.recorded[a.path].conflictInput = in.path
 			}
 		}
 	}
