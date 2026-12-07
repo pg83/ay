@@ -861,7 +861,7 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx 
 	args = append(args, internAnys(d.protocFlags)...)
 	args = append(args, protoVFS.rel().any())
 
-	var extraEnv []EnvVar
+	extraEnv := []EnvVar{{Name: envJavaToolOptions, Value: strXlogDisableXlogAllWarningStderr.any()}}
 
 	for _, plugin := range d.javaProtoArgs {
 		if plugin.kotlinGrpc {

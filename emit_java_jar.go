@@ -275,7 +275,13 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 			b.script(s)
 		}
 
-		kt = append(kt, strKotlin.any(), strSourcesList.any(), ktSrclist.any(), b.resourcePath(globals, jdk, "/bin/java"))
+		kt = append(kt, strKotlin.any(), strSourcesList.any(), ktSrclist.any())
+
+		if !d.withKapt {
+			kt = append(kt, strSubprocessJvmOptXxTieredStopAtLevel1.any(), strSubprocessJvmOptXxReservedCodeCacheSize512m.any(), strSubprocessJvmOptXss8m.any())
+		}
+
+		kt = append(kt, b.resourcePath(globals, jdk, "/bin/java"), strXxActiveProcessorCount4.any())
 
 		switch d.jdkReal {
 		case "11", "17", "21", "22", "23":
