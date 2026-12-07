@@ -8,13 +8,15 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 )
 
 const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
   combines .indexed archives (dev/index.go). Shared paths must agree on kind,
   mode and size and are taken from the first input. Empty file placeholders
-  yield to non-empty files. Unresolved symlinks yield to resolved entries.
+  yield to non-empty files. Unresolved symlinks yield to resolved entries
+  or resolve against the union if their targets are present.
 `
 
 const (
@@ -26,6 +28,7 @@ const (
 	modeSymlink          = 1 << 16
 	modeLinkText         = 1 << 17
 	align                = 4096
+	maxLinkDepth         = 40
 	magic                = "AYIDX\x00\x00\x01"
 	magicUnresolvedLinks = "AYIDX\x00\x00\x02"
 )
@@ -194,10 +197,17 @@ type alias struct {
 	link   uint32
 }
 
+type unresolvedLink struct {
+	parent *dir
+	name   string
+	link   uint32
+}
+
 type merger struct {
-	inputs []*input
-	refs   map[[3]uint64]*ref
-	links  []string
+	inputs     []*input
+	refs       map[[3]uint64]*ref
+	links      []string
+	unresolved map[string]unresolvedLink
 }
 
 func (m *merger) fileRef(in int, off, size uint64) *ref {
@@ -236,7 +246,18 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 		have, ok := into.children[c.name]
 
 		if c.kind == kindUnresolvedLink {
-			if !ok {
+			// Check shared unresolved rows even when a resolved row takes precedence.
+			if link != 0 {
+				if previous, seen := m.unresolved[at]; seen {
+					if m.links[previous.link-1] != m.links[link-1] {
+						die("%s: %s disagrees with an earlier input", in.path, at)
+					}
+				} else {
+					m.unresolved[at] = unresolvedLink{parent: into, name: c.name, link: link}
+				}
+			}
+
+			if !ok || have.file == nil && have.dir == nil && have.link == 0 {
 				into.children[c.name] = child{mode: c.mode, link: link}
 			}
 
@@ -288,6 +309,95 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 		}
 
 		m.walk(i, in, k, have.dir, at, aliases)
+	}
+}
+
+// Match index.go's tree.lookup by expanding link text before processing the
+// remaining components, including .. and a trailing slash.
+func (m *merger) lookup(root *dir, pending string) child {
+	stack := []child{{dir: root, mode: root.mode}}
+	depth := 0
+
+	for pending != "" {
+		d := stack[len(stack)-1].dir
+
+		if d == nil {
+			return child{}
+		}
+
+		part, rest, more := strings.Cut(pending, "/")
+
+		if more && rest == "" {
+			rest = "."
+		}
+
+		switch part {
+		case "", ".":
+		case "..":
+			if len(stack) == 1 {
+				return child{}
+			}
+
+			stack = stack[:len(stack)-1]
+		default:
+			c, ok := d.children[part]
+
+			if !ok {
+				return child{}
+			}
+
+			if c.mode&modeSymlink != 0 {
+				depth++
+
+				if depth > maxLinkDepth {
+					return child{}
+				}
+			}
+
+			if c.link != 0 {
+				text := m.links[c.link-1]
+
+				if text == "" || text[0] == '/' {
+					return child{}
+				}
+
+				pending = text
+
+				if rest != "" {
+					pending = text + "/" + rest
+				}
+
+				continue
+			}
+
+			if c.dir != nil && c.mode&modeSymlink != 0 {
+				// Legacy aliases retain their children. Their target's parent
+				// is unknown when the original link path was discarded.
+				stack = stack[:0]
+			}
+
+			stack = append(stack, c)
+		}
+
+		pending = rest
+	}
+
+	return stack[len(stack)-1]
+}
+
+func (m *merger) resolveLinks(root *dir) {
+	for at, link := range m.unresolved {
+		c := link.parent.children[link.name]
+
+		if c.dir != nil || c.file != nil {
+			continue
+		}
+
+		target := m.lookup(root, at[1:])
+
+		if target.dir != nil || target.file != nil {
+			link.parent.children[link.name] = child{dir: target.dir, file: target.file, mode: target.mode | modeSymlink, link: c.link}
+		}
 	}
 }
 
@@ -364,7 +474,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	m := &merger{refs: map[[3]uint64]*ref{}}
+	m := &merger{refs: map[[3]uint64]*ref{}, unresolved: map[string]unresolvedLink{}}
 
 	var wg sync.WaitGroup
 
@@ -423,6 +533,8 @@ func main() {
 			}
 		}
 	}
+
+	m.resolveLinks(root)
 
 	order := layout(root)
 

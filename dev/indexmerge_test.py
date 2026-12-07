@@ -146,6 +146,36 @@ class IndexMergeTest(unittest.TestCase):
                         self.assertEqual(reader.entries[i][2:], reference.entries[reference.lookup(name)][2:])
                         self.assertEqual(reader.link_text(i), text.encode())
 
+    def test_links_keep_the_packers_depth_limit(self):
+        first = [(f"link-{i}", "sym", f"link-{i + 1}" if i < 40 else "target") for i in range(41)]
+        second = [("link-1", "sym", "link-2"), ("target", "file", b"value")]
+        reference = IndexedReader(self.index(first + second[1:]))
+        inputs = self.index(first), self.index(second)
+        for order in (inputs, inputs[::-1]):
+            with self.subTest(order=order):
+                result, merged = self.merge(*order)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reader = IndexedReader(merged)
+                self.assertEqual(reader.magic, MAGIC_UNRESOLVED_LINKS)
+                self.assertEqual(reader.tree(), reference.tree())
+                self.assertEqual(reader.entries[reader.lookup("link-0")][2], KIND_UNRESOLVED_LINK)
+                self.assertEqual(reader.read("link-1"), b"value")
+
+    def test_link_to_an_ancestor_reuses_its_child_range(self):
+        first = [("alias", "sym", "nested/back"), ("value", "file", b"value")]
+        second = [("nested/back", "sym", "..")]
+        reference = IndexedReader(self.index(first + second))
+        inputs = self.index(first), self.index(second)
+        for order in (inputs, inputs[::-1]):
+            with self.subTest(order=order):
+                result, merged = self.merge(*order)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reader = IndexedReader(merged)
+                self.assertEqual(reader.magic, MAGIC)
+                self.assertEqual(reader.entries, reference.entries)
+                self.assertEqual(reader.entries[reader.lookup("alias")][4:], reader.entries[0][4:])
+                self.assertEqual(reader.read("alias/nested/back/value"), b"value")
+
     def test_unresolved_links_with_different_destinations_disagree(self):
         first = self.index([("dir/link", "sym", "first")])
         second = self.index([("dir/link", "sym", "second")])
