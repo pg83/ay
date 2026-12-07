@@ -317,10 +317,16 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 
 	mf.applyDistbuildOptions(fs, rootYaConf, makeYaConf)
 
-	hOS, hISA := resolvePlatform(mf.hostPlat)
+	hostSpec := mf.hostPlat
+	if hostSpec == "" && mf.dist {
+		// Stock ya uses a Linux x86_64 execution host for distributed builds.
+		hostSpec = "default-linux-x86_64"
+	}
+
+	hOS, hISA := resolvePlatform(hostSpec)
 	targetSpec := mf.targetPlat
 
-	if targetSpec == "" {
+	if targetSpec == "" && !mf.dist {
 		targetSpec = string(makePlatformID(hOS, hISA))
 	}
 
@@ -712,11 +718,13 @@ configuration flags:
   --xbuild <value>              Build type <value> (overrides -r/-d).
   --musl                        MUSL=yes.
   --build <value>               Build type <value>, as --xbuild.
-  --target-platform <id>        Target platform id (default: <host>).
+  --target-platform <id>        Target platform id (default: host platform,
+                                or local platform with --dist).
   --target-platform-build-type T  Target build type; overrides --build.
   --target-platform-flag KEY=V  Target-axis -D flag (repeatable).
   --target-platform-tests       Generate test nodes, as -t.
-  --host-platform <id>          Host platform id (default: <host>).
+  --host-platform <id>          Host platform id (default: local platform,
+                                or default-linux-x86_64 with --dist).
   --host-build-type <value>     Host build type (default: release).
   -D, --define KEY=VALUE        Global build flag (repeatable).
   --host-platform-flag KEY=V    Host-axis -D flag (repeatable).

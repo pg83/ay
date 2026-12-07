@@ -39,6 +39,21 @@ class SourceRootDiagnosticsTest(MakeTest):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("e2e_unknown", result.stderr.lower())
 
+    def test_distbuild_host_default_is_independent_of_the_target_and_local_host(self):
+        env = {"AY_CHAOS": "host-os=linux host-arch=e2e_unknown"}
+        cross = "--target-platform=default-linux-aarch64"
+        result = self.make("--dist", cross, dump_graph=False, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for flags in (
+            (cross,),
+            ("--dist",),
+            ("--dist", cross, "--host-platform=default-linux-e2e_unknown"),
+        ):
+            with self.subTest(flags=flags):
+                result = self.make(*flags, dump_graph=False, env=env)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("e2e_unknown", result.stderr.lower())
+
     def test_cached_data_read_errors_are_reported(self):
         self.write("ya.make", f"EXECTEST()\nDATA(arcadia/{PROJECT}/value.txt)\nRUN(echo answer)\nEND()\n")
         self.write("value.txt", "42\n")

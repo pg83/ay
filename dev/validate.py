@@ -38,16 +38,28 @@ def slug(value: str) -> str:
 
 def load_config() -> list[dict]:
     with CONFIG_PATH.open(encoding="utf-8") as stream:
-        cases = json.load(stream)
-    for case in cases:
-        command = case.get("command", [])
-        for flag in ("--target-platform", "--host-platform"):
-            if not any(token == flag or token.startswith(flag + "=") for token in command):
-                raise SystemExit(
-                    f"config.json: case {case.get('id')!r} is missing {flag}; "
-                    "both platforms must be pinned"
-                )
-    return cases
+        return json.load(stream)
+
+
+def check_platform_options(case: dict) -> None:
+    command = case.get("command", [])
+    target_pinned = False
+    for index, token in enumerate(command):
+        if token == "--":
+            break
+        option, equals, value = token.partition("=")
+        if option not in ("--target-platform", "--host-platform"):
+            continue
+        if not equals:
+            value = command[index + 1] if index + 1 < len(command) else ""
+        if not value.strip() or value.startswith("-"):
+            raise SystemExit(f"config.json: case {case['id']!r} needs a value for {option}")
+        if option == "--target-platform":
+            target_pinned = True
+    # Provisioned commands may leave the execution host to ya's local or
+    # distributed default. The recorded target and any host override are replayed as-is.
+    if not target_pinned:
+        raise SystemExit(f"config.json: case {case['id']!r} is missing --target-platform")
 
 
 def parse_arguments(case_ids: set[str]) -> tuple[bool, str | None, list[str], Path | None]:
@@ -96,6 +108,9 @@ def main() -> int:
     cases = load_config()
     by_id = {case["id"]: case for case in cases}
     warm, cache_option, selected, out_dir = parse_arguments(set(by_id))
+    if not warm:
+        for case in ([by_id[case_id] for case_id in selected] if selected else cases):
+            check_platform_options(case)
 
     configured_build_root = os.environ.get("AY_BUILD_ROOT")
     if configured_build_root:

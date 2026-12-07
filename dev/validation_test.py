@@ -70,8 +70,13 @@ class ValidationCLITest(unittest.TestCase):
     def test_malformed_platform_options_are_checked_for_requested_cases(self):
         good, bad = self.cases[:2]
         self.cases = [good, bad]
+        good["command"] = [
+            "ya", "make", "--target-platform=default-linux-aarch64",
+            "--host-platform=default-linux-x86_64", good["target"],
+        ]
         for options, message in (
             (["--target-platform=default-linux-aarch64", "--host-platform="], "value for --host-platform"),
+            (["--target-platform=default-linux-aarch64", "--host-platform", "--sandboxing"], "value for --host-platform"),
             (["--target-platform", "--sandboxing"], "value for --target-platform"),
             (["--target-platform="], "value for --target-platform"),
             (["--host-platform=default-linux-x86_64"], "missing --target-platform"),

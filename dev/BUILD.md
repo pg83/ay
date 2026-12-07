@@ -73,6 +73,13 @@ every XFAIL case, its matched/our-only/reference-only counts, and the final
 OK/XFAIL/FAIL totals; a successful gate therefore cannot hide accepted
 differences behind a bare green stamp.
 
+`dev/validate.py [case-id ...]` requires an explicit `--target-platform` for
+the cases it validates. The stand replays each case's recorded command and
+environment. In the absence of a host override, stock ya uses Linux x86_64 for
+`--dist` and the running platform for ordinary builds, including cross
+compilation. To reproduce an ordinary reference across hosts, include
+`--host-platform` when provisioning it.
+
 Each case also retains the complete differing normalized nodes in
 `ours.only.jsonl` and `ref.only.jsonl`, alongside the bounded `diff-sample.txt`.
 These files are streamed during the parity count, so diagnosing a mismatch

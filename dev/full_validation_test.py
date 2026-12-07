@@ -242,7 +242,7 @@ exec(compile(stand.read_bytes(), str(stand), "exec"))
 """)
         self.command = [
             "ya", "make", "-G", "-j", "0", "--dist", "--sandboxing", "--output-only-tests",
-            "--host-platform", "default-linux-x86_64", "--target-platform", "default-linux-x86_64",
+            "--target-platform", "default-linux-x86_64",
             "pkg/left", "pkg/right",
         ]
         stock = stock_graph()
@@ -330,7 +330,7 @@ print(json.dumps(graphs[os.environ["FIXTURE_GRAPH"]]))
             ["python3", self.root / "dev/validate.py", *args], cwd=self.root,
             capture_output=True, text=True, timeout=120,
             env={**os.environ, "AY_BUILD_ROOT": str(self.root / ".cli"),
-                 "AY_BUILD_CACHE_DIR": str(self.root / ".build")},
+                 "AY_BUILD_CACHE_DIR": str(self.root / ".cli")},
         )
 
     def test_public_cli_replays_recorded_commands(self):
@@ -445,6 +445,9 @@ print(json.dumps({stock!r}))
         self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
         self.assertIn("[legacy_merge] OK (byte-exact)", cli.stdout)
         self.assertIn("[combined_ok] canonical result parity: matched=3", cli.stdout)
+        red_cli = self.cli("combined_red")
+        self.assertEqual(red_cli.returncode, 1, red_cli.stdout + red_cli.stderr)
+        self.assertIn("[combined_red] FAIL (canonical results differ)", red_cli.stdout)
 
     def test_full_merge_requires_a_pinned_raw_archive(self):
         for key, value in (("graph_url", None), ("graph_sha256", None), ("graph_sha256", "-")):
