@@ -17,6 +17,7 @@ type PyPackItem struct {
 	dest string
 	arg  string
 	path VFS
+	src  PySrc
 }
 
 func (e *EmitContext) pyStaticPacks() bool {
@@ -65,6 +66,7 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 			dest: "py/" + strings.ReplaceAll(module, ".", "/") + ".py",
 			arg:  arg,
 			path: ps.Path,
+			src:  ps,
 		})
 	}
 
@@ -267,4 +269,76 @@ func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool
 	}
 
 	return true
+}
+
+func (e *EmitContext) emitPyAssertRewrite(group int) {
+	if e.d.usePython2 {
+		return
+	}
+
+	env := Environment{s: &e.frame.ifEnv}
+
+	if env.string(internEnvSTR(strPybuildNoPyc)) != "" || env.string(envExternalPyFiles) != "" ||
+		env.string(envYaIdeVenv) != "" || env.string(envPy3AssertRewrite) == "no" {
+		return
+	}
+
+	items := e.pyPackItems(group, func(ps PySrc) bool {
+		module := strings.ReplaceAll(strings.TrimSuffix(ps.Module.sharedString(), ".py"), ".", "/")
+
+		return (ps.Kind == pySourcePlain || ps.Kind == pySourceGenerated) && strings.HasPrefix(module, "__tests__/")
+	})
+
+	if len(items) == 0 {
+		return
+	}
+
+	if e.d.pyYapycSuffix == "" {
+		e.d.pyYapycSuffix = pySrcYapycSuffix(e.instance.Path.relString())
+	}
+
+	var entries []PyGenResEntry
+
+	for _, items := range pyPackGroups(items, e.pyPackGroupSize()) {
+		args := make([]ANY, 0, 3+3*len(items))
+
+		args = append(args, strSrcx.any())
+
+		for _, item := range items {
+			args = append(args, internAny(item.srcx))
+		}
+
+		args = append(args, strSrc.any())
+
+		for _, item := range items {
+			args = append(args, item.path.any())
+		}
+
+		args = append(args, kwOUT.any())
+
+		for _, item := range items {
+			out := e.pyCompiledOut(item.src, ".yapyc3ar")
+			token := item.src.Token.string()
+
+			if item.src.Kind == pySourceGenerated {
+				token = "${BINDIR}/" + trimModulePrefix(item.src.Path.relString(), e.instance.Path.relString())
+			}
+
+			if strings.Contains(token, "/") {
+				token += "." + e.d.pyYapycSuffix
+			}
+
+			args = append(args, out.any())
+			entries = append(entries, PyGenResEntry{token: token + ".yapyc3ar", key: item.src.Module, rewrite: true, path: out})
+		}
+
+		e.emitConfCommand(strPy3AssertRewrite, args)
+	}
+
+	for len(entries) > 0 {
+		n := min(len(entries), 1024)
+
+		e.packResources(ResourcePack{DontCompress: true, Tag: e.d.unit.HashTag, Items: e.pyGenResourceItems(entries[:n])})
+		entries = entries[n:]
+	}
 }

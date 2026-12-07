@@ -257,6 +257,10 @@ func (e *EmitContext) collectPySource(ps PySrc) {
 }
 
 func (e *EmitContext) pyYapycOutFor(ps PySrc) VFS {
+	return e.pyCompiledOut(ps, e.pyYapycExt())
+}
+
+func (e *EmitContext) pyCompiledOut(ps PySrc, ext string) VFS {
 	if ps.Kind == pySourceProto {
 		rel := ps.Path.relString()
 		token := strings.TrimPrefix(ps.Token.string(), "${ARCADIA_BUILD_ROOT}/")
@@ -266,17 +270,17 @@ func (e *EmitContext) pyYapycOutFor(ps PySrc) VFS {
 				e.d.pyYapycSuffix = pySrcYapycSuffix(e.instance.Path.relString())
 			}
 
-			return build(rel, ".", e.d.pyYapycSuffix, e.pyYapycExt())
+			return build(rel, ".", e.d.pyYapycSuffix, ext)
 		}
 
-		return build(rel, e.pyYapycExt())
+		return build(rel, ext)
 	}
 
 	module := e.instance.Path.relString()
 	srcRel := ps.Token.string()
 
 	if rooted, ok := moduleRootedVFS(module, srcRel); ok {
-		suffix := e.pyYapycExt()
+		suffix := ext
 
 		if strings.Contains(srcRel, "/") {
 			return build(rooted.relString(), ".", e.d.pyYapycSuffix, suffix)
@@ -292,10 +296,10 @@ func (e *EmitContext) pyYapycOutFor(ps PySrc) VFS {
 	}
 
 	if ps.Kind == pySourceGenerated || strings.Contains(srcRel, "/") {
-		return pyYapycPath(module, srcRel, clean, ".", e.d.pyYapycSuffix, e.pyYapycExt())
+		return pyYapycPath(module, srcRel, clean, ".", e.d.pyYapycSuffix, ext)
 	}
 
-	return pyYapycPath(module, srcRel, clean, e.pyYapycExt())
+	return pyYapycPath(module, srcRel, clean, ext)
 }
 
 func pyYapycPath(module, src string, clean bool, suffix ...string) VFS {
@@ -581,6 +585,8 @@ func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup) {
 	namespaceEnabled := !d.pyNamespacePython2 && !d.noExtendedPySearch &&
 		!strings.HasPrefix(instance.Path.relString(), "contrib/python") &&
 		!strings.HasPrefix(instance.Path.relString(), "contrib/tools/python3")
+
+	e.emitPyAssertRewrite(gi)
 
 	if e.pyStaticPacks() {
 		var records []string
@@ -902,10 +908,11 @@ func (e *EmitContext) emitPyRegistration(registration PyRegistration) {
 }
 
 type PyGenResEntry struct {
-	token string
-	key   STR
-	yapyc bool
-	path  VFS
+	token   string
+	key     STR
+	yapyc   bool
+	rewrite bool
+	path    VFS
 }
 
 func (e *EmitContext) pyResourceCommand(value string) STR {
@@ -995,6 +1002,10 @@ func (e *EmitContext) pyGenResourceItems(entries []PyGenResEntry) []ResourceItem
 
 		if en.yapyc {
 			buf = append(buf, ".yapyc3"...)
+		}
+
+		if en.rewrite {
+			buf = append(buf, ".yapyc3ar"...)
 		}
 
 		key := bytesString(buf[keyStart:])

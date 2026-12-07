@@ -4691,6 +4691,16 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		d.test.testFiles = append(d.test.testFiles, args...)
 
+		testBin := envPy3testBin
+
+		if d.usePython2 {
+			testBin = envPytestBin
+		}
+
+		if env.string(testBin) == "no" {
+			break
+		}
+
 		before := len(d.pySrcGroups)
 
 		applyInlinePySrcs(fs, modulePath, append([]ANY{kwNAMESPACE.any(), strTests.any()}, args...), d, env, onWarn)

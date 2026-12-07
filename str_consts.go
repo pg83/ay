@@ -772,6 +772,7 @@ var (
 	strProtocOutDir                                                                          = internStr("--protoc-out-dir")
 	strProtocTransitiveHeaders                                                               = internStr("PROTOC_TRANSITIVE_HEADERS")
 	strPy                                                                                    = internStr(".py")
+	strPy3AssertRewrite                                                                      = internStr("_PY3_ASSERT_REWRITE")
 	strPy3CppRos                                                                             = internStr("PY3_CPP_ROS")
 	strPy3CppRos2                                                                            = internStr("py3_cpp_ros")
 	strPy3CppRosGlobal                                                                       = internStr("py3_cpp_ros_global")
