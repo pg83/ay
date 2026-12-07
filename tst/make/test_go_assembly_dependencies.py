@@ -2,6 +2,30 @@ from tst.make.lib import MakeTest
 
 
 class GoAssemblyDependenciesTest(MakeTest):
+    def test_symabis_uses_the_configured_go_package(self):
+        cases = (
+            ("program", "GO_PROGRAM(answer)", "answer", "main", "", "main", []),
+            ("named", "GO_LIBRARY(answer)", "answer.a", "main",
+             "GO_PACKAGE_NAME(main)\nGO_ASM_FLAGS(-D ASM_TEST)\n", "main", ["-D", "ASM_TEST"]),
+            ("ordinary", "GO_LIBRARY(answer)", "answer.a", "answer", "",
+             f"a.yandex-team.ru/{self.project_name}/ordinary", []),
+        )
+        self.write("ya.make", "RECURSE(program named ordinary)\n")
+        for directory, module, _, package, settings, _, _ in cases:
+            self.write(f"{directory}/ya.make", f"{module}\n{settings}SRCS(answer.go answer.s)\nEND()\n")
+            self.write(f"{directory}/answer.go", f"package {package}\nfunc answerAsm()\nfunc main() {{ answerAsm() }}\n")
+            self.write(f"{directory}/answer.s", "TEXT ·answerAsm(SB),$0-0\n    RET\n")
+
+        graph = self.graph()
+        for directory, _, output, _, _, import_path, asm_flags in cases:
+            with self.subTest(directory=directory):
+                symabis = self.node(graph, f"{directory}/gen.symabis")
+                args = self.normalized_args(symabis, "-gensymabis")
+                self.assertEqual(args[args.index("GOARCH_amd64") + 1:args.index("-gensymabis")], ["-p", import_path, *asm_flags])
+                link = self.node(graph, f"{directory}/{output}")
+                args = self.normalized_args(link, "++asm-flags")
+                self.assertEqual(args[args.index("++asm-flags") + 1:args.index("++compile-flags")], asm_flags)
+
     def test_links_keep_their_assembly_producers_when_idle_results_are_stripped(self):
         project = self.project_name
         self.write("ya.make", "RECURSE(standalone library library/gotest)\n")
