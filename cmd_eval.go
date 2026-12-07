@@ -5,6 +5,11 @@ import (
 	"strings"
 )
 
+var cmdIfSignature = ConfMacroSignature{
+	keywords:   []ConfKeyword{{name: kwTHEN, kind: confKeywordArray}, {name: kwELSE, kind: confKeywordArray}},
+	positional: []STR{kwCOND},
+}
+
 type CmdInput struct {
 	path VFS
 	text bool
@@ -53,6 +58,7 @@ type CmdEval struct {
 	cmds      []Cmd
 	cmdEnv    EnvVars
 	envDone   bool
+	scalar    bool
 	cwd       ANY
 	stdout    VFS
 	inputDir  string
@@ -169,6 +175,10 @@ func (ev *CmdEval) termWords(t CmdTerm, out []ANY) []ANY {
 }
 
 func (ev *CmdEval) callWords(call *CmdCall, out []ANY) []ANY {
+	if call.name == kwIF {
+		return ev.ifWords(call, out)
+	}
+
 	program := ev.e.instance.Platform.conf.program
 	command := program.commands[call.name.string()]
 	macro := program.macros[call.name]
@@ -361,7 +371,13 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 }
 
 func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
+	scalar := ev.scalar
+
+	defer func() { ev.scalar = scalar }()
+
 	if len(arg) == 1 {
+		ev.scalar = false
+
 		return ev.termWords(arg[0], out)
 	}
 
@@ -369,6 +385,8 @@ func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
 
 	text := buf[:0]
 	mark := len(out)
+
+	ev.scalar = true
 
 	for _, t := range arg {
 		out = ev.termWords(t, out)
@@ -413,165 +431,254 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 	out = ev.termWords(x.body, out)
 
 	for i := len(x.mods) - 1; i >= 0; i-- {
-		mod := &x.mods[i]
-		words := out[mark:]
-
-		switch mod.fn {
-		case cmdFnInput:
-			text := false
-
-			switch len(mod.args) {
-			case 0:
-			case 1:
-				if ev.modText(mod.args[0]) != "TEXT" {
-					ev.unsupported("an input context other than TEXT")
-				}
-
-				text = true
-			default:
-				throwFmt("%s: modifier input expects at most a context", ev.name.string())
-			}
-
-			for j, w := range words {
-				path := ev.inputPath(w)
-
-				ev.addInput(CmdInput{path: path, text: text})
-				words[j] = path.any()
-			}
-		case cmdFnOutput:
-			for j, w := range words {
-				words[j] = ev.addOutput(w).any()
-			}
-		case cmdFnTool:
-			for j, w := range words {
-				ref, binary := ev.e.tool(internArg(w.string()))
-
-				ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
-				words[j] = binary.any()
-			}
-		case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir:
-			for j, w := range words {
-				k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
-
-				if k < 0 {
-					throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
-				}
-
-				o := &ev.outputs[k]
-
-				switch mod.fn {
-				case cmdFnGlobal:
-					o.global = true
-				case cmdFnNoAutoSrc:
-					o.noauto = true
-				case cmdFnNoRel:
-					o.noRel = true
-				default:
-					o.toBinDir = true
-				}
-
-				o.path = ev.outputPath(*o)
-				words[j] = o.path.any()
-			}
-		case cmdFnCwd:
-			if w, ok := ev.single(mod.fn, words); ok {
-				ev.cwd = cwdANY(ev.writerText(w))
-			}
-
-			out = out[:mark]
-		case cmdFnAsStdout:
-			if w, ok := ev.single(mod.fn, words); ok {
-				path := w.vfs()
-
-				if path == 0 {
-					ev.unsupported("stdout to a value that is not a path")
-				}
-
-				ev.stdout = path
-			}
-
-			out = out[:mark]
-		case cmdFnPrnOnlyRoot:
-			for j, w := range words {
-				words[j] = ev.rootOf(w).any()
-			}
-		case cmdFnSuf:
-			if len(mod.args) != 1 {
-				throwFmt("%s: modifier suf expects a suffix", ev.name.string())
-			}
-
-			suffix := ev.modText(mod.args[0])
-
-			for j, w := range words {
-				words[j] = internAny(w.string() + suffix)
-			}
-		case cmdFnCutPath:
-			for j, w := range words {
-				s := w.string()
-
-				words[j] = internAny(s[strings.LastIndexByte(s, '/')+1:])
-			}
-		case cmdFnCutExt, cmdFnCutAllExt:
-			for j, w := range words {
-				words[j] = internAny(cmdCutExt(w.string(), mod.fn == cmdFnCutAllExt))
-			}
-		case cmdFnLastExt:
-			for j, w := range words {
-				words[j] = internAny(cmdLastExt(w.string()))
-			}
-		case cmdFnExtFilter:
-			if len(mod.args) != 1 {
-				throwFmt("%s: modifier ext expects an extension", ev.name.string())
-			}
-
-			ext := ev.modText(mod.args[0])
-			kept := words[:0]
-
-			for _, w := range words {
-				if strings.HasSuffix(w.string(), ext) {
-					kept = append(kept, w)
-				}
-			}
-
-			out = out[:mark+len(kept)]
-		case cmdFnHide:
-			out = out[:mark]
-		case cmdFnKeyValue:
-			ev.setKV(words)
-
-			out = out[:mark]
-		case cmdFnSetEnv:
-			for _, w := range words {
-				ev.setEnv(ev.writerText(w))
-			}
-
-			out = out[:mark]
-		case cmdFnPre:
-			if len(mod.args) != 1 {
-				throwFmt("%s: modifier pre expects a prefix", ev.name.string())
-			}
-
-			prefix := ev.modText(mod.args[0])
-
-			for j, w := range words {
-				words[j] = internV(prefix, w.string()).any()
-			}
-		case cmdFnRootRel:
-			for j, w := range words {
-				path := w.vfs()
-
-				if path == 0 {
-					ev.unsupported("rootrel of a value that is not a path")
-				}
-
-				words[j] = path.rel().any()
-			}
-		default:
-			ev.unsupported("modifier " + mod.fn.name())
-		}
+		out = ev.applyMod(&x.mods[i], out, mark)
 	}
 
 	return out
+}
+
+func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
+	words := out[mark:]
+
+	switch mod.fn {
+	case cmdFnInput:
+		text := false
+
+		switch len(mod.args) {
+		case 0:
+		case 1:
+			if ev.modText(mod.args[0]) != "TEXT" {
+				ev.unsupported("an input context other than TEXT")
+			}
+
+			text = true
+		default:
+			throwFmt("%s: modifier input expects at most a context", ev.name.string())
+		}
+
+		for j, w := range words {
+			path := ev.inputPath(w)
+
+			ev.addInput(CmdInput{path: path, text: text})
+			words[j] = path.any()
+		}
+	case cmdFnOutput:
+		for j, w := range words {
+			words[j] = ev.addOutput(w).any()
+		}
+	case cmdFnTool:
+		for j, w := range words {
+			ref, binary := ev.e.tool(internArg(w.string()))
+
+			ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
+			words[j] = binary.any()
+		}
+	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir:
+		for j, w := range words {
+			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
+
+			if k < 0 {
+				throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
+			}
+
+			o := &ev.outputs[k]
+
+			switch mod.fn {
+			case cmdFnGlobal:
+				o.global = true
+			case cmdFnNoAutoSrc:
+				o.noauto = true
+			case cmdFnNoRel:
+				o.noRel = true
+			default:
+				o.toBinDir = true
+			}
+
+			o.path = ev.outputPath(*o)
+			words[j] = o.path.any()
+		}
+	case cmdFnCwd:
+		if w, ok := ev.single(mod.fn, words); ok {
+			ev.cwd = cwdANY(ev.writerText(w))
+		}
+
+		out = out[:mark]
+	case cmdFnAsStdout:
+		if w, ok := ev.single(mod.fn, words); ok {
+			path := w.vfs()
+
+			if path == 0 {
+				ev.unsupported("stdout to a value that is not a path")
+			}
+
+			ev.stdout = path
+		}
+
+		out = out[:mark]
+	case cmdFnPrnOnlyRoot:
+		for j, w := range words {
+			words[j] = ev.rootOf(w).any()
+		}
+	case cmdFnSuf:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier suf expects a suffix", ev.name.string())
+		}
+
+		suffix := ev.modText(mod.args[0])
+
+		for j, w := range words {
+			words[j] = internAny(w.string() + suffix)
+		}
+	case cmdFnCutPath:
+		for j, w := range words {
+			s := w.string()
+
+			words[j] = internAny(s[strings.LastIndexByte(s, '/')+1:])
+		}
+	case cmdFnCutExt, cmdFnCutAllExt:
+		for j, w := range words {
+			words[j] = internAny(cmdCutExt(w.string(), mod.fn == cmdFnCutAllExt))
+		}
+	case cmdFnLastExt:
+		for j, w := range words {
+			words[j] = internAny(cmdLastExt(w.string()))
+		}
+	case cmdFnExtFilter:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier ext expects an extension", ev.name.string())
+		}
+
+		ext := ev.modText(mod.args[0])
+		kept := words[:0]
+
+		for _, w := range words {
+			if strings.HasSuffix(w.string(), ext) {
+				kept = append(kept, w)
+			}
+		}
+
+		out = out[:mark+len(kept)]
+	case cmdFnHide:
+		out = out[:mark]
+	case cmdFnKeyValue:
+		ev.setKV(words)
+
+		out = out[:mark]
+	case cmdFnSetEnv:
+		for _, w := range words {
+			ev.setEnv(ev.writerText(w))
+		}
+
+		out = out[:mark]
+	case cmdFnPre:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier pre expects a prefix", ev.name.string())
+		}
+
+		prefix := ev.modText(mod.args[0])
+
+		for j, w := range words {
+			words[j] = internV(prefix, w.string()).any()
+		}
+	case cmdFnRootRel:
+		for j, w := range words {
+			path := w.vfs()
+
+			if path == 0 {
+				ev.unsupported("rootrel of a value that is not a path")
+			}
+
+			words[j] = path.rel().any()
+		}
+	default:
+		ev.unsupported("modifier " + mod.fn.name())
+	}
+
+	return out
+}
+
+func (ev *CmdEval) ifWords(call *CmdCall, out []ANY) []ANY {
+	scope := ev.bindCall(call, &cmdIfSignature)
+	cond := scope.params[2].args
+
+	if len(cond) != 1 || len(cond[0]) != 1 {
+		throwFmt("%s: Bad condition shape", ev.name.string())
+	}
+
+	branch := scope.params[0].args
+
+	if !ev.condition(cond[0][0]) {
+		branch = scope.params[1].args
+	}
+
+	if ev.scalar && len(branch) != 1 {
+		throwFmt("%s: unexpected multiargument evaluation", ev.name.string())
+	}
+
+	for _, arg := range branch {
+		out = ev.renderArg(arg, out)
+	}
+
+	return out
+}
+
+func (ev *CmdEval) condition(t CmdTerm) bool {
+	if t.kind != cmdTermXfm {
+		throwFmt("%s: boolean condition expected", ev.name.string())
+	}
+
+	x := t.xfm
+
+	var words []ANY
+
+	if body := x.body; body.kind == cmdTermVar && !ev.defined(body) {
+		words = append(words, internStr("${"+body.name.string()+"}").any())
+	} else {
+		words = ev.termWords(body, words)
+	}
+
+	isBool, value := false, false
+
+	for i := len(x.mods) - 1; i >= 0; i-- {
+		mod := &x.mods[i]
+
+		switch {
+		case mod.fn == cmdFnParseBool && !isBool && len(words) == 1:
+			isBool, value = true, stringIsTruthy(words[0].string())
+		case mod.fn == cmdFnEmpty && !isBool:
+			isBool, value = true, len(words) == 0 || len(words) == 1 && x.body.kind == cmdTermText && words[0].string() == ""
+		case mod.fn == cmdFnNot && isBool:
+			value = !value
+		case mod.fn == cmdFnParseBool || mod.fn == cmdFnEmpty || mod.fn == cmdFnNot || isBool:
+			throwFmt("%s: bad argument of modifier %s in a condition", ev.name.string(), mod.fn.name())
+		default:
+			words = ev.applyMod(mod, words, 0)
+		}
+	}
+
+	if !isBool {
+		throwFmt("%s: boolean condition expected", ev.name.string())
+	}
+
+	return value
+}
+
+func (ev *CmdEval) defined(t CmdTerm) bool {
+	for s := ev.scope; s >= 0; s = ev.scopes[s].base {
+		for i := range ev.scopes[s].params {
+			if ev.scopes[s].params[i].name == t.name {
+				return true
+			}
+		}
+	}
+
+	if _, ok := ev.local(t.name); ok {
+		return true
+	}
+
+	kind, _ := ev.vars.s.lookup(t.env)
+
+	return kind != envAbsent
 }
 
 func (ev *CmdEval) single(fn CmdFunc, words []ANY) (ANY, bool) {

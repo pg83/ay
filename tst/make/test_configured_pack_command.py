@@ -110,3 +110,23 @@ class ConfiguredPackCommandTest(MakeTest):
         self.assertIn(stem + ".e2e", outputs)
         self.assertIn(stem + ".log", outputs)
         self.assertIn("$(S)/build/scripts/tared_protoc.py", [graph_path(i) for i in node["inputs"]])
+
+    def test_if_selects_a_branch(self):
+        self.write("ya.make", (
+            "PY3_LIBRARY()\nENABLE(E2E_ON)\nDISABLE(E2E_OFF)\nSET(E2E_LIST a b)\n"
+            "PY_SRCS(TOP_LEVEL answer.py)\nEND()\n"
+        ))
+        self.edit_command(('${tool:"tools/pyres_pack"} --output', (
+            '${tool:"tools/pyres_pack"} $IF(${parse_bool:E2E_ON} THEN --e2e-on $E2E_LIST ELSE --e2e-off)'
+            ' $IF(${parse_bool:E2E_OFF} THEN ${input:"build/scripts/tared_protoc.py"} ELSE --e2e-else)'
+            ' --e2e-mode=$IF(${parse_bool:E2E_OFF} THEN on ELSE off)'
+            ' $IF(${not;empty:E2E_LIST} THEN --e2e-list)'
+            ' $IF(${parse_bool:E2E_UNDEFINED} THEN --e2e-undefined)'
+            ' --output'
+        )))
+        node = self.pack()
+        args = node["cmds"][0]["cmd_args"]
+        self.assertEqual(args[1:args.index("--output")], [
+            "--e2e-on", "a", "b", "--e2e-else", "--e2e-mode=off", "--e2e-list", "--e2e-undefined",
+        ])
+        self.assertFalse(any(path.endswith("/build/scripts/tared_protoc.py") for path in node["inputs"]))
