@@ -6,7 +6,7 @@ import tarfile
 from pathlib import Path
 
 from tst.backends import ay_only
-from tst.make import test_target_selection
+from tst.make import test_ai_reference, test_target_selection
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
 
 
@@ -51,6 +51,22 @@ class IndexedTargetLinkSelectionTest(test_target_selection.TargetLinkSelectionTe
 
 
 class IndexedGraphTest(IndexedMakeTest):
+    test_directory_can_choose_a_dangling_symlink_as_its_witness = (
+        test_ai_reference.AIReferenceTests.test_directory_can_choose_a_dangling_symlink_as_its_witness
+    )
+
+    def test_explicit_dangling_ai_reference_is_missing(self):
+        self.write("ya.make", f"""\
+EXECTEST()
+RUN(python3 --version)
+AI_REFERENCE({PROJECT}/broken)
+END()
+""")
+        (self.project / "broken").symlink_to("missing")
+
+        result = self.make("-t", "--cache-tests", "-k")
+        self.assertIn(f"AI_REFERENCE: {PROJECT}/broken does not exist in Arcadia", result.stderr)
+
     def test_ai_reference_uses_file_links_and_only_follows_an_explicit_directory_link(self):
         self.write("ya.make", f"""\
 EXECTEST()
