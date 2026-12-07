@@ -10,6 +10,14 @@ from pathlib import Path
 
 import build
 
+from dev.validation_lib import (
+    FULL_GRAPH_PROJECTION,
+    LEGACY_GRAPH_PROJECTION,
+    graph_projection,
+    result_census_path,
+    validation_directory,
+)
+
 
 ROOT = Path(__file__).parent
 
@@ -617,6 +625,7 @@ def validation_resource(url, checksum):
 
 
 indexed_targets = {}
+graph_targets = {}
 reference_targets = {}
 
 
@@ -647,11 +656,10 @@ def validation_indexed(archive, resource, root_marker=None):
     return indexed_targets[resource]
 
 
-def validation_reference(archive, resource):
-    """The reference graph extracted (dev/graph.go), normalized and sorted once."""
-    if resource not in reference_targets:
+def validation_graph(archive, resource):
+    if resource not in graph_targets:
         graph = f"$(B)/validation/graphs/{resource}.json"
-        extracted = command(
+        graph_targets[resource] = command(
             name=f"validation_graph_{slug(resource)}",
             outputs=[graph],
             deps=[archive, ay_graph],
@@ -662,17 +670,34 @@ def validation_reference(archive, resource):
             descr="RG",
             color="blue",
         )
-        unsorted = f"$(B)/validation/reference/{resource}.unsorted"
-        output = f"$(B)/validation/reference/{resource}.norm.jsonl"
-        reference_targets[resource] = command(
-            name=f"validation_reference_{slug(resource)}",
-            outputs=[output],
+    return graph_targets[resource]
+
+
+def validation_reference(archive, resource, projection):
+    """The reference graph extracted (dev/graph.go), normalized and sorted once."""
+    key = (resource, projection)
+    if key not in reference_targets:
+        extracted = validation_graph(archive, resource)
+        directory = "$(B)/" + validation_directory("reference", projection)
+        unsorted = f"{directory}/{resource}.unsorted"
+        output = f"{directory}/{resource}.norm.jsonl"
+        outputs = [output]
+        name = f"validation_reference_{slug(resource)}"
+        options = ["--ref-graph"]
+        if projection == FULL_GRAPH_PROJECTION:
+            results = str(result_census_path(Path(output)))
+            outputs.append(results)
+            name = f"validation_{slug(projection)}_reference_{slug(resource)}"
+            options = ["--results-out", results]
+        reference_targets[key] = command(
+            name=name,
+            outputs=outputs,
             deps=[extracted, ay_normalize, ay_sort],
             cmd=[
-                mkdir("$(B)/validation/reference"),
+                mkdir(directory),
                 [
-                    ay_normalize.outputs[0], "--ref-graph", "--auto-streaming",
-                    "--in", graph, "--out", unsorted,
+                    ay_normalize.outputs[0], *options, "--auto-streaming",
+                    "--in", extracted.outputs[0], "--out", unsorted,
                 ],
                 [ay_sort.outputs[0], "--in", unsorted, "--out", output],
                 ["rm", "-f", unsorted],
@@ -680,7 +705,7 @@ def validation_reference(archive, resource):
             descr="RN",
             color="blue",
         )
-    return reference_targets[resource]
+    return reference_targets[key]
 
 
 validation_results = []
@@ -688,6 +713,7 @@ validation_gates = []
 validation_result_paths = []
 validation_gate_by_id = {}
 validation_inputs_by_id = {}
+legacy_merge_members = {member for case in validation_config for member in case.get("merge", [])}
 
 
 def validation_merged(case_id, members):
@@ -729,15 +755,21 @@ for case in validation_config:
     case_slug = slug(case_id)
     if case_id != case_slug:
         raise RuntimeError(f"validation case id must be path-safe: {case_id!r}")
+    projection = graph_projection(case)
     if "merge" in case:
         slice_indexed, reference = validation_merged(case_id, case["merge"])
     else:
         slice_archive = validation_resource(case["slice_url"], case.get("slice_sha256"))
         graph_archive = validation_resource(case["graph_url"], case.get("graph_sha256"))
         slice_indexed = validation_indexed(slice_archive, resource_id(case["slice_url"]), ".arcadia.root")
-        reference = validation_reference(graph_archive, resource_id(case["graph_url"]))
+        graph_resource = resource_id(case["graph_url"])
+        reference = validation_reference(graph_archive, graph_resource, projection)
     validation_inputs_by_id[case_id] = (slice_indexed, reference)
-    result_directory = f"$(B)/validation/cases/{case_id}"
+    if case_id in legacy_merge_members and projection == FULL_GRAPH_PROJECTION:
+        # A legacy merge still consumes the legacy projection of every member.
+        legacy_reference = validation_reference(graph_archive, graph_resource, LEGACY_GRAPH_PROJECTION)
+        validation_inputs_by_id[case_id] = (slice_indexed, legacy_reference)
+    result_directory = f"$(B)/{validation_directory('cases', projection)}/{case_id}"
     result_path = result_directory + "/result.json"
     encoded_spec = base64.urlsafe_b64encode(
         json.dumps(case, sort_keys=True, separators=(",", ":")).encode()
@@ -768,7 +800,7 @@ for case in validation_config:
         color="magenta",
     )
 
-    gate_stamp = f"$(B)/validation/gates/{case_id}.stamp"
+    gate_stamp = f"$(B)/{validation_directory('gates', projection)}/{case_id}.stamp"
     gate = command(
         name=f"validate_{case_slug}",
         inputs=[

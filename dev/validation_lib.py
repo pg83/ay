@@ -12,6 +12,26 @@ from pathlib import Path
 RESULT_SCHEMA = 1
 SUMMARY_SCHEMA = 1
 PASSING_STATUSES = frozenset({"OK", "XFAIL"})
+LEGACY_GRAPH_PROJECTION = "legacy"
+FULL_GRAPH_PROJECTION = "full-v1"
+
+
+def graph_projection(case: dict) -> str:
+    projection = case.get("graph_projection", LEGACY_GRAPH_PROJECTION)
+    if projection not in (LEGACY_GRAPH_PROJECTION, FULL_GRAPH_PROJECTION):
+        raise ValueError(f"{case['id']}: unsupported graph projection {projection!r}")
+    if projection == FULL_GRAPH_PROJECTION and "merge" in case:
+        raise ValueError(f"{case['id']}: full graph projection requires a raw reference archive")
+    return projection
+
+
+def validation_directory(kind: str, projection: str) -> str:
+    base = f"validation/{kind}"
+    return f"{base}/{projection}" if projection == FULL_GRAPH_PROJECTION else base
+
+
+def result_census_path(normalized: Path) -> Path:
+    return normalized.with_suffix(".results.jsonl")
 
 
 def write_json_atomic(path: str | os.PathLike[str], value: object) -> None:
@@ -52,6 +72,7 @@ def normalized_node_parity_counts(
     sample_limit: int = 40,
     sample_width: int = 1000,
     diff_directory: str | os.PathLike[str] | None = None,
+    diff_filenames: tuple[str, str] = ("ours.only.jsonl", "ref.only.jsonl"),
 ) -> tuple[dict[str, int], list[str]]:
     """Count sorted JSONL parity and optionally retain every differing node."""
     exact = left_only = right_only = left_total = right_total = 0
@@ -68,7 +89,7 @@ def normalized_node_parity_counts(
         left = streams.enter_context(open(left_path, encoding="utf-8"))
         right = streams.enter_context(open(right_path, encoding="utf-8"))
         if diff_directory is not None:
-            for prefix, name in (("- ", "ours.only.jsonl"), ("+ ", "ref.only.jsonl")):
+            for prefix, name in zip(("- ", "+ "), diff_filenames):
                 differences[prefix] = streams.enter_context(
                     (Path(diff_directory) / name).open("w", encoding="utf-8")
                 )
@@ -128,10 +149,12 @@ def format_result_lines(result: dict) -> list[str]:
     case = result["case"]
     status = result["status"]
     lines: list[str] = []
-    parity = result.get("parity")
-    if parity is not None:
+    for key, label in (("parity", "exact normalized-node"), ("result_parity", "canonical result")):
+        parity = result.get(key)
+        if parity is None:
+            continue
         lines.append(
-            f"[{case}] exact normalized-node parity: "
+            f"[{case}] {label} parity: "
             f"matched={parity['matched']} our_only={parity['our_only']} "
             f"ref_only={parity['ref_only']} our_total={parity['our_total']} "
             f"ref_total={parity['ref_total']}"

@@ -16,9 +16,12 @@ import time
 from pathlib import Path
 
 from validation_lib import (
+    FULL_GRAPH_PROJECTION,
     RESULT_SCHEMA,
     format_result_lines,
+    graph_projection,
     normalized_node_parity_counts,
+    result_census_path,
     write_json_atomic,
 )
 
@@ -66,6 +69,7 @@ class CaseRunner:
         self.normalize = normalize
         self.sort = sort
         self.spec = spec
+        self.full_projection = graph_projection(spec) == FULL_GRAPH_PROJECTION
         self.output = output
         self.timeout = timeout
         self.log = None
@@ -144,22 +148,50 @@ class CaseRunner:
                 if rc != 0:
                     return self.phase_failure("generate", rc, generation_seconds=generation_seconds)
 
+                normalize = [str(self.normalize), "--auto-streaming", "--in", str(our_raw), "--out", str(our_unsorted)]
+                our_results = result_census_path(our_sorted)
+                if self.full_projection:
+                    normalize.extend(["--results-out", str(our_results)])
+
                 commands = (
-                    ("normalize-our", [str(self.normalize), "--auto-streaming", "--in", str(our_raw), "--out", str(our_unsorted)]),
-                    ("sort-our", [str(self.sort), "--in", str(our_unsorted), "--out", str(our_sorted)]),
+                    ("normalize-our", normalize, our_raw),
+                    ("sort-our", [str(self.sort), "--in", str(our_unsorted), "--out", str(our_sorted)], our_unsorted),
                 )
-                for phase, command in commands:
+                for phase, command, consumed in commands:
                     rc, _ = self.run_command(command, cwd=work)
                     if rc != 0:
                         return self.phase_failure(phase, rc, generation_seconds=generation_seconds)
+                    consumed.unlink()
 
                 parity, sample = normalized_node_parity_counts(
                     our_sorted, reference, diff_directory=self.output,
                 )
-                exact = parity["our_only"] == 0 and parity["ref_only"] == 0
+                details = []
+                if parity["our_only"] or parity["ref_only"]:
+                    details.append("normalized graphs differ")
+
+                result_counts = {}
+                if self.full_projection:
+                    try:
+                        result_parity, result_sample = normalized_node_parity_counts(
+                            our_results, result_census_path(reference), diff_directory=self.output,
+                            diff_filenames=("ours.results.only.jsonl", "ref.results.only.jsonl"),
+                        )
+                    except OSError as error:
+                        log.write(f"cannot compare canonical results: {error}\n")
+                        return self.phase_failure(
+                            "compare-results", 1, parity=parity, generation_seconds=generation_seconds,
+                            detail="cannot compare canonical results",
+                        )
+                    result_counts["result_parity"] = result_parity
+                    if result_parity["our_only"] or result_parity["ref_only"]:
+                        details.append("canonical results differ")
+                        sample += ["Canonical result differences", *result_sample]
+
+                exact = not details
                 xfail = self.spec.get("xfail", False)
                 status = "OK" if exact else ("XFAIL" if xfail in (True, "auto") else "FAIL")
-                detail = "byte-exact" if exact else "normalized graphs differ"
+                detail = " and ".join(details) if details else "byte-exact"
 
                 budget = self.spec.get("budget")
                 if budget is not None and generation_seconds > 1.2 * float(budget):
@@ -186,6 +218,7 @@ class CaseRunner:
                     "slice_resource": resource_id(self.spec["slice_url"]) if "merge" not in self.spec else self.spec["id"],
                     "graph_resource": resource_id(self.spec["graph_url"]) if "merge" not in self.spec else self.spec["id"],
                     "parity": parity,
+                    **result_counts,
                 }
 
 

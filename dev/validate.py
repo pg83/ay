@@ -15,7 +15,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from validation_lib import format_result_lines, read_result, read_summary
+from validation_lib import (
+    format_result_lines,
+    graph_projection,
+    read_result,
+    read_summary,
+    validation_directory,
+)
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -125,7 +131,10 @@ def main() -> int:
 
     if selected:
         results = [
-            read_result(build_root / "validation" / "cases" / case_id / "result.json")
+            read_result(
+                build_root / validation_directory("cases", graph_projection(by_id[case_id]))
+                / case_id / "result.json"
+            )
             for case_id in selected
         ]
     else:

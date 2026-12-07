@@ -54,6 +54,11 @@ import subprocess
 import sys
 import tarfile
 
+if __package__:
+    from .validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION
+else:
+    from validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION
+
 ROOT_MARKERS = (".arcadia.root", "ya", "ya.conf")
 # The distbs PY3_LIBRARY embeds its option definitions in stock ya. ay reads
 # BuildMethodOptions from the module's source, which the trace may never see.
@@ -782,6 +787,8 @@ def main():
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"))
     ap.add_argument("--remote", default=None, help="provenance remote (default: git origin / arcadia)")
     ap.add_argument("--xfail", default="auto", help="gating mode for this case (false|true|auto)")
+    ap.add_argument("--graph-projection", choices=(LEGACY_GRAPH_PROJECTION, FULL_GRAPH_PROJECTION),
+                    help="record the graph projection used by validation")
     ap.add_argument("--env-from", default=None,
                     help="cut with the env of this existing case and record it in the new one")
     ap.usage = "provision.py (--mount TREE | --url ZIP) --workspace W [opts] -- ya make <flags> <target>"
@@ -891,6 +898,8 @@ def main():
 
     if CASE_ENV:
         entry["env"] = dict(sorted(CASE_ENV.items()))
+    if args.graph_projection is not None:
+        entry["graph_projection"] = args.graph_projection
 
     with open(os.path.join(ws, "meta.json"), "w") as f:
         json.dump(entry, f, indent=2)

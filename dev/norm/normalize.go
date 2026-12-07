@@ -18,8 +18,9 @@ import (
 	json "github.com/goccy/go-json"
 )
 
-const usage = `usage: normalize --in <graph.json> [--out <file>] [--streaming|--auto-streaming] [--ref-graph]
+const usage = `usage: normalize --in <graph.json> [--out <file>] [--streaming|--auto-streaming] [--ref-graph|--results-out <file>]
   the closure of the graph's result roots as canonical JSON lines (unsorted)
+  --results-out also writes sorted canonical result UIDs, one line per entry
 `
 
 func main() {
@@ -123,7 +124,7 @@ func marshalCompact(v any) []byte {
 	return b
 }
 
-func seekToGraph(dec *json.Decoder, path string) {
+func seekToGraph(dec *json.Decoder, path string, result *[]NodeID) {
 	tok := throw2(dec.Token())
 
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
@@ -145,6 +146,12 @@ func seekToGraph(dec *json.Decoder, path string) {
 			}
 
 			return
+		}
+
+		if key == "result" {
+			throw(dec.Decode(result))
+
+			continue
 		}
 
 		var skip json.RawMessage
@@ -363,9 +370,10 @@ func loadGraph(path string) ([]*RawNode, []NodeID) {
 	defer func() { throw(f.Close()) }()
 
 	dec := json.NewDecoder(bufio.NewReaderSize(f, 1<<20))
+	var result []NodeID
 
 	dec.UseNumber()
-	seekToGraph(dec, path)
+	seekToGraph(dec, path, &result)
 
 	nodes := []*RawNode{}
 
@@ -376,7 +384,7 @@ func loadGraph(path string) ([]*RawNode, []NodeID) {
 		nodes = append(nodes, node)
 	}
 
-	return nodes, readGraphResult(dec, path)
+	return nodes, readGraphResult(dec, path, result)
 }
 
 type NodeSource struct {
@@ -439,9 +447,10 @@ func streamGraphFanout[R any](path string, workers int, process func(*RawNode) R
 	defer func() { throw(f.Close()) }()
 
 	dec := json.NewDecoder(bufio.NewReaderSize(f, 1<<20))
+	var result []NodeID
 
 	dec.UseNumber()
-	seekToGraph(dec, path)
+	seekToGraph(dec, path, &result)
 
 	nodes := make(chan *RawNode, workers*2)
 	results := make(chan R, workers*2)
@@ -482,13 +491,11 @@ func streamGraphFanout[R any](path string, workers int, process func(*RawNode) R
 	close(results)
 	<-done
 
-	return readGraphResult(dec, path)
+	return readGraphResult(dec, path, result)
 }
 
-func readGraphResult(dec *json.Decoder, path string) []NodeID {
+func readGraphResult(dec *json.Decoder, path string, result []NodeID) []NodeID {
 	throw2(dec.Token())
-
-	var result []NodeID
 
 	for dec.More() {
 		key, ok := throw2(dec.Token()).(string)
@@ -507,6 +514,12 @@ func readGraphResult(dec *json.Decoder, path string) []NodeID {
 		throw(dec.Decode(&skip))
 	}
 
+	end, err := dec.Token()
+
+	if end != json.Delim('}') || err != nil {
+		throwFmt("%s: expected end of graph object, got %v (%v)", path, end, err)
+	}
+
 	return result
 }
 
@@ -516,7 +529,7 @@ const (
 )
 
 func normalize(args []string) int {
-	var inPath, outPath string
+	var inPath, outPath, resultsPath string
 	var streaming, autoStreaming, refGraph bool
 
 	for i := 0; i < len(args); i++ {
@@ -527,6 +540,9 @@ func normalize(args []string) int {
 		case "--out":
 			i++
 			outPath = arg(args, i)
+		case "--results-out":
+			i++
+			resultsPath = arg(args, i)
 		case "--ref-graph":
 			refGraph = true
 		case "--streaming":
@@ -542,6 +558,10 @@ func normalize(args []string) int {
 
 	if inPath == "" {
 		throwFmt("--in is required")
+	}
+
+	if resultsPath != "" && (refGraph || resultsPath == inPath || resultsPath == outPath) {
+		throwFmt("--results-out requires its own file and cannot be used with --ref-graph")
 	}
 
 	if autoStreaming && graphSize(inPath) > streamingGraphBytes {
@@ -690,6 +710,10 @@ func normalize(args []string) int {
 
 	newUID := reuidClosure(roots, closure, fetch, deps, contentHash)
 
+	if resultsPath != "" {
+		writeResults(resultsPath, result, newUID, fetch, contentHash)
+	}
+
 	var out io.Writer
 
 	if outPath == "" || outPath == "-" {
@@ -743,6 +767,41 @@ func normalize(args []string) int {
 	throw(bw.Flush())
 
 	return 0
+}
+
+func writeResults(path string, result []NodeID, newUID map[string]string, fetch map[string]bool, contentHash map[string][32]byte) {
+	canonical := make([]string, 0, len(result))
+
+	// Walk the raw result list before either raw or canonical UIDs are deduplicated.
+	for _, root := range result {
+		uid := string(root)
+		key, ok := newUID[uid]
+
+		if !ok {
+			if !fetch[uid] {
+				throwFmt("result root %q has no canonical action", uid)
+			}
+
+			// A direct fetch result still counts even though fetch edges are ignored.
+			key = fmt.Sprintf("fetch:%x", contentHash[uid])
+		}
+
+		canonical = append(canonical, key)
+	}
+
+	sort.Strings(canonical)
+
+	f := throw2(os.Create(path))
+
+	defer func() { throw(f.Close()) }()
+
+	out := bufio.NewWriter(f)
+
+	for _, uid := range canonical {
+		throw2(fmt.Fprintf(out, "{\"uid\":\"%s\"}\n", uid))
+	}
+
+	throw(out.Flush())
 }
 
 func dropOrphanedRoots(roots []string, deps, rawDeps map[string][]string) []string {

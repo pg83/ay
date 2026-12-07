@@ -78,6 +78,27 @@ Each case also retains the complete differing normalized nodes in
 These files are streamed during the parity count, so diagnosing a mismatch
 does not require generating or normalizing the same graphs again.
 
+For a freshly provisioned standalone baseline, pass
+`dev/provision.py --graph-projection full-v1` or set
+`"graph_projection": "full-v1"` in the case spec. Both sides use the same
+normalizer projection with incoming generated inputs and edges intact.
+`ay-normalize --results-out` writes the sorted canonical UID of each raw
+result entry alongside the action projection. A canonical UID includes the
+action's normalized content and dependencies. Result order and the spelling of
+raw UIDs do not affect parity. Multiple entries with the same canonical UID
+each count toward result parity.
+Fetch and VCS producer edges follow the existing normalization rules. Direct
+results referring to those producers count using their normalized content.
+
+The report keeps action counts in `parity` and result counts in
+`result_parity`. Result differences are retained in `ours.results.only.jsonl`
+and `ref.results.only.jsonl`. Full references, case results and gate stamps
+live in `full-v1` subdirectories of their corresponding validation directories.
+The source and graph archives use the same transport and cache as before.
+Specs without a projection and merged references continue to use legacy
+validation. To opt in for a combined target set, provision a raw reference for
+that set.
+
 For routine fixes, run the fixed subset `validate_quick`:
 
 ```sh
