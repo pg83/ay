@@ -205,6 +205,7 @@ type ModuleData struct {
 	pySrcGroups             []PySrcGroup
 	pyGroupScopes           []PyScope
 	pyGroupSrcs             []DeclaredSource
+	pyGroupArgs             []ANY
 	pyPyiResources          []ResourceEntry
 	resKeyBuf               []byte
 	pyBuildNoPYC            bool
@@ -492,6 +493,7 @@ type PySrcGroup struct {
 	Fbs            []PyFbsSource
 	Srcs           []DeclaredSource
 	Scopes         []PyScope
+	Args           []ANY
 	ResourceOffset int
 	Prio           int
 	PyiStart       int
@@ -5463,7 +5465,7 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		namespace = nil
 	}
 
-	srcStart, scopeStart := len(d.pyGroupSrcs), len(d.pyGroupScopes)
+	srcStart, scopeStart, argStart := len(d.pyGroupSrcs), len(d.pyGroupScopes), len(d.pyGroupArgs)
 	lintPy := false
 	cythonStmtStart := len(d.cythonCpp)
 	pyiBefore := len(d.pyPyiResources)
@@ -5752,6 +5754,14 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		}
 
 		d.pyGroupScopes = append(d.pyGroupScopes, scope)
+
+		if srcID != 0 && a.string() == literal {
+			d.pyGroupArgs = append(d.pyGroupArgs, srcID.any())
+		} else {
+			written, _, _ := strings.Cut(literal, "=")
+
+			d.pyGroupArgs = append(d.pyGroupArgs, internStr(written).any())
+		}
 	}
 
 	if dups := duplicateSTRs(pyModules); len(dups) > 0 {
@@ -5792,6 +5802,7 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 	d.pySrcGroups[group].Srcs = d.pyGroupSrcs[srcStart:len(d.pyGroupSrcs):len(d.pyGroupSrcs)]
 	d.pySrcGroups[group].Scopes = d.pyGroupScopes[scopeStart:len(d.pyGroupScopes):len(d.pyGroupScopes)]
+	d.pySrcGroups[group].Args = d.pyGroupArgs[argStart:len(d.pyGroupArgs):len(d.pyGroupArgs)]
 	d.pySrcGroups[group].PyiStart = pyiBefore
 	d.pySrcGroups[group].PyiEnd = len(d.pyPyiResources)
 

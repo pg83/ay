@@ -6,6 +6,7 @@ func (x *ModuleData) reset() {
 		recurses:             scrub(x.recurses),
 		pyGroupScopes:        scrub(x.pyGroupScopes),
 		pyGroupSrcs:          x.pyGroupSrcs[:0],
+		pyGroupArgs:          x.pyGroupArgs[:0],
 		styleChecks:          scrub(x.styleChecks),
 		macroPeerdirs:        x.macroPeerdirs[:0],
 		explicitPeers:        x.explicitPeers[:0],

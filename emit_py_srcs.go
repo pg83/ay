@@ -32,6 +32,7 @@ type PySourceMeta struct {
 	Yapyc  VFS
 	Scope  PyScope
 	Token  ANY
+	Arg    ANY
 	Group  int
 	Kind   PySourceKind
 	Event  bool
@@ -179,8 +180,12 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) {
 			continue
 		}
 
-		token := src
+		token, arg := src, src
 		resolved := decl.Resolved
+
+		if si < len(group.Args) {
+			arg = group.Args[si]
+		}
 
 		if resolved.GeneratedDirs > 1 {
 			resolved.Path = resolved.withGeneratedDirs(e.codegen, src.string(), d.srcDirs)
@@ -211,6 +216,7 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) {
 				Module: e.pyModuleKey(keyPrefix, scope, token.string()),
 				Scope:  scope,
 				Token:  token,
+				Arg:    arg,
 				Group:  gi,
 				Kind:   kind,
 			}),
@@ -576,6 +582,20 @@ func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup) {
 		!strings.HasPrefix(instance.Path.relString(), "contrib/python") &&
 		!strings.HasPrefix(instance.Path.relString(), "contrib/tools/python3")
 
+	if e.pyStaticPacks() {
+		var records []string
+
+		if namespaceEnabled {
+			records = e.pyNamespaceRecords(e.pyGroupNamespaces(gi))
+		}
+
+		if !e.emitPyPacks(gi, records) && namespaceEnabled {
+			e.emitPyNamespaceForGroup(gi, group)
+		}
+
+		return
+	}
+
 	if namespaceEnabled {
 		e.emitPyNamespaceForGroup(gi, group)
 	}
@@ -685,7 +705,6 @@ type pyNamespaceEntry struct {
 func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) ([]NodeRef, []VFS) {
 	instance := e.instance
 	h := md5.New()
-	namespaces := e.pyNamespaces[:0]
 	hasPy := false
 
 	for si, decl := range group.Srcs {
@@ -701,37 +720,7 @@ func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) 
 		h.Write([]byte(group.Scopes[si].moduleName(instance.Path.relString(), srcRel)))
 	}
 
-	var nsValue STR
-	var nsScope *ANY
-
-	nsKnown, nsTop := false, false
-
-	for _, ps := range e.pySrcsReg {
-		if ps.Group != groupIndex || ps.Kind != pySourcePlain || !ps.Path.isSource() || srcExtClassOf(ps.Token) != srcExtPy || ps.Scope.ModuleName != nil {
-			continue
-		}
-
-		srcRel := ps.Token.string()
-
-		if !nsKnown || ps.Scope.TopLevel != nsTop || ps.Scope.Namespace != nsScope {
-			nsKnown, nsTop, nsScope = true, ps.Scope.TopLevel, ps.Scope.Namespace
-			nsValue = pythonModuleNameSTR(instance.Path.relString(), "", nsTop, nsScope)
-
-			if nsValue.isEmpty() {
-				nsValue = str4
-			}
-		}
-
-		resolvedRel := ps.Path.relString()
-		root := resolvedRel[:max(len(resolvedRel)-len(srcRel)-1, 0)]
-		entry := pyNamespaceEntry{internDirText(root), nsValue}
-
-		if !slices.Contains(namespaces, entry) {
-			namespaces = append(namespaces, entry)
-		}
-	}
-
-	e.pyNamespaces = namespaces
+	namespaces := e.pyGroupNamespaces(groupIndex)
 
 	if !hasPy || len(namespaces) == 0 {
 		return nil, nil
@@ -742,15 +731,6 @@ func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) 
 	enchex.Encode(hexDigest[:], h.Sum(digest[:0]))
 
 	modListMD5 := bytesString(hexDigest[:])
-
-	slices.SortFunc(namespaces, func(a, b pyNamespaceEntry) int {
-		if c := strings.Compare(a.root.string(), b.root.string()); c != 0 {
-			return c
-		}
-
-		return cmp.Compare(a.namespace.string(), b.namespace.string())
-	})
-
 	kvsHash, kvsCmd := e.pyNamespaceHashes[:0], e.pyNamespaceCmds[:0]
 
 	for i := 0; i < len(namespaces); {
@@ -786,6 +766,53 @@ func (e *EmitContext) emitPyNamespaceForGroup(groupIndex int, group PySrcGroup) 
 	e.pyNamespaceHashes, e.pyNamespaceCmds = kvsHash, kvsCmd
 
 	return e.emitKvOnlyResource(e.d.unit.HashTag, kvsHash, kvsCmd)
+}
+
+func (e *EmitContext) pyGroupNamespaces(groupIndex int) []pyNamespaceEntry {
+	instance := e.instance
+	namespaces := e.pyNamespaces[:0]
+
+	var nsValue STR
+	var nsScope *ANY
+
+	nsKnown, nsTop := false, false
+
+	for _, ps := range e.pySrcsReg {
+		if ps.Group != groupIndex || ps.Kind != pySourcePlain || !ps.Path.isSource() || srcExtClassOf(ps.Token) != srcExtPy || ps.Scope.ModuleName != nil {
+			continue
+		}
+
+		srcRel := ps.Token.string()
+
+		if !nsKnown || ps.Scope.TopLevel != nsTop || ps.Scope.Namespace != nsScope {
+			nsKnown, nsTop, nsScope = true, ps.Scope.TopLevel, ps.Scope.Namespace
+			nsValue = pythonModuleNameSTR(instance.Path.relString(), "", nsTop, nsScope)
+
+			if nsValue.isEmpty() {
+				nsValue = str4
+			}
+		}
+
+		resolvedRel := ps.Path.relString()
+		root := resolvedRel[:max(len(resolvedRel)-len(srcRel)-1, 0)]
+		entry := pyNamespaceEntry{internDirText(root), nsValue}
+
+		if !slices.Contains(namespaces, entry) {
+			namespaces = append(namespaces, entry)
+		}
+	}
+
+	slices.SortFunc(namespaces, func(a, b pyNamespaceEntry) int {
+		if c := strings.Compare(a.root.string(), b.root.string()); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(a.namespace.string(), b.namespace.string())
+	})
+
+	e.pyNamespaces = namespaces
+
+	return namespaces
 }
 
 func (e *EmitContext) emitPyMainObjcopy() ([]NodeRef, []VFS) {

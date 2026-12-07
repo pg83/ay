@@ -313,6 +313,8 @@ var (
 	envProtocTransitiveHeaders                = internEnv("PROTOC_TRANSITIVE_HEADERS")
 	envPy3CppRos                              = internEnv("PY3_CPP_ROS")
 	envPy3Fbs                                 = internEnv("PY3_FBS")
+	envPy3ResfsPackGroup                      = internEnv("PY3_RESFS_PACK_GROUP")
+	envPy3ResfsStatic                         = internEnv("_PY3_RESFS_STATIC")
 	envPy3Ros                                 = internEnv("PY3_ROS")
 	envPyExtraLintFilesValue                  = internEnv("_PY_EXTRA_LINT_FILES_VALUE")
 	envPyLinterFiles                          = internEnv("PY_LINTER_FILES")

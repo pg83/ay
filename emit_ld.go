@@ -250,10 +250,17 @@ func (e *EmitContext) emitLD(
 	inputs := composeLDInputs(na, ccPaths, peerLibPaths, concat(pluginPaths, pluginInputPaths), globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, scripts, emitCopy, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
 	ccBuildRefs := na.objectBuildRefs(ccRefs, ccPaths)
 	objcopyBuildRefs := na.objectBuildRefs(objcopyRefs, objcopyPaths)
-	deps := na.noderefs.alloc(len(ccBuildRefs) + len(globalRefs) + len(peerLDRefs) + len(dynamicRefs) + len(objcopyBuildRefs) + len(sbomRefs) + 1)[:0]
+	deps := na.noderefs.alloc(len(ccBuildRefs) + len(globalRefs) + len(pluginInputPaths) + len(peerLDRefs) + len(dynamicRefs) + len(objcopyBuildRefs) + len(sbomRefs) + 1)[:0]
 
 	deps = append(deps, ccBuildRefs...)
 	deps = append(deps, globalRefs...)
+
+	for _, input := range pluginInputPaths {
+		if info := e.codegen.use(input); info != nil {
+			deps = append(deps, info.ProducerRef)
+		}
+	}
+
 	deps = append(deps, peerLDRefs...)
 	deps = append(deps, dynamicRefs...)
 	deps = append(deps, objcopyBuildRefs...)

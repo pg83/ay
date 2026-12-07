@@ -25,7 +25,8 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module)
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
-			yapyc := (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
+			packed := py.Kind != pySourceProto && e.pyStaticPacks()
+			yapyc := !packed && (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
 
 			if yapyc {
 				tool := e.pyccTool()
@@ -37,7 +38,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 				e.collectPySource(ps)
 			}
 
-			if py.Kind == pySourceGenerated && !e.producersOnly() {
+			if py.Kind == pySourceGenerated && !packed && !e.producersOnly() {
 				e.packResources(ResourcePack{DontCompress: true,
 					Tag: e.d.unit.HashTag, Items: e.pySrcResourceItems(e.appendPyResEntries(e.resEntries[:0], ps)),
 					RawCompile: CompileSpec{ForceCxx: true, CFlags: e.instance.Platform.ForceCppFlags},
