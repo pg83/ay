@@ -231,7 +231,8 @@ func (ctx *GenCtx) bindForeignTools() {
 
 			for _, resource := range node.Resources {
 				if dep, ok := node.resourceRef(resource, ctx.emit.fetchRefs); ok {
-					weak = append(weak, dep)
+					// Fetch nodes have no dependencies or deferred input fixes.
+					selected.add(uint32(dep))
 				}
 			}
 		}
