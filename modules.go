@@ -1797,25 +1797,37 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 
 		args := platform.conf.state.macroArgs(text)
 		name := platform.conf.program.specializeCall(call.name, args)
+		if d.confModule.limits.ignored.has(name) {
+			continue
+		}
 		if name == kwSRCS || moduleBodyStatement(name) {
-			d.bodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform)
-		} else if platform.conf.program.expandBodies.has(uint32(name)) {
-			d.bodyDirCall(ctx, modulePath, kind, language, name, platform.conf.alias(name), args, env, onWarn, platform)
+			d.replayBodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform, true)
+		} else if platform.conf.program.expandBodies.has(uint32(name)) || platform.conf.program.sourceBodies.has(uint32(name)) {
+			if macro := platform.conf.alias(name); macro != nil {
+				d.replayBodyDirCall(ctx, modulePath, kind, language, name, macro, args, env, onWarn, platform, true)
+			}
 		}
 	}
 }
 
 func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, macro *ConfMacro, args []ANY, env Environment, onWarn func(Warn), platform *Platform) {
+	d.replayBodyDirCall(ctx, modulePath, kind, language, name, macro, args, env, onWarn, platform, false)
+}
+
+func (d *ModuleData) replayBodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, macro *ConfMacro, args []ANY, env Environment, onWarn func(Warn), platform *Platform, includeSources bool) {
 	if macro != nil {
+		program := platform.conf.program
 		platform.conf.macroCalls(macro, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args}, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if callee == strGhostPeerdir || d.confModule.limits.ignored.has(callee) {
 				return
 			}
 
-			if moduleBodyStatement(callee) {
-				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
-			} else if platform.conf.program.expandBodies.has(uint32(callee)) {
-				d.bodyDirCall(ctx, modulePath, kind, language, callee, platform.conf.alias(callee), args, env, onWarn, platform)
+			if moduleBodyStatement(callee) || includeSources && callee == kwSRCS {
+				d.replayBodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform, includeSources)
+			} else if program.expandBodies.has(uint32(callee)) || includeSources && program.sourceBodies.has(uint32(callee)) {
+				if nested := platform.conf.alias(callee); nested != nil {
+					d.replayBodyDirCall(ctx, modulePath, kind, language, callee, nested, args, env, onWarn, platform, includeSources)
+				}
 			}
 		})
 
