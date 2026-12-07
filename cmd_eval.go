@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -72,6 +73,7 @@ type CmdEval struct {
 	scalar    bool
 	cwd       ANY
 	stdout    VFS
+	reqs      []string
 	inputDir  string
 	buildDir  string
 	resources []STR
@@ -168,7 +170,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.vars = Environment{s: host.cmdVars(), resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
-	ev.resources, ev.kvExts = ev.resources[:0], ev.kvExts[:0]
+	ev.resources, ev.kvExts, ev.reqs = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0]
 	ev.kv = KV{}
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
@@ -620,6 +622,37 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		for j, w := range words {
 			words[j] = internAny(cmdLastExt(w.string()))
 		}
+	case cmdFnJoin:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier join expects a glue", ev.name.string())
+		}
+
+		if len(words) > 1 {
+			glue := ev.modText(mod.args[0])
+
+			var b strings.Builder
+
+			for j, w := range words {
+				if j > 0 {
+					b.WriteString(glue)
+				}
+
+				b.WriteString(w.string())
+			}
+
+			words[0] = internAny(b.String())
+			out = out[:mark+1]
+		}
+	case cmdFnHideEmpty:
+		if len(words) == 1 && words[0].string() == "" {
+			out = out[:mark]
+		}
+	case cmdFnRequirements:
+		if w, ok := ev.single(mod.fn, words); ok {
+			ev.reqs = append(ev.reqs, ev.writerText(w))
+		}
+
+		out = out[:mark]
 	case cmdFnExtFilter:
 		if len(mod.args) != 1 {
 			throwFmt("%s: modifier ext expects an extension", ev.name.string())
@@ -1198,6 +1231,8 @@ func (ev *CmdEval) emit(e *EmitContext) {
 		ForeignDepRefs: toolRefs}, input: InputSpec{text: text},
 	}
 
+	node.Requirements = ev.requirements()
+
 	if len(ev.kvExts) > 0 {
 		node.Extra = nodeExtraKVExts(append([]KVExt(nil), ev.kvExts...))
 	}
@@ -1228,4 +1263,52 @@ func (ctx *GenCtx) sharedKV(kv KV) *KV {
 	ctx.cmdKVs[kv] = shared
 
 	return shared
+}
+
+func (ev *CmdEval) requirements() *Requirements {
+	if len(ev.reqs) == 0 {
+		return nil
+	}
+
+	entries := map[string]string{}
+
+	for _, spec := range append([]string{ev.vars.string(envDefaultRequirements)}, ev.reqs...) {
+		for _, entry := range strings.Fields(spec) {
+			if name, value, ok := strings.Cut(entry, ":"); ok {
+				entries[name] = value
+			}
+		}
+	}
+
+	req := &Requirements{}
+
+	for name, value := range entries {
+		switch name {
+		case "cpu", "ram":
+			n, err := strconv.ParseFloat(value, 64)
+
+			if err != nil {
+				throwFmt("%s: bad requirement %s:%s", ev.name.string(), name, value)
+			}
+
+			if name == "cpu" {
+				req.CPU = n
+			} else {
+				req.RAM = n
+			}
+		case "network":
+			switch value {
+			case "restricted":
+				req.Network = nwRestricted
+			case "full":
+				req.Network = nwFull
+			default:
+				throwFmt("%s: bad requirement network:%s", ev.name.string(), value)
+			}
+		default:
+			ev.unsupported("requirement " + name)
+		}
+	}
+
+	return req
 }

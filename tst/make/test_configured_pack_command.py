@@ -151,3 +151,20 @@ class ConfiguredPackCommandTest(MakeTest):
             "--e2e-first=$(S)/build/scripts/tared_protoc.py", "--e2e-item=x", "--e2e-item=y",
         ])
         self.assertIn("$(S)/build/scripts/tared_protoc.py", [graph_path(path) for path in node["inputs"]])
+
+    def test_join_hideempty_and_requirements(self):
+        conf = (self.root / CORE_CONF).read_text()
+        self.write_tree(CORE_CONF, conf + (
+            '\nmacro _E2E_PACK_JOIN(Items...) {\n'
+            '    .CMD=--e2e-join ${hideempty;join=,:Items} --e2e-glued=${join=,:Items}\n}\n'
+        ))
+        self.edit_command(('${tool:"tools/pyres_pack"} --output', (
+            '${tool:"tools/pyres_pack"} $_E2E_PACK_JOIN(a b c) $_E2E_PACK_JOIN()'
+            ' --e2e-a ${hideempty:""} --e2e-b ${join=,:""} ${hide;requirements:"cpu:4 ram:16"} --output'
+        )))
+        node = self.pack()
+        args = node["cmds"][0]["cmd_args"]
+        self.assertEqual(args[1:args.index("--output")], [
+            "--e2e-join", "a,b,c", "--e2e-glued=a,b,c", "--e2e-join", "--e2e-glued=", "--e2e-a", "--e2e-b", "",
+        ])
+        self.assertEqual(node["requirements"], {"cpu": 4, "network": "restricted", "ram": 16})

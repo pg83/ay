@@ -113,6 +113,7 @@ var (
 	envDefaultAllocator                       = internEnv("DEFAULT_ALLOCATOR")
 	envDefaultJdkSelection                    = internEnv("_JDK_VERSION")
 	envDefaultLinkerId                        = internEnv("_DEFAULT_LINKER_ID")
+	envDefaultRequirements                    = internEnv("DEFAULT_REQUIREMENTS")
 	envDependencyManagementTagsExclude        = internEnv("DEPENDENCY_MANAGEMENT_TAGS_EXCLUDE")
 	envDescProto                              = internEnv("DESC_PROTO")
 	envDiagGenMode                            = internEnv("_DIAG_GEN_MODE")
