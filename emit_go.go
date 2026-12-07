@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/version"
 	"path"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ var (
 	goExeCmdExtld         = []ANY{internStr("++extld").any(), strClang.any(), internStr("++extldflags").any()}
 	goSymabisHead         = goSymabisHeadChunk("$(S)=>/-S;$(B)=>/-B;$(TOOL_ROOT)=>/-T")
 	goSymabisHeadRelative = goSymabisHeadChunk("$(S)=>;$(B)=>;$(TOOL_ROOT)=>")
+	envGoAsmFlagsValue    = internEnv("GO_ASM_FLAGS_VALUE")
 	strGoArcPrefix        = internStr(goArcPrefix)
 
 	goToolCmdSources         = goToolCmdSourceChunk("source=/-S;build=/-B;tools=/-T")
@@ -67,7 +69,6 @@ var goSymabisDefs = []ANY{
 	strI.any(), strGoToolsPkgInclude.any(),
 	strD2.any(), internStr("GOOS_linux").any(),
 	strD2.any(), internStr("GOARCH_amd64").any(),
-	strP2.any(),
 }
 
 const (
@@ -227,6 +228,16 @@ func (g *GoStd) importPath(dir string) string {
 	}
 
 	return goArcPrefix + dir
+}
+
+// goPackageImportPath follows gobuild.py's get_import_path for symabis and cgo.
+func (e *EmitContext) goPackageImportPath() string {
+	dir := e.instance.Path.relString()
+	if goPackageName(dir, e.d) == "main" {
+		return "main"
+	}
+
+	return strings.TrimSuffix(e.instance.Platform.Go.importPath(dir), "/gotest")
 }
 
 type goImportKey struct {
@@ -505,6 +516,10 @@ func (e *EmitContext) goInclSplitArgs() []ANY {
 	return block[:k:k]
 }
 
+func (e *EmitContext) goAsmFlags() []ANY {
+	return commandVariableArgs(Environment{s: &e.frame.ifEnv}, envGoAsmFlagsValue)
+}
+
 func (e *EmitContext) flushGoSrcs() {
 	if e.goRes == nil || len(e.goRes.AsmFiles) == 0 {
 		return
@@ -514,18 +529,18 @@ func (e *EmitContext) flushGoSrcs() {
 	na := ctx.na
 	dir := instance.Path.relString()
 	out := build(dir, "/gen.symabis")
-	tail := na.anys.alloc(5 + len(e.goRes.AsmFiles))
+	asmFlags := e.goAsmFlags()
+	tail := na.anys.alloc(5 + len(asmFlags) + len(e.goRes.AsmFiles))
 	nt := 0
 	push := func(x STR) { tail[nt] = x.any(); nt++ }
 
-	// Like gobuild.py, use the package's import path for assembly symbols.
-	importPath := strings.TrimSuffix(instance.Platform.Go.importPath(dir), "/gotest")
-	push(internStr(importPath))
-
-	if instance.Platform.PIC {
-		push(strShared)
+	goVersion, _, _ := strings.Cut(instance.Platform.Go.Version, "beta")
+	if version.Compare("go"+goVersion, "go1.16") >= 0 {
+		push(strP2)
+		push(internStr(e.goPackageImportPath()))
 	}
 
+	nt += copy(tail[nt:], asmFlags)
 	push(strGensymabis)
 	push(argDashO.str())
 
@@ -786,11 +801,17 @@ func (e *EmitContext) goToolchainSboms() ([]NodeRef, []VFS) {
 }
 
 func (e *EmitContext) goToolCmdFlagsFor() []ANY {
+	flags, asmEnd := goToolCmdFlags, 1
 	if e.instance.Platform.PIC {
-		return goToolCmdFlagsPic
+		flags, asmEnd = goToolCmdFlagsPic, 2
 	}
 
-	return goToolCmdFlags
+	asmFlags := e.goAsmFlags()
+	if slices.Equal(asmFlags, flags[1:asmEnd]) {
+		return flags
+	}
+
+	return e.ctx.na.anyConcat(flags[:1], asmFlags, flags[asmEnd:])
 }
 
 func (e *EmitContext) goIncludedSrcs(goRes *GoSrcsResult) []VFS {

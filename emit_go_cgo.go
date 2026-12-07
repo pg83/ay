@@ -376,7 +376,7 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 			goCgo1Head,
 			pathBlock[:k:k],
 			goCgo1ToolChunk,
-			na.anyList(build(dir).any(), strImportpath.any(), internStr(e.goCgoImportPath()).any()),
+			na.anyList(build(dir).any(), strImportpath.any(), internStr(e.goPackageImportPath()).any()),
 			goCgoImportPathFlags(instance.Platform.Go, dir),
 			na.anyList(str3.any()),
 			instance.Platform.TargetArgs,
@@ -426,14 +426,6 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 
 	e.enqueueSrc(SrcMeta{Source: exportC.any(), Prio: stmtPrioDefault})
 	e.enqueueSrc(SrcMeta{Source: gotypes.any(), Prio: stmtPrioDefault})
-}
-
-func (e *EmitContext) goCgoImportPath() string {
-	if dir := e.instance.Path.relString(); goPackageName(dir, e.d) != "main" {
-		return strings.TrimSuffix(e.instance.Platform.Go.importPath(dir), "/gotest")
-	}
-
-	return "main"
 }
 
 func (e *EmitContext) goCgoLinkOFlags() []ANY {
