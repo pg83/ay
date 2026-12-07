@@ -270,6 +270,26 @@ END()
         self.assertIn(leaf["uid"], link["deps"])
         self.assert_leaf_inputs(link)
 
+    def test_metadata_merge_preserves_rust_template_input_selection(self):
+        project = self.project_name
+        self.crate_with_text_inputs()
+        self.write("binding/ya.make", f"PY3_LIBRARY()\nPY_REGISTER(test_binding)\nPEERDIR({project}/leaf)\nEND()\n")
+        self.write("ya.make", f"""PY3_PROGRAM(consumer)
+PY_SRCS(MAIN main.py)
+PEERDIR({project}/binding)
+USE_SDC_META()
+END()
+""")
+        self.write("main.py", "print(42)\n")
+
+        graph = self.graph("--target-platform=default-linux-x86_64")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        link = self.node(graph, "consumer")
+        self.assertIn(f"$(B)/{project}/consumer.sdcmeta", link["outputs"])
+        self.assertIn(leaf["uid"], link["deps"])
+        self.assert_leaf_inputs(leaf, "src/lib.rs", "data.txt", *self.templates)
+        self.assert_leaf_inputs(link)
+
     def test_generator_inputs_from_rust_archive(self):
         self.crate_with_text_inputs()
         archive = f"${{ARCADIA_BUILD_ROOT}}/{self.project_name}/leaf/libleaf.a"
