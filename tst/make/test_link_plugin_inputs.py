@@ -31,8 +31,6 @@ class LinkPluginInputsTest(MakeTest):
     def test_native_link_expands_split_plugin_inputs(self):
         ld = self.linker_conf("ld.conf")
         assignment = f"REAL_LINK_EXE_CMDLINE+={START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
-        if assignment not in ld.splitlines():
-            self.skipTest("linker configuration has no GNU plugin-input assignment to split")
         split = (
             f"AY_E2E_LINK_INPUTS_START={START}\n"
             "AY_E2E_LINK_INPUTS_VALUES=${ext=.pyres:SRCS_GLOBAL}\n"
@@ -49,8 +47,6 @@ class LinkPluginInputsTest(MakeTest):
         ld = self.linker_conf("ld.conf")
         block = f"{START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
         assignment = f"REAL_LINK_EXE_CMDLINE+={block}"
-        if assignment not in ld.splitlines():
-            self.skipTest("linker configuration has no GNU plugin-input assignment")
         replacement = (
             f"AY_E2E_LINK_INPUTS={block}\n"
             "REAL_LINK_EXE_CMDLINE+=$AY_E2E_LINK_INPUTS\n"
@@ -65,8 +61,6 @@ class LinkPluginInputsTest(MakeTest):
         ld = self.linker_conf("ld.conf")
         block = f"{START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
         assignment = f"REAL_LINK_EXE_CMDLINE+={block}"
-        if assignment not in ld.splitlines():
-            self.skipTest("linker configuration has no GNU plugin-input assignment")
         replacement = (
             "macro AY_E2E_LINK_INPUT_ARGUMENT() {\n"
             "    .CMD=unused\n"
@@ -84,8 +78,6 @@ class LinkPluginInputsTest(MakeTest):
     def test_native_link_applies_configured_plugin_input_modifiers(self):
         ld = self.linker_conf("ld.conf")
         assignment = f"REAL_LINK_EXE_CMDLINE+={START} ${{ext=.pyres:SRCS_GLOBAL}} {END}"
-        if assignment not in ld.splitlines():
-            self.skipTest("linker configuration has no GNU plugin-input assignment")
         replacement = (
             f"REAL_LINK_EXE_CMDLINE+={START} ${{rootrel;ext=.linkdata.pyplugin:SRCS_GLOBAL}} "
             f"${{ext=.linkdata.pyplugin;pre=--data=:SRCS_GLOBAL}} {END}"

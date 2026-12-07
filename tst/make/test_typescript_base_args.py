@@ -22,8 +22,6 @@ class TypescriptBaseArgsTest(MakeTest):
     def setUp(self):
         super().setUp()
         self.config = (self.root / TS_CONF).read_text()
-        if PM_ROOT_LINE not in self.config or "--bun-bin $BUN_RESOURCE_GLOBAL/bun" not in self.config:
-            self.skipTest("these fixtures use the TypeScript config with a default Bun executable and pnpm root")
         # Only the builder's output path is needed for these graph assertions.
         self.stub_nots_builder()
 
@@ -140,8 +138,6 @@ class TypescriptBaseArgsTest(MakeTest):
     def test_optional_runtime_arguments_keep_their_configured_order(self):
         versions = nodejs_catalog(self.root)["versions"]
         version = next((v for v in versions if int(v.split(".")[0]) >= 25), None)
-        if version is None:
-            self.skipTest("the Node.js catalog has no version that needs a loader path")
         self.library(version, prebuilder=True)
         graph = self.graph("-k", "-DAUTOCHECK=yes", HOST, CROSS)
         erm_path = ts_resource_paths(self.root)["ERM_PACKAGES_PATH"]

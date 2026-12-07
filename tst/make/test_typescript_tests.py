@@ -3,7 +3,7 @@ import base64
 import json
 import shlex
 
-from tst.make.lib import MakeTest, PROJECT, TS_CONFIG, nodejs_catalog, nodejs_version, ts_resource_paths
+from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
 
 
 LINUX = ("--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
@@ -67,8 +67,6 @@ class TypescriptTests(MakeTest):
     def node_version(self, needs_libatomic):
         versions = [version for version in nodejs_catalog(self.root)["versions"]
                     if (int(version.split(".")[0]) >= 25) == needs_libatomic]
-        if not versions:
-            self.skipTest("no matching Node.js in the configured catalog")
         return max(versions, key=lambda version: tuple(map(int, version.split("."))))
 
     def plugin_function(self, name):
@@ -150,9 +148,6 @@ class TypescriptTests(MakeTest):
                         self.assertEqual(commands, setup + ["first", "second"] if setup_first else ["first", "second"] + setup)
 
     def test_build_and_check_share_the_configured_bootstrap(self):
-        config = (self.root / TS_CONFIG).read_text()
-        if "TS_NOTS_BUILDER_IMPL=" in config or "_NOTS_BOOTSTRAP_MODULES=" not in config:
-            self.skipTest("requires the unified nots bootstrap configuration")
         flags = ("-DTS_USE_PREBUILT_NOTS_TOOL=no", f"-D_NOTS_BOOTSTRAP_MODULES={PROJECT} {PROJECT}/tests")
         self.script_checks(nodejs_version(self.root), "")
         graph = self.graph(*flags)
@@ -172,10 +167,7 @@ class TypescriptTests(MakeTest):
                 self.assertIn(producer["uid"], self.node(graph, output)["deps"])
 
     def test_equivalent_recipe_variable_assignment(self):
-        plugin, configure = self.plugin_function("_TS_CHECK_CONFIGURE")
         assignment = 'unit.set(["TEST_RECIPES_VALUE", ""])'
-        if assignment not in ast.get_source_segment(plugin, configure):
-            self.skipTest("the check plugin does not save and reset user recipes")
         self.stub_nots_builder()
         recipe = self.user_recipe()
         self.script_checks(self.node_version(needs_libatomic=False), f"DEPENDS({PROJECT}/recipe)\nUSE_RECIPE({recipe} user)")
@@ -240,8 +232,6 @@ class TypescriptTests(MakeTest):
         def change_data(body):
             calls = [node for node in ast.walk(ast.parse(body)) if isinstance(node, ast.Expr)
                      and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "unit.ondata"]
-            if not calls:
-                self.skipTest("the check plugin does not add runtime configuration data")
             call = ast.get_source_segment(body, calls[0])
             return body.replace(call, f'''if False:
             {call}
@@ -259,9 +249,6 @@ class TypescriptTests(MakeTest):
         self.stub_nots_builder()
         self.script_checks(self.node_version(needs_libatomic=False))
         baseline = self.graph("-k", "-t", *LINUX)
-        plugin = (self.root / NOTS_PLUGIN).read_text()
-        if 'unit.set(["_NOTS_RECIPE", tool_path + "/nots-recipe"])' not in plugin:
-            self.skipTest("the tool plugin does not assign the standalone recipe path")
         self.edit_plugin_function("_NOTS_TOOL_CONFIGURE", lambda body: body.replace(
             'unit.set(["_NOTS_RECIPE", tool_path + "/nots-recipe"])',
             '''recipe = f"{tool_path}/nots-recipe"
@@ -296,8 +283,6 @@ TS_LINT_DART_FIELDS += (shared_env_field,)''', 1))
         conf_path = "build/conf/ts/ts_check.conf"
         conf = (self.root / conf_path).read_text()
         signature = "macro _SETUP_INSTALL_NODE_MODULES_RECIPE(FOR_PATH) {"
-        if signature not in conf:
-            self.skipTest("the check configuration does not own the install recipe macro")
         start = conf.index(signature)
         end = conf.index("\n}", start) + len("\n}")
         replacement = f'''{signature}
@@ -331,8 +316,6 @@ macro _CHECK_RUNTIME_RECIPE(TARGET, SCRIPT, SUPPORT...) {{
         self.write("config/hooks.mjs", "export default {};\n")
 
     def test_check_recipe_runtime_inputs(self):
-        if "common_config_inputs" not in self.check_plugin_calls():
-            self.skipTest("the check plugin does not add package manager configuration as test data")
         self.stub_nots_builder()
         self.write("ya.make", "RECURSE(app)\n")
         self.package_checks_with_runtime_config()
@@ -361,12 +344,8 @@ macro _CHECK_RUNTIME_RECIPE(TARGET, SCRIPT, SUPPORT...) {{
                             self.assertLessEqual(expected, related)
 
     def test_check_recipe_only_loads_patches_supported_by_pnpm_settings(self):
-        if "common_config_inputs" not in self.check_plugin_calls():
-            self.skipTest("the check plugin does not add package manager configuration as test data")
         policy_path = "devtools/frontend_build_platform/nots/tier0-settings/src/settings.yaml"
         policy = (self.root / policy_path).read_text()
-        if "patchedDependencies: patch-map" not in policy:
-            self.skipTest("the configured policy does not declare the patch setting")
         self.write_tree(policy_path, "\n".join(line for line in policy.splitlines()
                                                if line.strip() != "patchedDependencies: patch-map") + "\n")
         self.stub_nots_builder()

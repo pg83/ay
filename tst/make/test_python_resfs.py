@@ -56,8 +56,6 @@ class PythonPackArchiveRoutingTest(PythonResfsGraphTest):
         self.write(f"{directory}ya.make", f"PY3_LIBRARY(answer)\nPY_SRCS(TOP_LEVEL source.py)\n{sources}END()\n")
 
     def python_graph(self, static="yes"):
-        if static == "yes" and "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
         return self.graph("--target-platform=default-linux-x86_64", f"-DPY3_RESFS_STATIC={static}")
 
     def fixture_archives(self, graph):
@@ -181,10 +179,6 @@ END()
         self.write("library_only.py", "VALUE = 42\n")
         self.write("native.cpp", "int value() { return 42; }\n")
 
-    def require_packs(self):
-        if "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
-
     def task_pack(self, graph, source):
         relative = f"{PROJECT}/{source}"
         items = [(relative + "-", f"py/{relative}", source)]
@@ -214,7 +208,6 @@ END()
         self.assertNotIn(library_pack["uid"], link["deps"])
 
     def test_task_submodules_share_the_pack_producer(self):
-        self.require_packs()
         self.task()
         graph = self.graph(*self.flags, "-DPY3_RESFS_STATIC=yes")
         own_pack = self.task_pack(graph, "__init__.py")
@@ -233,7 +226,6 @@ END()
         self.assert_task_link(graph, own_pack, library_pack)
 
     def test_task_rejects_resubmission_in_the_same_binary_submodule(self):
-        self.require_packs()
         self.task('IF(MODULE_TYPE == "PROGRAM")\n    PY_SRCS(__init__.py)\nENDIF()\n')
         result = self.make(*self.flags, "-DPY3_RESFS_STATIC=yes", "-k")
         graph = self.read_graph(result)
@@ -254,11 +246,6 @@ END()
 
 
 class PythonResfsPathsTest(PythonResfsGraphTest):
-    def setUp(self):
-        super().setUp()
-        if "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
-
     def python_graph(self, *targets):
         self.write("ya.make", f"RECURSE({' '.join(targets)})\n")
         return self.graph("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
@@ -354,8 +341,6 @@ END()
 class PythonResfsTest(PythonResfsGraphTest):
     def setUp(self):
         super().setUp()
-        if "macro _PY3_RESFS_PACK_SELECTIVE(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
         self.write("empty.policy", "")
         self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/empty.policy\n")
 

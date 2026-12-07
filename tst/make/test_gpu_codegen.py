@@ -24,13 +24,6 @@ def resource_name(path):
 
 
 class GpuCodegenTest(MakeTest):
-    def setUp(self):
-        super().setUp()
-        for path in (CUTE_PLUGIN, GPU_PLUGIN,
-                     "build/conf/project_specific/cute_dsl.conf", "build/conf/project_specific/gpu_codegen.conf"):
-            if not (self.root / path).is_file():
-                self.skipTest(f"configured GPU codegen requires {path}")
-
     def args_of(self, node):
         return [graph_path(arg) for arg in node["cmds"][0]["cmd_args"]]
 

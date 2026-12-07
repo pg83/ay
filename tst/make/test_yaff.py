@@ -15,8 +15,6 @@ JAVA_WKT_JAR = JAVA_WKT + "/yaff-java-well-known-types-interface.jar"
 class YaffTest(MakeTest):
     def language_config(self):
         config = (self.root / CONF).read_text()
-        if not re.search(r"^macro YAFF\([^\n]*CPP\?[^\n]*JAVA\?", config, re.MULTILINE):
-            self.skipTest("the configured YAFF signature has no language flags")
         return config
 
     def proto(self, name, macros, *, header=None, java=False, extra_include=None):

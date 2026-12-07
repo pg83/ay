@@ -33,15 +33,12 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
         self.write(f"{directory}index.js", "export const answer = 42;\n")
 
     def runtime_version(self, *, libatomic=True):
-        conf = (self.root / TS_CONF).read_text()
-        if "macro WITH_NODEJS_BIN(" not in conf or "macro WITH_BUN_BIN(" not in conf:
-            self.skipTest("this configuration has no TypeScript runtime output macros")
         versions = nodejs_catalog(self.root)["versions"]
         for version in versions:
             major = int(version.split(".")[0])
             if major >= 22 and (major >= 25) == libatomic:
                 return version
-        self.skipTest("the Node.js catalog has no version for this libatomic case")
+        self.fail("the Node.js catalog has no version for this libatomic case")
 
     def build_graph(self, *flags, target=LINUX, host=LINUX):
         return self.graph(f"--target-platform={target}", f"--host-platform={host}", *flags)
@@ -169,8 +166,6 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
         self.assert_runtime_copies(self.build_graph(), version, ("node",))
 
     def test_prepare_platform_uses_host_os_and_cpu(self):
-        if "$_PREPARE_DEPS_PLATFORM_ARG" not in (self.root / PREPARE_CONF).read_text():
-            self.skipTest("prepare-deps has no configured tarball platform argument")
         self.package()
         for host, platform, flags in ((LINUX, ("linux", "x64"), ("-DMUSL=yes",)),
                                       (DARWIN, ("darwin", "arm64"), ())):
@@ -183,8 +178,6 @@ class TypescriptRuntimeArtifactsTest(MakeTest):
 
     def test_prepare_filters_tarballs_with_custom_platform_references(self):
         conf = (self.root / PREPARE_CONF).read_text()
-        if " $_PREPARE_DEPS_PLATFORM_ARG" not in conf:
-            self.skipTest("prepare-deps has no configured tarball platform argument")
         self.package()
         manifest = json.loads((self.project / "package.json").read_text())
         manifest["optionalDependencies"] = {"linux-only": "1.2.3", "darwin-only": "1.2.3"}

@@ -19,10 +19,6 @@ class PythonResourcePeersTest(MakeTest):
     def has_static_packs(self):
         return "macro _PY3_RESFS_PACK(" in (self.root / "build/ymake.core.conf").read_text()
 
-    def require_static_packs(self):
-        if not self.has_static_packs():
-            self.skipTest("the build configuration predates static Python resource packs")
-
     def write_extension(self, resources=""):
         self.write("ya.make", f"""PY23_LIBRARY()
 NO_PYTHON_INCLUDES()
@@ -41,7 +37,6 @@ END()
             yield name, [arg for arg in command_args(node) if arg.startswith("-I")]
 
     def test_packed_sources_do_not_add_resource_headers_to_native_python_variants(self):
-        self.require_static_packs()
         self.write_extension()
         graph = self.python_graph()
         for name, includes in self.extension_includes(graph):
@@ -50,7 +45,6 @@ END()
                 self.assertNotIn(RESOURCE_INCLUDE, includes)
 
     def test_generated_peer_includes_follow_explicit_search_paths(self):
-        self.require_static_packs()
         self.write("ya.make", f"""PY3_LIBRARY()
 NO_PYTHON_INCLUDES()
 PEERDIR({PROJECT}/packed {PROJECT}/generated library/cpp/resource)
@@ -82,7 +76,6 @@ const unsigned char payload[] = {
         self.assertIn(self.node(graph, "generated/payload.inc")["uid"], compiled["deps"])
 
     def test_python_program_links_symbols_before_runtime_resource_peers(self):
-        self.require_static_packs()
         self.write("ya.make", "PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nEND()\n")
         self.write("main.py", "def main():\n    return 0\n")
 

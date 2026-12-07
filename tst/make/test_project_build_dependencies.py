@@ -34,8 +34,6 @@ message Answer {{ int32 value = 1; }}
 ''')
 
     def test_static_resource_pack_dependencies_and_results(self):
-        if "macro _PY3_RESFS_PACK(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates static Python resource packs")
         self.check_project_build_dependencies(static=True)
 
     def test_legacy_resource_archive_remains_a_project_module(self):

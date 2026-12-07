@@ -17,11 +17,6 @@ IF (MODULE_TAG == CPP_COW_PROTO)
 ENDIF()
 """)
 
-    def require_cow_variant(self):
-        config = self.root / "build/internal/conf/project_specific/apphost.conf"
-        if not config.is_file() or "module CPP_COW_PROTO:" not in config.read_text():
-            self.skipTest("the build configuration has no CPP_COW_PROTO variant")
-
     def proto(self, variants):
         self.warning_autoinclude()
         self.write("ya.make", f"""\
@@ -62,7 +57,6 @@ message Model {{ Peer value = 1; }}
         self.assertEqual(actual, list(expected), output)
 
     def test_shared_enum_outputs_use_the_later_variant(self):
-        self.require_cow_variant()
         self.proto("EXCLUDE_TAGS(GO_PROTO)")
         graph = self.graph()
         for output in ("handwritten.cpp.o", "handwritten.c.o", "answer.pb.cc.o", "native.h_serialized.cpp.o"):
@@ -103,7 +97,6 @@ END()
                 self.assert_warnings(graph, src + ".o", "-Wfloat-conversion", warning)
 
     def test_shared_run_python_output_uses_the_later_variant(self):
-        self.require_cow_variant()
         self.warning_autoinclude()
         self.write("ya.make", """\
 PROTO_LIBRARY()
@@ -130,7 +123,6 @@ END()
         self.assertNotIn("-DNATIVE_VARIANT", args)
 
     def test_run_python_output_uses_the_selected_automatic_output_flag(self):
-        self.require_cow_variant()
         config = "build/ymake.core.conf"
         prefix, run_python = (self.root / config).read_text().split("macro RUN_PYTHON3(", 1)
         operand = "${hide;output:OUT}"

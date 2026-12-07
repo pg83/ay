@@ -15,8 +15,6 @@ class CythonToolInputsTest(MakeTest):
     def configure_tool(self, declaration, manifest="wrapper/manifest.h"):
         conf = (self.root / CORE_CONF).read_text()
         original_tool = '${tool:"contrib/tools/cython/bin"}'
-        if original_tool not in conf:
-            self.skipTest("the build configuration uses the Cython script")
         self.write_tree(CORE_CONF, conf.replace(original_tool, '${tool:"' + TOOL_DIR + '"}'))
         self.write("wrapper/ya.make", f"""{declaration}
 INDUCED_DEPS(h+cpp ${{ARCADIA_ROOT}}/{PROJECT}/{manifest})

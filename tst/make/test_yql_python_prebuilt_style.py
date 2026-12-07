@@ -10,12 +10,6 @@ RESOURCE_ID = "123456789"
 class YqlPythonPrebuiltStyleTest(MakeTest):
     project_name = "yql/essentials/python_udf__ay_e2e__"
 
-    def setUp(self):
-        super().setUp()
-        conf = (self.root / "build/conf/project_specific/yql_udf.conf").read_text()
-        if "module PREBUILT_YQL_PYTHON3_UDF:" not in conf:
-            self.skipTest("requires the configured PREBUILT_YQL_PYTHON3_UDF module")
-
     def wrapper(self, directory=""):
         self.write(f"{directory}ya.make", f"""PREBUILT_YQL_PYTHON3_UDF(answer)
 SET(ANSWER_RESOURCE_DEFAULT {RESOURCE_ID})

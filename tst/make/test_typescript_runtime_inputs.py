@@ -42,11 +42,6 @@ class TypescriptRuntimeInputsTest(MakeTest):
         for other in node["cmds"]:
             self.assertEqual(other["env"].get(name), value if other is command else None)
 
-    def require_current_tool_plugin(self):
-        conf = (self.root / TS_CONF).read_text()
-        if "TS_NOTS_BUILDER_IMPL=" in conf or "_NOTS_TOOL_CONFIGURE()" not in conf:
-            self.skipTest("requires the unified nots tool configuration")
-
     def extend_tool_plugin(self, statements):
         plugin = (self.root / NOTS_PLUGIN).read_text()
         configure = next(node for node in ast.parse(plugin).body
@@ -56,7 +51,6 @@ class TypescriptRuntimeInputsTest(MakeTest):
         self.write_tree(NOTS_PLUGIN, "".join(lines))
 
     def test_archiver_environment_is_declared_on_nots_nodes(self):
-        self.require_current_tool_plugin()
         self.package(nested=True)
         self.write("ya.make", "RECURSE(pkg lib schema)\n")
         self.write("lib/ya.make", "TS_LIBRARY()\nTS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\nEND()\n")
@@ -82,7 +76,6 @@ class TypescriptRuntimeInputsTest(MakeTest):
                 self.assert_action_environment(node, command, name, archiver)
 
     def test_node_environment_follows_the_configured_archiver_assignment(self):
-        self.require_current_tool_plugin()
         self.package()
         self.extend_tool_plugin('''if unit.get("E2E_ARCHIVER_ENV") == "override":
     unit.set(["_NOTS_BSDTAR_ENV", "NOTS_BSDTAR_PATH=$BSDTAR_RESOURCE_GLOBAL/custom-archive"])
@@ -146,7 +139,6 @@ else:
                         self.assertNotIn("NOTS_BSDTAR_PATH", other["env"])
 
     def test_retired_builder_flags_do_not_change_the_tool(self):
-        self.require_current_tool_plugin()
         self.package()
         for impl in ("python", "typescript"):
             with self.subTest(implementation=impl):
@@ -159,7 +151,6 @@ else:
                         self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
     def test_current_bootstrap_uses_the_configured_module(self):
-        self.require_current_tool_plugin()
         self.package()
         graph = self.graph("-DTS_USE_PREBUILT_NOTS_TOOL=no", f"-D_NOTS_BOOTSTRAP_MODULES={self.project_name}")
         for action, node, command in self.actions(graph):
@@ -169,7 +160,6 @@ else:
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
     def test_bun_resource_requires_the_configured_peer(self):
-        self.require_current_tool_plugin()
         self.package()
         plugin = (self.root / NOTS_PLUGIN).read_text()
         changed = plugin.replace('"build/platform/bun", "devtools/frontend_build_platform/nots/bsdtar"',
@@ -183,7 +173,6 @@ else:
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
     def test_nested_configure_call_reads_final_module_variables(self):
-        self.require_current_tool_plugin()
         self.package()
         self.write("ya.make", "TS_PACKAGE()\nSET(_E2E_TOOL_CONTEXT project)\nEND()\n")
         for definition in (TS_CONF, "build/conf/ts/node_modules.conf"):
@@ -205,7 +194,6 @@ unit.set(["NOTS_TOOL", tool + ' ${env:_E2E_TOOL_ENV}'])''')
                 self.assertEqual(command["env"].get("E2E_TOOL_CONTEXT"), "project")
 
     def test_tool_plugin_adds_reachable_quoted_inputs(self):
-        self.require_current_tool_plugin()
         self.package(nested=True)
         extra = f"{self.project_name}/policy/runtime settings.yaml"
         self.write("policy/runtime settings.yaml", "{}\n")
@@ -224,7 +212,6 @@ unit.set(["NOTS_TOOL", tool + ' ${env:_E2E_TOOL_ENV}'])''')
                         self.assertFalse(any(arg.endswith("/" + extra) for arg in command["cmd_args"]))
 
     def test_tool_plugin_resources_use_the_host_platform(self):
-        self.require_current_tool_plugin()
         self.package(nested=True)
         self.write("tools/ya.make", "RESOURCES_LIBRARY()\n"
                    "DECLARE_EXTERNAL_HOST_RESOURCES_BUNDLE_BY_JSON(E2E_ARCHIVER archiver.sbr.json)\nEND()\n")

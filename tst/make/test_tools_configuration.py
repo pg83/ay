@@ -62,8 +62,6 @@ class ToolsConfigurationTest(MakeTest):
             self.assertIn("ya.conf.json", result.stderr)
 
     def test_tools_configuration_checks_selected_names(self):
-        if not ya_tools_conf_supports_tools(self.root):
-            self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
         self.write("conf/README", "")
         for name, message in (
             ("missing", "missing.tool.json"),
@@ -76,8 +74,6 @@ class ToolsConfigurationTest(MakeTest):
                 self.assertIn(message, result.stderr)
 
     def test_empty_tool_selection_collects_all_tool_definitions(self):
-        if not ya_tools_conf_supports_tools(self.root):
-            self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
         self.write("ya.make", f"PY3_LIBRARY()\nYA_TOOLS_CONF({PROJECT}/conf TOOLS ${{UNSET_TOOLS}})\nEND()\n")
         configs = ("conf/tools/tools/parent.tool.json", "conf/tools/tools/nested/child.tool.json")
         for config in configs:
@@ -115,8 +111,6 @@ END()
         self.assertFalse(direct_objects.intersection(binary["deps"]))
 
     def test_depends_builds_program_with_selected_tool_configuration(self):
-        if not ya_tools_conf_supports_tools(self.root):
-            self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
         self.write("ya.make", f"EXECTEST()\nDEPENDS({PROJECT}/tool {PROJECT}/other)\nRUN(echo answer)\nEND()\n")
         self.write("other/ya.make", "PROGRAM(other)\nSRCS(main.cpp)\nEND()\n")
         self.write("other/main.cpp", "int main() { return 0; }\n")

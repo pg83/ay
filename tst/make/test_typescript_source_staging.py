@@ -1,14 +1,12 @@
 import json
-import re
 import tarfile
 
 from tst.backends import ay_only
-from tst.make.lib import MakeTest, TS_CONFIG, nodejs_version
+from tst.make.lib import MakeTest, nodejs_version
 
 
 NOTS_RUNNER = "devtools/frontend_build_platform/nots/builder"
 SOURCE_RUNNER = ("-DTS_USE_PREBUILT_NOTS_TOOL=no", "--host-platform-flag=TS_USE_PREBUILT_NOTS_TOOL=no")
-PYTHON_RUNNER = ("-DTS_NOTS_BUILDER_IMPL=python", "--host-platform-flag=TS_NOTS_BUILDER_IMPL=python")
 
 
 class TypescriptSourceStagingTest(MakeTest):
@@ -37,13 +35,7 @@ class TypescriptSourceStagingTest(MakeTest):
     def test_package_declares_regular_source_files(self):
         self.package_node(self.graph())
 
-    def require_source_runner(self):
-        declaration = self.root / NOTS_RUNNER / "ya.make"
-        if not declaration.is_file() or "NOTS_BUNDLE_RUNNER()" not in declaration.read_text():
-            self.skipTest("the configured nots tool does not declare the source-built bundle runner")
-
     def test_source_compiled_runner_declares_its_archive_input(self):
-        self.require_source_runner()
         graph = self.graph(*SOURCE_RUNNER)
         package = self.package_node(graph)
         runner, = [node for node in graph["graph"]
@@ -54,10 +46,6 @@ class TypescriptSourceStagingTest(MakeTest):
         archive = argv[argv.index("--archive") + 1].replace("$(BUILD_ROOT)", "$(B)")
         self.assertIn(archive, runner["inputs"])
         self.assertTrue(any(node["uid"] in runner["deps"] and archive in node["outputs"] for node in graph["graph"]))
-
-    def require_python_runner(self):
-        if not re.search(r"^[ \t]*TS_NOTS_BUILDER_IMPL[ \t]*=", (self.root / TS_CONFIG).read_text(), re.MULTILINE):
-            self.skipTest("the configured nots tool does not select a Python builder")
 
     def build_package(self, *flags):
         result = self.make(
@@ -90,12 +78,5 @@ class TypescriptSourceStagingTest(MakeTest):
 
     @ay_only("source-built runner execution uses the local executor")
     def test_source_compiled_runner_archives_regular_source(self):
-        self.require_source_runner()
         self.build_package(*SOURCE_RUNNER)
-        self.assert_package_archive()
-
-    @ay_only("Python runner execution uses the local executor")
-    def test_python_runner_archives_regular_source(self):
-        self.require_python_runner()
-        self.build_package(*PYTHON_RUNNER)
         self.assert_package_archive()

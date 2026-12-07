@@ -8,9 +8,6 @@ class ApphostTestEnvironmentTest(MakeTest):
         self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--env"], expected)
 
     def test_apphost_configuration_environment_follows_macro_call_order(self):
-        if not (self.root / "build/internal/conf/project_specific/apphost.conf").is_file():
-            self.skipTest("GENERAL_APPHOST_CONFIG requires the internal AppHost configuration")
-
         self.write("ya.make", f"""PY3TEST()
 TEST_SRCS(test_answer.py)
 CONFTEST_LOAD_POLICY_LOCAL()

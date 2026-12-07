@@ -31,12 +31,7 @@ class PytestResourceInputsTest(MakeTest):
         self.write_source_groups(sources)
         return self.graph("--target-platform=default-linux-x86_64", *flags)
 
-    def require_rewrite(self):
-        if "macro _PY3_ASSERT_REWRITE(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates build-time pytest assertion rewriting")
-
     def rewrite_graph(self, *sources, group=1024, static="yes"):
-        self.require_rewrite()
         return self.python_graph(*sources, flags=(f"-DPY3_RESFS_STATIC={static}", f"-DPY3_RESFS_PACK_GROUP={group}"))
 
     def archive(self, source, extension):
@@ -156,7 +151,6 @@ class PytestResourceInputsTest(MakeTest):
         self.assert_objcopy_payload(graph, producer, [(main, "a_first"), (main, "z_alias")])
 
     def test_repeated_import_name_keeps_one_resource_in_the_partial_graph(self):
-        self.require_rewrite()
         alias = f"{SHARED}=__tests__.repeat"
         self.write_source_groups((alias, TEST_SOURCE, alias))
         flags = ("--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
@@ -179,7 +173,6 @@ class PytestResourceInputsTest(MakeTest):
                       plain_stderr(result))
 
     def test_a_collision_rejects_all_outputs_of_the_later_action(self):
-        self.require_rewrite()
         shared = self.archive(SHARED, REWRITTEN)
         missing = self.archive(TEST_SOURCE, REWRITTEN).removeprefix(BUILD)
         duplicate = f"$B/{shared.removeprefix('$(B)/')} was already added in this project. Skip command"
@@ -222,7 +215,6 @@ class PytestResourceInputsTest(MakeTest):
                     self.assert_objcopy_payload(graph, producer, payload, companion=producer["outputs"][:1])
 
     def test_resource_from_a_rejected_rewrite_uses_the_later_secondary_output(self):
-        self.require_rewrite()
         self.write("ya.make", """\
 PY3TEST()
 TEST_SRCS(shared.py=__tests__.old)
@@ -247,7 +239,6 @@ END()
                                     companion=[primary], other_producers=[later])
 
     def test_rewrite_resource_resolves_the_operand_with_its_declared_root(self):
-        self.require_rewrite()
         self.write("ya.make", """\
 PY3TEST()
 TEST_SRCS(shared.py=__tests__.a ${CURDIR}/shared.py=__tests__.b ${BINDIR}/generated.py=__tests__.c)

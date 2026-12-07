@@ -39,9 +39,6 @@ class TypescriptDependencyResultsTest(MakeTest):
         self.write("ya.make", f"EXECTEST()\nDEPENDS({PROJECT}/schema)\nRUN(echo answer)\nEND()\n{extra}")
 
     def test_depends_keeps_native_extension_with_start_target_disabled(self):
-        conf = self.root / "build/internal/conf/project_specific/apphost.conf"
-        if not conf.is_file() or "module CPP_COW_PROTO:" not in conf.read_text():
-            self.skipTest("the build configuration has no CPP_COW_PROTO variant")
         self.schema("IF (MODULE_TAG == CPP_PROTO)\nONLY_TAGS(CPP_PROTO CPP_COW_PROTO TS_PROTO TS_PREPARE_DEPS)\nENDIF()",
                     "IF (MODULE_TAG == CPP_COW_PROTO)\nEXCLUDE_TAGS(CPP_COW_PROTO)\nCFLAGS(-DE2E_VARIANT=1)\nENDIF()")
         self.depends()
@@ -68,8 +65,6 @@ class TypescriptDependencyResultsTest(MakeTest):
 
     def test_dependency_selects_configured_siblings_in_their_own_contexts(self):
         config = "build/internal/conf/project_specific/apphost.conf"
-        if not (self.root / config).is_file():
-            self.skipTest("the build configuration has no internal module declarations")
         original = (self.root / config).read_text()
         self.write_tree(config, original + """
 multimodule PROTO_LIBRARY {

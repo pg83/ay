@@ -3,7 +3,7 @@ import os
 import re
 
 from tst.make.arcmount import ArcMount, FAST, SLOW, blob_id
-from tst.make.lib import MakeTest, ya_tools_conf_supports_tools
+from tst.make.lib import MakeTest
 
 
 PLUGIN = "build/plugins/res.py"
@@ -11,10 +11,6 @@ CONFIG = "build/ymake.core.conf"
 
 
 class YaToolsConfContractTest(MakeTest):
-    def require_tool_selection(self):
-        if not ya_tools_conf_supports_tools(self.root):
-            self.skipTest("YA_TOOLS_CONF has no TOOLS keyword in this configuration")
-
     def library(self, body):
         self.write("ya.make", f"PY3_LIBRARY()\n{body}\nEND()\n")
 
@@ -75,7 +71,6 @@ class YaToolsConfContractTest(MakeTest):
         self.assertEqual(self.packed_tool_files(self.graph()), [first, last, "tools/toolchains/chain.toolchain.json", "tools/tools/parent.tool.json"])
 
     def test_wrapper_forwards_its_expanded_arguments_to_the_plugin(self):
-        self.require_tool_selection()
         self.configure_wrapper("""macro _E2E_FORWARD_TOOLS(Root, USE[]) {
     _YA_TOOLS_CONF($Root alpha $USE)
 }
@@ -106,7 +101,6 @@ YA_TOOLS_CONF(skipped ${{CONF_DIR}} USE ${{TOOL_NAMES}})""")
         self.assertTrue(any(f"$(S)/{self.project_name}/conf/sentinel.txt" in node["inputs"] for node in graph["graph"]))
 
     def test_wrapper_without_tools_keyword_still_uses_the_active_plugin(self):
-        self.require_tool_selection()
         self.configure_wrapper("""macro YA_TOOLS_CONF(Dir) {
     _YA_TOOLS_CONF($Dir)
 }""")
@@ -116,7 +110,6 @@ YA_TOOLS_CONF(skipped ${{CONF_DIR}} USE ${{TOOL_NAMES}})""")
         self.assertEqual(self.packed_tool_files(self.graph()), ["tools/tools/parent.tool.json"])
 
     def test_invalid_selected_tool_json_reports_the_plugin_error(self):
-        self.require_tool_selection()
         directory = f"{self.project_name}/conf"
         self.library(f"YA_TOOLS_CONF({directory} TOOLS broken)")
         self.write("conf/tools/tools/broken.tool.json", '{"tool": }\n')

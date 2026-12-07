@@ -317,8 +317,6 @@ packages:
 
     def test_inactive_explicit_tarball_values_do_not_reach_archives(self):
         self.lock_resolution({"tarball": "file:./package-1.2.3.tgz"})
-        if not self.registry_only_tarballs():
-            self.skipTest("uses the registry archive implementation")
         plugin = self.lockfile_plugin().replace("_registry_tarball_from_package_key", "registry_archive")
         select = "tarball_url, tarball_path = registry_archive(key)"
         construct = "return LockfilePackageMeta(key, tarball_url, tarball_path, integrity, integrity_algorithm)"

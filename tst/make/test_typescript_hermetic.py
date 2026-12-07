@@ -2,7 +2,7 @@ import base64
 import json
 import shlex
 
-from tst.make.lib import MakeTest, TS_CONFIG, nodejs_version
+from tst.make.lib import MakeTest, nodejs_version
 
 
 LINUX = ("--host-platform=default-linux-x86_64", "--target-platform=default-linux-x86_64")
@@ -113,9 +113,6 @@ class TypescriptHermeticTest(MakeTest):
         self.assert_hermetic_actions(AUTOCHECK, hermetic=True, build_hermetic=False, local_cli="no")
 
     def test_current_dist_defaults_and_overrides(self):
-        conf = (self.root / TS_CONFIG).read_text()
-        if '_TS_HERMETIC_NODE_MODULES_DEFAULT' not in conf or '$TS_HERMETIC == "yes"' not in conf:
-            self.skipTest("requires front-end hermetic defaults for distbuild")
         self.package("TS_LIBRARY")
         for flags, hermetic, local_cli in (
             ((), False, "yes"),

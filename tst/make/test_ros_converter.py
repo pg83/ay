@@ -10,15 +10,7 @@ ZERO_COPY_SUFFIXES = (".cc", "_zero_copy.cc", ".h", "_zero_copy.h", "_ros_conver
 
 class RosConverterTest(MakeTest):
     def require_converter(self):
-        config = (self.root / ROS_CONFIG).read_text()
-        if not any(
-            isinstance(test, ast.Compare) and any(
-                isinstance(value, ast.Constant) and value.value == "INCLUDE_CONVERTER" for value in test.comparators
-            )
-            for test in ros_srcs_conditions(self.root)
-        ):
-            self.skipTest("the active ROS_SRCS does not recognize INCLUDE_CONVERTER")
-        return config
+        return (self.root / ROS_CONFIG).read_text()
 
     def replace_in_tree(self, path, old, new):
         text = (self.root / path).read_text()
@@ -192,8 +184,6 @@ END()
             self.assertIn("Unsupported ROS file: Divide.srv", plain_stderr(result))
 
     def require_services(self):
-        if not ros_supports_services(self.root):
-            self.skipTest("the active ROS_SRCS does not accept services")
         return any(
             isinstance(test, ast.Compare) and isinstance(test.left, ast.Call)
             and any(isinstance(arg, ast.Constant) and arg.value == "_ROS_SPLIT_GENERATION" for arg in test.left.args)
@@ -265,8 +255,6 @@ END()
                                        {part + ".cc", header, *message_inputs})
 
     def test_service_command_does_not_change_ros_srcs(self):
-        if ros_supports_services(self.root):
-            self.skipTest("the active ROS_SRCS accepts services")
         config = (self.root / ROS_CONFIG).read_text()
         self.assertNotIn("macro ROS_SRV_CMD(", config)
         self.write_tree(ROS_CONFIG, config + "\nmacro ROS_SRV_CMD(SRC) {\n    .CMD=$_ROS_MSG_CMDLINE\n}\n")

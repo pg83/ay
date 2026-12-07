@@ -6,8 +6,6 @@ from tst.make.lib import MakeTest, PROJECT
 class PytestAssertRewriteTest(MakeTest):
     def setUp(self):
         super().setUp()
-        if "macro _PY3_ASSERT_REWRITE(" not in (self.root / "build/ymake.core.conf").read_text():
-            self.skipTest("the build configuration predates build-time pytest assertion rewriting")
         self.write("empty.policy", "")
         self.write_tree("build/internal/conf/rules.conf", f"PEERDIRS_RULES_PATH={PROJECT}/empty.policy\n")
         self.write("ya.make", f"""PY3TEST(rewrite_test)

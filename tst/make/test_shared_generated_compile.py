@@ -2,11 +2,6 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 class SharedGeneratedCompileTest(MakeTest):
-    def require_cow(self):
-        config = self.root / "build/internal/conf/project_specific/apphost.conf"
-        if not config.is_file() or "module CPP_COW_PROTO:" not in config.read_text():
-            self.skipTest("the build configuration has no CPP_COW_PROTO variant")
-
     def proto_peers(self):
         for variant in ("native", "other"):
             directory = f"{variant}_peer"
@@ -79,7 +74,6 @@ END()
         self.assertFalse(any(other in node["outputs"] or other + ".o" in node["outputs"] for node in graph["graph"]))
 
     def test_shared_copy_from_enabled_variant_with_start_target_disabled(self):
-        self.require_cow()
         self.proto_peers()
         tags = "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)"
         guard = "MODULE_TAG == CPP_COW_PROTO"
@@ -92,7 +86,6 @@ END()
                 self.assert_copy_scope(graph, directory, True)
 
     def test_excluded_variant_does_not_contribute_its_commands(self):
-        self.require_cow()
         self.proto_peers()
         tags = "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)\nEXCLUDE_TAGS(CPP_COW_PROTO)"
         self.copy_sources("excluded", tags, "MODULE_TAG == CPP_COW_PROTO", other_only_source="absent/missing.tmpl")
@@ -100,7 +93,6 @@ END()
         self.assert_copy_scope(self.graph(), "excluded", False)
 
     def test_rejected_action_does_not_own_the_shared_compile(self):
-        self.require_cow()
         self.write("ya.make", """\
 PROTO_LIBRARY()
 ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)
@@ -129,7 +121,6 @@ END()
         self.assertEqual(owners, ["-DNATIVE_OWNER"])
 
     def test_shared_compile_uses_the_declaring_variant_wrapper_and_hidden_input(self):
-        self.require_cow()
         config = "build/internal/conf/project_specific/apphost.conf"
         content = (self.root / config).read_text()
         self.write_tree(config, content + f"""
@@ -174,7 +165,6 @@ END()
         self.assertNotIn(tool["uid"], handwritten["deps"])
 
     def test_platform_exclusion_overrides_the_makefile_tags(self):
-        self.require_cow()
         self.proto_peers()
         self.copy_sources(
             "excluded", "ONLY_TAGS(CPP_PROTO CPP_COW_PROTO)", "MODULE_TAG == CPP_COW_PROTO",
@@ -190,7 +180,6 @@ END()
         self.assert_copy_scope(self.graph(), "native_only", False)
 
     def test_configured_tag_order_and_opt_in_control_shared_compilation(self):
-        self.require_cow()
         config = "build/internal/conf/project_specific/apphost.conf"
         content = (self.root / config).read_text()
         self.write_tree(config, content + """\

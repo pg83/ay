@@ -20,8 +20,6 @@ class DocumentationRenderEnvironmentTest(MakeTest):
 
     def test_configured_render_environment(self):
         config = (self.root / DOCS_CONF).read_text()
-        if CACHE_MODIFIER not in config:
-            self.skipTest("the pinned docs.conf has no YFM cache environment declaration")
         cache = "_DOCS_YFM_CACHE_ENV=PKG_NATIVE_CACHE_PATH=$BINDIR/__pkg_cache"
         java = "_DOCS_PLANTUML_JAVA_PATH=JAVA_PATH=$JDK21_RESOURCE_GLOBAL/bin/java"
         self.assertIn(cache, config)
@@ -33,8 +31,6 @@ class DocumentationRenderEnvironmentTest(MakeTest):
 
     def test_indirect_render_environment(self):
         config = (self.root / DOCS_CONF).read_text()
-        if CACHE_MODIFIER not in config:
-            self.skipTest("docs.conf has no YFM cache environment declaration")
         cmdline = "_DOCS_YFM_CMDLINE=\\\n"
         self.assertIn(cmdline, config)
         config = config.replace(CACHE_MODIFIER, "$_AY_E2E_RENDER_ENV", 1)

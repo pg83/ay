@@ -122,8 +122,6 @@ END()
     def test_configured_lint_inputs_follow_the_plugin_filter(self):
         original = (self.root / GO_PLUGIN).read_text()
         filter_clause = "not path.startswith('$S/contrib/')"
-        if "unit.set(['_GO_VET_LINT_CONFIGS', ''])" not in original:
-            self.skipTest("the configured Go source hook does not filter vet configs")
         self.assertIn(filter_clause, original)
         self.write_tree(GO_PLUGIN, original.replace(filter_clause, f"not path.startswith('$S/{PROJECT}/')"))
 

@@ -197,8 +197,6 @@ func value() int { return int(C.value()) }
         config_path = "build/conf/project_specific/yql_udf.conf"
         source = self.root / config_path
         config = source.read_text() if source.is_file() else ""
-        if not re.search(r"(?m)^[ \t]*module[ \t]+YQL_INTERNALIZED_LIBRARY_FAT\b", config):
-            self.skipTest("requires the configured YQL_INTERNALIZED_LIBRARY_FAT module")
 
         display = r'(?m)^([ \t]*LINK_FAT_OBJECT[ \t]*=(?:.*\\[ \t]*\n)*.*\bkv:[ \t]*"p[ \t]+)LD(?=")'
         config, changed = re.subn(display, r"\g<1>AR", config)
