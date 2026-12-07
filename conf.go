@@ -2083,7 +2083,7 @@ func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
 func baseMacro(name STR) bool {
 	switch name {
 	case kwSET, kwDEFAULT, strSetAppend, strSetAppendWithGlobal, strEnable, strDisable,
-		strGlob, strLateGlob, strMessage, strNevercache:
+		strGlob, strLateGlob, strMessage, strNevercache, strPeerPolicy:
 		return true
 	}
 
@@ -3321,6 +3321,14 @@ func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, dept
 
 			if constant {
 				cached.args, cached.constant = args, true
+			}
+		}
+
+		if call.name == strPeerPolicy {
+			if _, words := peerPolicyWords(args); words == nil {
+				onWarn(Warn{Kind: WarnBadMacroArgs, Where: makeFileWhere(modulePath), Error: v.Raw.string() + " requires exactly one ALLOW or DENY mode and at least one pattern per invocation"})
+
+				continue
 			}
 		}
 

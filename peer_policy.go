@@ -423,3 +423,37 @@ func (p *Platform) allowPeer(from, to STR, onWarn func(Warn)) bool {
 
 	return false
 }
+
+func peerPolicyWords(args []ANY) (ENV, []ANY) {
+	if len(args) < 3 {
+		return 0, nil
+	}
+
+	variable := envPeerToPolicyOverride
+
+	switch args[0] {
+	case kwFROM.any():
+		variable = envPeerFromPolicy
+	case kwTO.any():
+	default:
+		return 0, nil
+	}
+
+	mode := args[1].string()
+
+	if mode != "ALLOW" && mode != "DENY" {
+		return 0, nil
+	}
+
+	words := make([]ANY, 0, 2*(len(args)-2))
+
+	for _, pattern := range args[2:] {
+		if text := pattern.string(); text == "ALLOW" || text == "DENY" {
+			return 0, nil
+		}
+
+		words = append(words, args[1], pattern)
+	}
+
+	return variable, words
+}

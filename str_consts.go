@@ -732,6 +732,7 @@ var (
 	strPassPeers                                                                             = internStr("PASS_PEERS")
 	strPath                                                                                  = internStr("--path")
 	strPeerExport                                                                            = internStr("_PEER_EXPORT")
+	strPeerPolicy                                                                            = internStr("_PEERDIR_POLICY")
 	strPeerQuery                                                                             = internStr("_PEER_QUERY")
 	strPeerdirTags                                                                           = internStr("PEERDIR_TAGS")
 	strPerl                                                                                  = internStr("-perl")

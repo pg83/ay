@@ -3190,6 +3190,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
+			if v.Raw == strPeerPolicy {
+				if variable, words := peerPolicyWords(v.Args); words != nil {
+					env.appendANYs(variable, words)
+					d.setVars.append(variable.str(), words)
+				}
+
+				continue
+			}
+
 			if v.Raw == strRunJavaProgram {
 				raw := v.Args
 
