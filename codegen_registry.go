@@ -216,7 +216,17 @@ type ModuleInputInfo struct {
 	Includes             []VFS
 	CythonGlobalIncludes []VFS
 	Globals              *ModuleGlobalInfo
+	SearchIncludes       *[]VFS
+	SearchFix            FixID
 	PassPeers            bool
+}
+
+func (i *ModuleInputInfo) searchIncludes() []VFS {
+	if i.SearchIncludes != nil {
+		return *i.SearchIncludes
+	}
+
+	return nil
 }
 
 type ModuleGlobalInfo struct {

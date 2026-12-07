@@ -84,6 +84,10 @@ func (ctx *GenCtx) activateNodeInputs(node *Node, selectProducer func(NodeRef)) 
 	for _, id := range node.inputFixes() {
 		entry := f.entries.s[id-1]
 
+		if entry.kind == fixSearchIncludes {
+			continue
+		}
+
 		registry = entry.scanner.codegen
 		buildDeps, module = registry.moduleBuildDeps.get(node.Ref)
 
@@ -141,9 +145,7 @@ func (ctx *GenCtx) requireHostTool(path ARG) *ModuleEmitResult {
 }
 
 func (ctx *GenCtx) bindForeignTools() {
-	weak := nodeRefScratches.get()
-
-	defer func() { nodeRefScratches.put(weak) }()
+	var weakModules []NodeRef
 
 	var selected BitSet
 	var deferred []NodeRef
@@ -206,17 +208,7 @@ func (ctx *GenCtx) bindForeignTools() {
 			if !module {
 				deps = node.DepRefs
 			} else if !slices.Equal(deps, node.DepRefs) {
-				dedupers.with(func(seen *DeDuper) {
-					for _, dep := range deps {
-						seen.addStable(dep.strID())
-					}
-
-					for _, dep := range node.DepRefs {
-						if seen.addStable(dep.strID()) {
-							weak = append(weak, dep)
-						}
-					}
-				})
+				weakModules = append(weakModules, ref)
 			}
 
 			stack = append(stack, deps...)
@@ -231,7 +223,9 @@ func (ctx *GenCtx) bindForeignTools() {
 
 			for _, resource := range node.Resources {
 				if dep, ok := node.resourceRef(resource, ctx.emit.fetchRefs); ok {
-					weak = append(weak, dep)
+					// The fetch registry contains emitted leaves. Selecting one
+					// requires no input activation or host tool binding.
+					selected.add(uint32(dep))
 				}
 			}
 		}
@@ -254,10 +248,28 @@ func (ctx *GenCtx) bindForeignTools() {
 		}
 	}
 
-	weak = append(weak, ctx.emit.publicationRoots...)
-	weak = append(weak, ctx.emit.results...)
+	// Process the weak frontier in visitor order, after the build edges have
+	// selected their producers. Module include and Search edges already live
+	// on the node. Only still-unselected producers need a visit here.
+	visit := func(ref NodeRef) {
+		if !selected.has(uint32(ref)) && ctx.emit.nodes.s[ref] != nil {
+			stack = ctx.activateSelectedInputs(&selected, append(stack, ref))
+		}
+	}
+	visitRoots := func(roots []NodeRef) {
+		for _, ref := range slices.Backward(roots) {
+			visit(ref)
+		}
+	}
 
-	ctx.emit.exportEligible = ctx.activateSelectedInputs(selected, weak)
+	publications := ctx.emit.publicationRoots
+	visitRoots(ctx.emit.results)
+	visitRoots(publications)
+	for _, owner := range slices.Backward(weakModules) {
+		stack = ctx.activateWeakModuleInputs(&selected, stack, owner)
+	}
+
+	ctx.emit.exportEligible = selected
 
 	for _, node := range ctx.emit.nodes.s {
 		if node == nil {
@@ -294,6 +306,30 @@ func (ctx *GenCtx) bindForeignTools() {
 			node.ForeignDepRefs[i] = ctx.foreignToolRef(target)
 		}
 	}
+}
+
+func (ctx *GenCtx) activateWeakModuleInputs(selected *BitSet, stack []NodeRef, owner NodeRef) []NodeRef {
+	refs := ctx.emit.nodes.s[owner].DepRefs
+	for _, ref := range refs {
+		if !selected.has(uint32(ref)) && ctx.emit.nodes.s[ref] != nil {
+			deps, _ := ctx.moduleBuildDeps(owner)
+			dedupers.with(func(seen *DeDuper) {
+				for _, dep := range deps {
+					seen.addStable(dep.strID())
+				}
+
+				for _, dep := range refs {
+					if !selected.has(uint32(dep)) && seen.addStable(dep.strID()) {
+						stack = append(stack, dep)
+					}
+				}
+			})
+
+			return ctx.activateSelectedInputs(selected, stack)
+		}
+	}
+
+	return stack
 }
 
 func (e *StreamingEmitter) reachableNodes(roots []NodeRef) BitSet {

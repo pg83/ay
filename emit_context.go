@@ -7,8 +7,11 @@ import (
 
 type PeerContext struct {
 	Modules           []VFS
+	SearchIncludes    InputChunks
+	SearchFixes       []FixID
 	BuildFromInputs   InputChunks
 	BuildFromPeers    []VFS
+	BuildFromSearch   []FixID
 	GlobalSources     []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
@@ -19,6 +22,15 @@ type PeerContext struct {
 	LDFlagsGlobal     []ANY
 	GoLDFlagsGlobal   []ANY
 	LDResources       []STR
+}
+
+func (p *PeerContext) addSearchFix(fix FixID, buildFrom bool) {
+	if fix != 0 {
+		p.SearchFixes = append(p.SearchFixes, fix)
+		if buildFrom {
+			p.BuildFromSearch = append(p.BuildFromSearch, fix)
+		}
+	}
 }
 
 type EmitContext struct {
@@ -337,59 +349,39 @@ func (e *EmitContext) resolveCodegenInputRefs(node *Node, inputs InputChunks, in
 	}
 
 	if len(node.DepRefs)+len(refs) <= 16 {
-		out := na.noderefs.alloc(len(node.DepRefs) + len(refs))
-		k := copy(out, node.DepRefs)
+		added := refs[:0]
 
 		for _, ref := range refs {
-			seen := false
-
-			for _, previous := range out[:k] {
-				if previous == ref {
-					seen = true
-
-					break
-				}
-			}
-
-			if !seen {
-				out[k] = ref
-				k++
+			if !slices.Contains(node.DepRefs, ref) && !slices.Contains(added, ref) {
+				added = append(added, ref)
 			}
 		}
 
-		na.noderefs.commit(k)
-		node.DepRefs = out[:k]
+		if len(added) > 0 {
+			node.DepRefs = na.refsJoined(node.DepRefs, added)
+		}
 		nodeRefScratches.put(refs)
 
 		return
 	}
 
-	var result []NodeRef
+	added := refs[:0]
 
 	dedupers.with(func(deduper *DeDuper) {
-		out := na.noderefs.alloc(len(node.DepRefs) + len(refs))
-		k := 0
-
 		for _, ref := range node.DepRefs {
 			deduper.addStable(ref.strID())
-			out[k] = ref
-			k++
 		}
 
 		for _, ref := range refs {
-			if !deduper.addStable(ref.strID()) {
-				continue
+			if deduper.addStable(ref.strID()) {
+				added = append(added, ref)
 			}
-
-			out[k] = ref
-			k++
 		}
-
-		na.noderefs.commit(k)
-		result = out[:k]
 	})
 
-	node.DepRefs = result
+	if len(added) > 0 {
+		node.DepRefs = na.refsJoined(node.DepRefs, added)
+	}
 	nodeRefScratches.put(refs)
 }
 

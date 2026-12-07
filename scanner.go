@@ -593,14 +593,15 @@ func (s *IncludeScanner) parsedBucketForInput(vfsPath VFS, sourceBucket ParsedIn
 
 func (sc *ScanCtx) appendResolvedChildren(out []VFS, vfsPath VFS, previous ScannedChildren) []VFS {
 	s := sc.scanner
+	activate := vfsPath.isBuild() && !sc.initialOnly && !sc.readOnly
 
-	if vfsPath.isBuild() && !sc.initialOnly {
+	if activate {
 		s.codegen.use(vfsPath)
 	}
 
 	own, compileExtra, info, inducedBucket := s.parsedIncludes(vfsPath, sc.parser)
 
-	if vfsPath.isBuild() && !sc.initialOnly {
+	if activate {
 		previous, _ = s.codegen.files.get1(vfsPath)
 	}
 
@@ -1261,7 +1262,7 @@ func buildCfgResolveIndex(cfg *ScanConfig) *CfgResolveIndex {
 }
 
 func (sc *ScanCtx) cacheSearchTier(targetID STR, out VFS) VFS {
-	if sc.initialOnly && out == 0 {
+	if sc.readOnly || sc.initialOnly && out == 0 {
 		return out
 	}
 

@@ -97,6 +97,7 @@ func (e *EmitContext) emitModuleNode(node NodeSpec, useGlobals bool) NodeRef {
 		peers = e.peers.Modules
 		buildFrom = e.peers.BuildFromInputs
 		e.deferBuildFromSources(&node.Node, e.peers.BuildFromPeers)
+		e.deferBuildFromSearch(&node.Node, e.peers.BuildFromSearch)
 	}
 
 	e.includeNodeInputs(&node)
@@ -174,6 +175,14 @@ func (e *EmitContext) deferBuildFromSources(node *Node, peers []VFS) {
 	for _, peer := range peers {
 		e.scanner.addInputFix(node, peer, fixBuildFromSources)
 	}
+}
+
+func (e *EmitContext) deferBuildFromSearch(node *Node, peers []FixID) {
+	if len(peers) == 0 {
+		return
+	}
+
+	e.scanner.fixer.addNodeFix(node, e.scanner.searchInputFix(nil, peers))
 }
 
 func (e *EmitContext) appendModuleInputs(inputs InputChunks, modules []VFS, buildFrom InputChunks, useGlobals bool) InputChunks {
@@ -450,6 +459,11 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 		passPeers = stringIsTruthy(value.string())
 	}
 
+	// An Include peer contributes to the include closure. A BuildFrom peer
+	// contributes to the module command, and PassPeers also exports its closure.
+	searchIncludes, searchFix := e.moduleSearchIncludes(result.SearchScope, passPeers || !e.d.confModule.has(moduleBuildFromPeers))
+	hasSearch := len(searchIncludes) > 0 || searchFix != 0
+
 	if passPeers && e.peers != nil {
 		count := len(e.peers.Modules)
 
@@ -480,7 +494,7 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 
 	cythonIncludes := e.ctx.na.dedupClosure(e.d.cythonAddInclGlobal, cythonPeers)
 
-	if len(e.moduleIncludeRoots) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 {
+	if len(e.moduleIncludeRoots) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 && !hasSearch {
 		return
 	}
 
@@ -496,12 +510,17 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 
 	ownIncludes = ownIncludes[:len(ownIncludes):len(ownIncludes)]
 
-	if len(ownIncludes) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 {
+	if len(ownIncludes) == 0 && len(peerInputs) == 0 && len(globals) == 0 && len(cythonIncludes) == 0 && !hasSearch {
 		return
 	}
 
 	includes := e.ctx.na.dedupClosure(ownIncludes, peerInputs)
-	inputs := ModuleInputInfo{Includes: includes, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+	inputs := ModuleInputInfo{Includes: includes, SearchFix: searchFix, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+
+	if len(searchIncludes) > 0 {
+		inputs.SearchIncludes = e.ctx.na.inputs.one()
+		*inputs.SearchIncludes = searchIncludes
+	}
 
 	if len(globals) > 0 {
 		inputs.Globals = e.ctx.na.moduleGlobals.one()
@@ -509,6 +528,52 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 	}
 
 	e.codegen.setModuleInputs(output, e.d.moduleStmt.Name, inputs)
+}
+
+func (e *EmitContext) moduleSearchIncludes(scope *CommandScope, passPeerIncludes bool) ([]VFS, FixID) {
+	var peers InputChunks
+	var peerFixes []FixID
+
+	if passPeerIncludes && e.peers != nil {
+		peers = e.peers.SearchIncludes
+		peerFixes = e.peers.SearchFixes
+	}
+
+	if scope == nil && len(peers) == 0 && len(peerFixes) == 0 {
+		return nil, 0
+	}
+
+	if e.instance.Platform.Flags[envSANDBOXING] != strYes {
+		return nil, 0
+	}
+
+	// TJSONVisitor visits source Search edges in full-input mode. Their
+	// generated inputs travel as IncludedDeps until a BuildFrom consumes them.
+	if scope == nil {
+		fix := e.scanner.searchInputFix(nil, peerFixes)
+		if len(peers) == 1 {
+			return peers[0], fix
+		}
+
+		return e.ctx.na.dedupClosure(nil, peers), fix
+	}
+
+	inputs := scope.scanner.collectSearchIncludes(scope.headers, e.d.scanCtx, vfsScratches.get())
+	result := e.ctx.na.dedupClosure(inputs, peers)
+	vfsScratches.put(inputs)
+
+	// FindLostIncludes can settle an include already reached by compilation
+	// after the module's Search edge was configured.
+	roots := vfsScratches.get()
+	for _, root := range scope.headers {
+		if cl, ok := scope.scanner.closure(root); ok && cl.incomplete {
+			roots = append(roots, root)
+		}
+	}
+	fix := scope.scanner.searchInputFix(e.ctx.na.vfsList(roots...), peerFixes)
+	vfsScratches.put(roots)
+
+	return result, fix
 }
 
 func (e *EmitContext) linkerPluginPaths() (plugins []VFS) {
