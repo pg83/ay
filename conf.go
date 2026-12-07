@@ -2030,7 +2030,8 @@ func (t *confTables) bodyDirs(module *confModule) []ConfMacroCall {
 
 	for i := len(chain) - 1; i >= 0; i-- {
 		for _, call := range chain[i].body {
-			if call.name != strGhostPeerdir && !module.limits.ignored.has(call.name) && t.program.callNeedsExpansion(call.name) {
+			if call.name != strGhostPeerdir && !module.limits.ignored.has(call.name) &&
+				(call.name == kwSRCS || t.program.callNeedsExpansion(call.name)) {
 				dirs = append(dirs, call)
 			}
 		}

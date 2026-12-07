@@ -1797,7 +1797,7 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 
 		args := platform.conf.state.macroArgs(text)
 		name := platform.conf.program.specializeCall(call.name, args)
-		if moduleBodyStatement(name) {
+		if name == kwSRCS || moduleBodyStatement(name) {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform)
 		} else if platform.conf.program.expandBodies.has(uint32(name)) {
 			d.bodyDirCall(ctx, modulePath, kind, language, name, platform.conf.alias(name), args, env, onWarn, platform)

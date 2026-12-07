@@ -167,7 +167,9 @@ func (e *EmitContext) emitYqlFatArchive(env Environment, archives, globals []VFS
 
 	// A path can be produced and consumed by different steps of this action.
 	inputs = slices.DeleteFunc(inputs, func(input VFS) bool { return slices.Contains(outputs, input) })
-	roots := na.rootInputList(e.outs, archives, globals, na.vfsList(inputs...))
+
+	// The emission frame reuses its object list for later modules.
+	roots := na.rootInputList(na.vfsList(e.outs...), archives, globals, na.vfsList(inputs...))
 	inputChunks := roots
 	if len(tools) > 0 {
 		inputChunks = na.inputList(na.vfsList(tools...), roots...)
