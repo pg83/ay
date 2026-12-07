@@ -2,14 +2,21 @@ package main
 
 func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 	if jm.unit.kind != juContrib {
+		addComponent := func(component VFS) {
+			if ref := b.use(component); ref != 0 {
+				b.input(component)
+				b.deps = append(b.deps, ref)
+			}
+		}
+
 		add := func(res *ModuleEmitResult) {
-			if res.SbomComponentRef != nil {
-				b.input(*res.SbomComponentPath)
-				b.deps = append(b.deps, *res.SbomComponentRef)
+			if res.SbomComponentPath != nil {
+				addComponent(*res.SbomComponentPath)
 			}
 
-			b.input(res.PeerSbomClosurePaths...)
-			b.deps = append(b.deps, res.PeerSbomClosureRefs...)
+			for _, component := range res.PeerSbomClosurePaths {
+				addComponent(component)
+			}
 		}
 
 		for _, peer := range jm.unmanageable {
@@ -20,18 +27,20 @@ func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 			add(peer.res)
 		}
 
-		for entry := range b.ctx.javaManagedPeersClosure(jm) {
-			if entry.java != nil {
-				entry.java.eachUnmanageable(func(peer javaForeignPeer) {
-					if output := moduleOutputPath(peer.res); output != 0 {
-						b.modulePeers = append(b.modulePeers, output)
-					}
+		for _, id := range b.ctx.javaManagedOf(jm).mods {
+			module := b.ctx.jc.byID[id]
 
+			module.eachUnmanageable(func(peer javaForeignPeer) {
+				if output := moduleOutputPath(peer.res); output != 0 {
+					b.modulePeers = append(b.modulePeers, output)
+				}
+
+				// A managed peer always supplies its jar. Its included
+				// toolchain metadata crosses the edge only with PASS_PEERS.
+				if module.passPeers {
 					add(peer.res)
-				})
-			} else {
-				add(entry.foreign)
-			}
+				}
+			})
 		}
 	}
 

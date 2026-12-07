@@ -538,8 +538,8 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	jm.target = build(dir, "/", jm.data.prefix, jm.name, unit.suffix)
 
-	if jm.data.uberjar {
-		jm.passPeers = false
+	if env.hasBindingID(envPassPeers) {
+		jm.passPeers = env.bool(envPassPeers)
 	}
 
 	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm, peerPolicies: ctx.parsers.modulePeerPolicies(env, dir)}
