@@ -11,9 +11,12 @@ type CmdInput struct {
 }
 
 type CmdOutput struct {
-	path   VFS
-	global bool
-	noauto bool
+	name     ANY
+	path     VFS
+	global   bool
+	noauto   bool
+	noRel    bool
+	toBinDir bool
 }
 
 type CmdTool struct {
@@ -49,6 +52,11 @@ type CmdEval struct {
 	args      []ANY
 	cmds      []Cmd
 	cmdEnv    EnvVars
+	envDone   bool
+	cwd       ANY
+	stdout    VFS
+	inputDir  string
+	buildDir  string
 	resources []STR
 	kv        KV
 	kvExts    []KVExt
@@ -129,6 +137,8 @@ func (ev *CmdEval) start(e *EmitContext, name STR) {
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts = ev.resources[:0], ev.kvExts[:0]
 	ev.kv = KV{}
+	ev.inputDir = e.instance.Path.relString()
+	ev.buildDir = ev.inputDir
 }
 
 func (ev *CmdEval) unsupported(what string) {
@@ -408,22 +418,29 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 
 		switch mod.fn {
 		case cmdFnInput:
-			if len(mod.args) != 1 || ev.modText(mod.args[0]) != "TEXT" {
-				ev.unsupported("an input without the TEXT context")
+			text := false
+
+			switch len(mod.args) {
+			case 0:
+			case 1:
+				if ev.modText(mod.args[0]) != "TEXT" {
+					ev.unsupported("an input context other than TEXT")
+				}
+
+				text = true
+			default:
+				throwFmt("%s: modifier input expects at most a context", ev.name.string())
 			}
 
 			for j, w := range words {
 				path := ev.inputPath(w)
 
-				ev.addInput(CmdInput{path: path, text: true})
+				ev.addInput(CmdInput{path: path, text: text})
 				words[j] = path.any()
 			}
 		case cmdFnOutput:
 			for j, w := range words {
-				path := ev.outputPath(w)
-
-				ev.addOutput(path)
-				words[j] = path.any()
+				words[j] = ev.addOutput(w).any()
 			}
 		case cmdFnTool:
 			for j, w := range words {
@@ -432,20 +449,91 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 				ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
 				words[j] = binary.any()
 			}
-		case cmdFnGlobal, cmdFnNoAutoSrc:
-			for _, w := range words {
+		case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir:
+			for j, w := range words {
 				k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
 
 				if k < 0 {
 					throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
 				}
 
-				if mod.fn == cmdFnGlobal {
-					ev.outputs[k].global = true
-				} else {
-					ev.outputs[k].noauto = true
+				o := &ev.outputs[k]
+
+				switch mod.fn {
+				case cmdFnGlobal:
+					o.global = true
+				case cmdFnNoAutoSrc:
+					o.noauto = true
+				case cmdFnNoRel:
+					o.noRel = true
+				default:
+					o.toBinDir = true
+				}
+
+				o.path = ev.outputPath(*o)
+				words[j] = o.path.any()
+			}
+		case cmdFnCwd:
+			if w, ok := ev.single(mod.fn, words); ok {
+				ev.cwd = cwdANY(ev.writerText(w))
+			}
+
+			out = out[:mark]
+		case cmdFnAsStdout:
+			if w, ok := ev.single(mod.fn, words); ok {
+				path := w.vfs()
+
+				if path == 0 {
+					ev.unsupported("stdout to a value that is not a path")
+				}
+
+				ev.stdout = path
+			}
+
+			out = out[:mark]
+		case cmdFnPrnOnlyRoot:
+			for j, w := range words {
+				words[j] = ev.rootOf(w).any()
+			}
+		case cmdFnSuf:
+			if len(mod.args) != 1 {
+				throwFmt("%s: modifier suf expects a suffix", ev.name.string())
+			}
+
+			suffix := ev.modText(mod.args[0])
+
+			for j, w := range words {
+				words[j] = internAny(w.string() + suffix)
+			}
+		case cmdFnCutPath:
+			for j, w := range words {
+				s := w.string()
+
+				words[j] = internAny(s[strings.LastIndexByte(s, '/')+1:])
+			}
+		case cmdFnCutExt, cmdFnCutAllExt:
+			for j, w := range words {
+				words[j] = internAny(cmdCutExt(w.string(), mod.fn == cmdFnCutAllExt))
+			}
+		case cmdFnLastExt:
+			for j, w := range words {
+				words[j] = internAny(cmdLastExt(w.string()))
+			}
+		case cmdFnExtFilter:
+			if len(mod.args) != 1 {
+				throwFmt("%s: modifier ext expects an extension", ev.name.string())
+			}
+
+			ext := ev.modText(mod.args[0])
+			kept := words[:0]
+
+			for _, w := range words {
+				if strings.HasSuffix(w.string(), ext) {
+					kept = append(kept, w)
 				}
 			}
+
+			out = out[:mark+len(kept)]
 		case cmdFnHide:
 			out = out[:mark]
 		case cmdFnKeyValue:
@@ -454,7 +542,7 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 			out = out[:mark]
 		case cmdFnSetEnv:
 			for _, w := range words {
-				ev.setEnv(w.string())
+				ev.setEnv(ev.writerText(w))
 			}
 
 			out = out[:mark]
@@ -486,44 +574,141 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 	return out
 }
 
-func (ev *CmdEval) inputPath(w ANY) VFS {
-	path := w.vfs()
+func (ev *CmdEval) single(fn CmdFunc, words []ANY) (ANY, bool) {
+	switch len(words) {
+	case 0:
+		return 0, false
+	case 1:
+		return words[0], true
+	}
 
-	if path == 0 {
-		ev.unsupported("an input that is not a resolved path")
+	throwFmt("%s: modifier %s does not support arrays", ev.name.string(), fn.name())
+
+	return 0, false
+}
+
+func (ev *CmdEval) writerText(w ANY) string {
+	s := w.string()
+
+	if w.vfs() == 0 && strings.ContainsRune(s, '$') && !cmdRootText(s) {
+		ev.unsupported("a variable inside the value of a writer modifier")
+	}
+
+	return s
+}
+
+func cmdRootText(s string) bool {
+	return s == "$(S)" || s == "$(B)" || vfsHasPrefix(s)
+}
+
+func (ev *CmdEval) rootOf(w ANY) VFS {
+	if s := w.string(); cmdRootText(s) {
+		if cwdVFS(s).isBuild() {
+			return bldRootDirVFS
+		}
+
+		return srcRootDirVFS
+	}
+
+	ev.unsupported("rootdir of a value that is not a path")
+
+	return 0
+}
+
+func cmdCutExt(path string, all bool) string {
+	slash := max(strings.LastIndexByte(path, '/'), 0)
+	dot := strings.LastIndexByte(path, '.')
+
+	if all {
+		dot = strings.IndexByte(path[slash:], '.')
+
+		if dot >= 0 {
+			dot += slash
+		}
+	}
+
+	if dot >= slash {
+		return path[:dot]
 	}
 
 	return path
 }
 
-func (ev *CmdEval) addInput(input CmdInput) {
-	if !slices.Contains(ev.inputs, input) {
-		ev.inputs = append(ev.inputs, input)
+func cmdLastExt(path string) string {
+	slash := strings.LastIndexByte(path, '/')
+
+	if dot := strings.LastIndexByte(path, '.'); dot >= 0 && slash < dot {
+		return path[dot+1:]
 	}
+
+	return ""
 }
 
-func (ev *CmdEval) outputPath(w ANY) VFS {
+func (ev *CmdEval) inputPath(w ANY) VFS {
 	if path := w.vfs(); path != 0 {
 		return path
 	}
 
-	name := w.string()
+	if w.string() == "" {
+		throwFmt("%s: Unexpected empty path", ev.name.string())
+	}
+
+	return ev.e.resolveModuleSourceVFS(w, ev.e.d.srcDirs)
+}
+
+func (ev *CmdEval) addInput(input CmdInput) {
+	for i := range ev.inputs {
+		if ev.inputs[i].path == input.path {
+			ev.inputs[i].text = ev.inputs[i].text && input.text
+
+			return
+		}
+	}
+
+	ev.inputs = append(ev.inputs, input)
+}
+
+func (ev *CmdEval) outputPath(o CmdOutput) VFS {
+	if path := o.name.vfs(); path != 0 {
+		if path.isBuild() {
+			return path
+		}
+
+		return build(path.relString())
+	}
+
+	name := o.name.string()
 
 	if name == "" {
-		throwFmt("%s: unexpected empty path", ev.name.string())
+		throwFmt("%s: Unexpected empty path", ev.name.string())
 	}
 
 	if strings.ContainsRune(name, '$') {
 		ev.unsupported("an output under a root variable")
 	}
 
-	return build(ev.e.instance.Path.relString(), "/", name)
+	dir := ev.buildDir
+
+	switch {
+	case o.noRel:
+		dir = ev.inputDir
+	case o.toBinDir:
+		dir = ev.e.instance.Path.relString()
+	}
+
+	return buildJoinClean(dir, name)
 }
 
-func (ev *CmdEval) addOutput(path VFS) {
-	if !slices.ContainsFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path }) {
-		ev.outputs = append(ev.outputs, CmdOutput{path: path})
+func (ev *CmdEval) addOutput(name ANY) VFS {
+	o := CmdOutput{name: name}
+
+	o.path = ev.outputPath(o)
+
+	if !slices.ContainsFunc(ev.outputs, func(output CmdOutput) bool { return output.path == o.path }) {
+		ev.outputs = append(ev.outputs, o)
 	}
+
+	return o.path
 }
 
 func (ev *CmdEval) setKV(words []ANY) {
@@ -589,15 +774,21 @@ func pColorByName(name string) PColor {
 }
 
 func (ev *CmdEval) setEnv(def string) {
-	name, value, _ := strings.Cut(def, "=")
-
-	if name == "" {
+	if ev.envDone {
 		return
 	}
 
-	if strings.ContainsAny(value, "'\"\\") {
-		ev.unsupported("a quoted or escaped environment value")
+	def, _ = breakQuotedExec(def, `", "`, false, 0)
+
+	name, value, ok := strings.Cut(def, "=")
+
+	if !ok || name == "" {
+		ev.envDone = true
+
+		return
 	}
+
+	value = strings.ReplaceAll(strings.ReplaceAll(value, `\\:`, ":"), `\\;`, ";")
 
 	id := internEnv(name)
 
@@ -612,19 +803,157 @@ func (ev *CmdEval) setEnv(def string) {
 	ev.cmdEnv = append(ev.cmdEnv, EnvVar{Name: id, Value: internAny(value)})
 }
 
+func cmdValidEscape(c byte) bool {
+	return c == '\'' || c == '"' || c == '\\' || c == '/'
+}
+
+func breakQuotedExec(s, delim string, allSpace bool, topQuote byte) (string, byte) {
+	var b strings.Builder
+
+	b.Grow(2 * len(s))
+
+	copypos, spaceStart := 0, 0
+	escaped, inToken, continueToken := false, false, true
+
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+
+		if c == '\\' {
+			escaped = !escaped
+
+			if !inToken {
+				copypos, inToken = i, true
+			}
+
+			continue
+		}
+
+		if escaped && !cmdValidEscape(c) {
+			if !continueToken {
+				b.WriteString(delim)
+			}
+
+			b.WriteString(s[copypos:i])
+			b.WriteByte('\\')
+
+			copypos, escaped, continueToken = i, false, true
+
+			continue
+		}
+
+		if c == '"' || c == '\'' {
+			if (topQuote == 0 || topQuote == c) && !escaped {
+				topQuote ^= c
+			}
+
+			if !inToken {
+				copypos, inToken, escaped = i+1, true, false
+
+				continue
+			}
+
+			if c == '\'' && !escaped && topQuote != '"' || c == '\'' && escaped && topQuote != '\'' ||
+				c == '"' && !escaped && topQuote != '\'' || c == '"' && topQuote == '\'' {
+				n := i - copypos
+				unescape := c == '\'' && escaped && topQuote != '\''
+				suffix := ""
+
+				if unescape {
+					n--
+				}
+
+				switch {
+				case c == '"' && topQuote == '\'':
+					suffix = `\"`
+				case unescape:
+					suffix = "'"
+				}
+
+				if n+len(suffix) == 0 {
+					copypos, escaped = i+1, false
+
+					continue
+				}
+
+				if !continueToken {
+					b.WriteString(delim)
+				}
+
+				part := s[copypos : copypos+n]
+
+				if topQuote == '\'' || c == '\'' && !escaped {
+					part = strings.ReplaceAll(part, `\`, `\\`)
+				}
+
+				b.WriteString(part)
+				b.WriteString(suffix)
+
+				copypos, escaped, continueToken = i+1, false, true
+
+				continue
+			}
+		}
+
+		atSpace := c == ' ' && topQuote == 0 && !escaped
+
+		escaped = false
+
+		if !atSpace && !inToken {
+			copypos, inToken = i, true
+		}
+
+		if atSpace && inToken {
+			if i > copypos {
+				if !continueToken {
+					b.WriteString(delim)
+				}
+
+				b.WriteString(s[copypos:i])
+			}
+
+			continueToken, inToken, spaceStart = false, false, i
+		}
+	}
+
+	if inToken || allSpace {
+		start := spaceStart
+
+		if inToken {
+			start = copypos
+		}
+
+		if len(s) > start {
+			if !continueToken {
+				b.WriteString(delim)
+			}
+
+			if inToken {
+				b.WriteString(s[copypos:])
+			}
+		}
+	}
+
+	if escaped {
+		b.WriteByte('\\')
+	}
+
+	return b.String(), topQuote
+}
+
 func (ev *CmdEval) render(script CmdScript) {
 	na := ev.e.ctx.na
 
 	for _, command := range script {
 		ev.args = ev.args[:0]
-		ev.cmdEnv = append(ev.cmdEnv[:0], envVarsVCS...)
+		ev.cmdEnv, ev.envDone = append(ev.cmdEnv[:0], envVarsVCS...), false
+		ev.cwd, ev.stdout = 0, 0
 		ev.resources = ev.resources[:0]
 
 		for _, arg := range command {
 			ev.args = ev.renderArg(arg, ev.args)
 		}
 
-		cmd := Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.cmdEnv...)}
+		cmd := Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.cmdEnv...), Cwd: ev.cwd, Stdout: ev.stdout}
 
 		if len(ev.resources) > 0 {
 			cmd.Resources = na.strs.list(ev.resources...)
@@ -653,6 +982,10 @@ func (ev *CmdEval) emit() {
 	for _, input := range ev.inputs {
 		if input.path.isBuild() && e.codegen.use(input.path) == nil {
 			throwFmt("%s: no producer for %s", ev.name.string(), input.path.string())
+		}
+
+		if !input.text && e.ctx.parsers.registry.scansIncludes(input.path.relString()) {
+			ev.unsupported("an input whose includes are scanned")
 		}
 
 		sources = append(sources, input.path)

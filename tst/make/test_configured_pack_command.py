@@ -1,6 +1,10 @@
 from tst.make.lib import MakeTest, PROJECT
 
 
+def graph_path(path):
+    return path.replace("$(BUILD_ROOT)", "$(B)").replace("$(SOURCE_ROOT)", "$(S)")
+
+
 CORE_CONF = "build/ymake.core.conf"
 PACK_MACRO = "macro _PY3_RESFS_PACK(OUT, FLAGS[], SRCX[], DEST[], SRC[], KV[]) {\n"
 
@@ -46,7 +50,7 @@ class ConfiguredPackCommandTest(MakeTest):
 
     def test_dropped_operands_leave_the_command(self):
         self.edit_command(("--srcpath ${rootrel;input=TEXT:SRC} ", ""))
-        args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in self.pack()["cmds"][0]["cmd_args"]]
+        args = [graph_path(arg) for arg in self.pack()["cmds"][0]["cmd_args"]]
         self.assertNotIn("--srcpath", args)
         self.assertEqual(args[args.index("--src") + 1], f"$(S)/{PROJECT}/answer.py")
 
@@ -56,7 +60,7 @@ class ConfiguredPackCommandTest(MakeTest):
         self.edit_command(('${tool:"tools/pyres_pack"} --output',
                            '${tool:"tools/pyres_pack"} $E2E_PACK_FLAGS $E2E_PACK_ENV --e2e-out=$ARCADIA_BUILD_ROOT/e2e --output'))
         command, = self.pack()["cmds"]
-        args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
+        args = [graph_path(arg) for arg in command["cmd_args"]]
         self.assertEqual(args[1:5], ["--e2e-a", "--e2e-b", "--e2e-out=$(B)/e2e", "--output"])
         self.assertEqual(command["env"]["E2E_VAR"], "2")
 
@@ -77,3 +81,32 @@ class ConfiguredPackCommandTest(MakeTest):
         ])
         self.assertRegex(args[end - 2], r"^--e2e-name=pyres_[0-9a-f]{16}\.pyres$")
         self.assertEqual(args[end - 1], "--e2e-noflag")
+
+    def test_path_modifiers_and_named_inputs(self):
+        self.edit_command(('${global;noauto;output:OUT} --ya-start-command-file', (
+            '${global;noauto;output:OUT} ${cwd;rootdir;input:"build/scripts/tared_protoc.py"}'
+            ' ${env:"E2E_OPTS=\'-a -b:c\'"}'
+            ' ${env:"=x"} ${env:"E2E_LATE=1"} --e2e-script ${input:"build/scripts/tared_protoc.py"}'
+            ' --e2e-out ${noauto;norel;output;suf=.e2e;nopath;noext:OUT} ${stdout;noauto;output;suf=.log;noext:OUT}'
+            ' --e2e-ext ${lastext:OUT} ${nopath;noallext;ext=.py:SRC} --e2e-none ${ext=.txt:SRC}'
+            ' --ya-start-command-file'
+        )))
+        node = self.pack()
+        command, = node["cmds"]
+        args = [graph_path(arg) for arg in command["cmd_args"]]
+        pack = args[args.index("--output") + 1]
+        stem = pack[:-len(".pyres")]
+        self.assertEqual(graph_path(command["cwd"]), "$(S)")
+        self.assertEqual(command["env"]["E2E_OPTS"], "-a -b:c")
+        self.assertEqual(command["env"]["PYTHONHASHSEED"], "0")
+        self.assertNotIn("E2E_LATE", command["env"])
+        self.assertEqual(graph_path(command["stdout"]), stem + ".log")
+        self.assertEqual(args[args.index("--output") + 2:args.index("--ya-start-command-file")], [
+            "--e2e-script", "$(S)/build/scripts/tared_protoc.py", "--e2e-out", stem + ".e2e",
+            "--e2e-ext", "pyres", "answer", "--e2e-none",
+        ])
+        self.assertTrue(stem.startswith(f"$(B)/{PROJECT}/pyres_"), stem)
+        outputs = [graph_path(output) for output in node["outputs"]]
+        self.assertIn(stem + ".e2e", outputs)
+        self.assertIn(stem + ".log", outputs)
+        self.assertIn("$(S)/build/scripts/tared_protoc.py", [graph_path(i) for i in node["inputs"]])
