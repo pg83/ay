@@ -9,8 +9,11 @@ func (e *EmitContext) emitBundle(b BundleEntry) {
 	reg := e.codegen
 	dst := copyFileOutputVFS(instance.Path.relString(), b.Name)
 
-	if reg.lookup(dst) != nil {
+	if info := reg.lookup(dst); info != nil {
 		e.collectScriptOutput(dst)
+		if info.OwnerSerial != e.serial {
+			e.collectBundleInput(info, b.DeclSeq)
+		}
 
 		return
 	}
@@ -27,11 +30,23 @@ func (e *EmitContext) emitBundle(b BundleEntry) {
 		e.emitBundleNode(d.tc.Python3, src, dst, b.Suffix, srcRef, resolved, ref)
 	}
 
-	e.register(GeneratedFileSpec{
-		OutputPath:    dst,
-		ProducerRef:   ref,
-		GeneratorRefs: nil,
+	info := e.register(GeneratedFileSpec{
+		OutputPath:  dst,
+		ProducerRef: ref,
 	})
+	e.collectBundleInput(info, b.DeclSeq)
+}
+
+func (e *EmitContext) collectBundleInput(info *GeneratedFileInfo, seq int) {
+	if e.archiveAction || e.producersOnly() || info.ProducerRef == 0 {
+		return
+	}
+
+	// ymake checks the module's direct input extensions before applying noauto.
+	inputs, _ := e.instance.Platform.conf.moduleInputExts(e.d.confModule)
+	if inputs.accepts(info.OutputPath) {
+		e.collectObj(info.ProducerRef, info.OutputPath, SrcMeta{Prio: stmtPrioDefault, Seq: seq})
+	}
 }
 
 func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
