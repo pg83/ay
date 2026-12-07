@@ -2,418 +2,191 @@ package main
 
 import (
 	"path"
-	"slices"
 	"strings"
 )
 
-var (
-	rosKV               = KV{P: pkRS, PC: pcCyan}
-	rosCommandScratches = newSliceScratchPool[rosCommandScratch](1)
-)
+var rosKV = KV{P: pkRS, PC: pcCyan}
 
-type rosEmission struct {
-	env          Environment
-	pathArgs     commandArgCache
-	plugin       *rosPlugin
-	pathPrefixes []rosPathPrefix
-	variables    [][]ANY
-	lastTool     ARG
-	tool         VFS
-	toolRef      NodeRef
-}
+func (e *EmitContext) rosOutputPaths(src string, zero bool) []VFS {
+	base := strings.TrimSuffix(path.Base(src), path.Ext(src))
+	dir := e.d.ros.Dir.string()
+	suffixes := []string{".cc", ".h"}
 
-type rosPathPrefix struct {
-	text STR
-	root VFS
-}
+	switch e.d.ros.Language {
+	case LangGo:
+		return []VFS{build(dir, "/", base, ".go")}
+	case LangPy:
+		kind := "msg"
 
-func bindRosPathPrefix(env Environment, prefix STR) rosPathPrefix {
-	text := compilerFlagRootValue(env.expandVariableView(prefix.string()), env)
-	if vfsHasPrefix(text) {
-		root := srcRootDirVFS
-		if text[2] == 'B' {
-			root = bldRootDirVFS
+		if strings.HasSuffix(src, ".srv") {
+			kind = "srv"
 		}
-		return rosPathPrefix{text: internStr(text[vfsPrefixLen:]), root: root}
+
+		return []VFS{build(e.instance.Path.relString(), "/", kind, "/_", base, ".py")}
+	case LangRosBindings:
+		return []VFS{build(dir, "/", base, ".py.cc"), build(dir, "/", base, ".py.h")}
 	}
-	return rosPathPrefix{text: internStr(text)}
+
+	if strings.HasSuffix(src, ".srv") {
+		suffixes = []string{".h", "Request.cc", "Request.h", "Response.cc", "Response.h"}
+	} else if zero {
+		suffixes = []string{".cc", "_zero_copy.cc", ".h", "_zero_copy.h", "_ros_converter.h"}
+	}
+
+	outs := make([]VFS, 0, len(suffixes))
+
+	for _, suffix := range suffixes {
+		outs = append(outs, build(dir, "/", base, suffix))
+	}
+
+	return outs
 }
 
-func (p rosPathPrefix) path(base, suffix string) ANY {
-	rel := internV(p.text.string(), base, suffix)
-	switch p.root {
-	case bldRootDirVFS:
-		return rel.build().any()
-	case srcRootDirVFS:
-		return rel.source().any()
-	default:
-		return rel.any()
+func (e *EmitContext) rosModuleArgs() []ANY {
+	d := e.d
+	args := make([]ANY, 0, 6+len(d.scanCtx.rosInclude))
+
+	if d.ros.Language != LangPy && d.ros.Language != LangGo {
+		args = append(args, strRepositoryRoot.any(), srcRootDirVFS.any())
 	}
+
+	thirdParty := "sdg/sdc/third_party_root/ros"
+
+	if d.ros.Language == LangGo {
+		thirdParty = "sdg/sdc/third_party/ros"
+	}
+
+	args = append(args, strThirdPartyRoot.any(), source(thirdParty).any(), strPackage.any(), internStr(d.ros.Package).any())
+
+	for _, inc := range d.scanCtx.rosInclude {
+		args = append(args, internV("-I", inc.relString()).any())
+	}
+
+	return args
 }
 
-func (e *EmitContext) rosCommandScope() *rosEmission {
-	if e.ros != nil {
-		return e.ros
-	}
-	env := Environment{s: &e.frame.ifEnv}
-	plugin := configuredRosPlugin(e.ctx.fs)
-	r := &rosEmission{env: env, plugin: plugin}
-
-	r.pathArgs = commandArgCache{name: "_ROS__INCLUDE", arena: e.ctx.na.anys}
-	if e.d.scanCtx != nil {
-		for _, include := range e.d.scanCtx.rosInclude {
-			r.pathArgs.values = append(r.pathArgs.values, include.rel().any())
-		}
-	}
-	e.ros = r
-	return r
-}
-
-func (r *rosEmission) bindPluginOperands() {
-	r.pathPrefixes = make([]rosPathPrefix, len(r.plugin.pathPrefixes))
-	for i, prefix := range r.plugin.pathPrefixes {
-		r.pathPrefixes[i] = bindRosPathPrefix(r.env, prefix)
-	}
-	r.variables = make([][]ANY, len(r.plugin.variables))
-	for i, variable := range r.plugin.variables {
-		r.variables[i] = appendQuotedWords(nil, r.env.expandVariableView(r.env.string(variable)), 1)
-	}
-}
-
-func (e *EmitContext) rosTool(name ARG) (NodeRef, VFS) {
-	if r := e.ros; r.lastTool == name {
-		return r.toolRef, r.tool
-	}
-	ref, file := e.tool(name)
-	e.ros.lastTool, e.ros.toolRef, e.ros.tool = name, ref, file
-	return ref, file
-}
-
-func rosBase(file VFS) string {
-	name := path.Base(file.relString())
-	return strings.TrimSuffix(name, path.Ext(name))
-}
-
-func (e *EmitContext) rosSourceCommands(meta SrcMeta, src VFS, args []ANY, call func(STR, []ANY)) {
-	if meta.RosFlags&rosPluginSource != 0 {
-		r := e.ros
-		plan := r.plugin.plan(e.d.ros.Language, meta.RosFlags)
-		if (len(plan.paths) != 0 || plan.variables) && r.pathPrefixes == nil {
-			r.bindPluginOperands()
-		}
-		// A path can appear as an output and in several include arguments.
-		var pathScratch [8]ANY
-		paths := pathScratch[:0]
-		if len(plan.paths) != 0 {
-			base := rosBase(src)
-			for _, template := range plan.paths {
-				paths = append(paths, r.pathPrefixes[template.prefix].path(base, template.suffix.string()))
-			}
-		}
-		for _, action := range plan.calls {
-			args = args[:0]
-			for _, operand := range action.args {
-				switch operand.kind {
-				case rosArgumentSource:
-					args = append(args, src.any())
-				case rosArgumentPath:
-					args = append(args, paths[operand.value])
-				case rosArgumentVariable:
-					args = append(args, r.variables[operand.value]...)
-				case rosArgumentLiteral:
-					args = append(args, STR(operand.value).any())
-				}
-			}
-			call(action.name, args)
-		}
-		return
-	}
-
-	name := meta.RosCommand.str()
-	if meta.RosCommand == tokInvalid {
-		name = internStr("_SRC:msg")
-		if strings.HasSuffix(src.relString(), ".srv") {
-			name = internStr("_SRC:srv")
-		}
-	}
-	args = append(args, src.any())
-	if meta.RosOptions != 0 {
-		for option := range strings.SplitSeq(meta.RosOptions.string(), "\x00") {
-			args = append(args, internAny(option))
-		}
-	}
-	call(name, args)
-}
-
-type rosCommandScratch struct {
-	expansion ConfiguredActionExpansion
-	locals    [4]confMacroBinding
-	bindings  [64]confMacroBinding
-	arena     BumpAllocator[confMacroBinding]
-	source    [1]ANY
-	callArgs  [16]ANY
-	words     []ANY
-	files     [4]VFS
-	tools     [2]VFS
-	refs      [2]NodeRef
-	outputs   [5]ConfiguredActionOutput
-	includes  [16]IncludeDirective
-	attrs     [2]ConfiguredActionStep
-}
-
-var rosBuildRoot, rosSourceRoot = [...]ANY{strB.any()}, [...]ANY{strS.any()}
-
-func (e *EmitContext) expandRosSource(meta SrcMeta, src VFS, plan bool, visit func(*ConfiguredActionExpansion, []ANY)) {
-	r := e.rosCommandScope()
-	work := rosCommandScratches.get()[:1]
-	scratch := &work[0]
-
-	defer func() {
-		scratch.expansion = ConfiguredActionExpansion{}
-		clear(scratch.attrs[:])
-		clear(scratch.locals[:])
-		clear(scratch.bindings[:])
-		rosCommandScratches.put(work)
-	}()
-
-	expansion := &scratch.expansion
-	*expansion = ConfiguredActionExpansion{emit: e, planning: plan}
-	scratch.arena = BumpAllocator[confMacroBinding]{chunk: scratch.bindings[:]}
-	conf := e.instance.Platform.conf
-	scratch.source[0] = src.any()
-	scratch.locals = [...]confMacroBinding{
-		{name: internStr("SRC"), values: scratch.source[:], bound: true},
-		{name: internStr("B"), values: rosBuildRoot[:], bound: true},
-		{name: internStr("S"), values: rosSourceRoot[:], bound: true},
-		{name: internStr(r.pathArgs.name), values: r.pathArgs.values, bound: true},
-	}
-	scope := commandBindings{
-		env: r.env, locals: scratch.locals[:], moduleVars: scratch.locals[:], conf: conf, planning: plan, discardArgs: plan,
-		resolve: expansion.resolve,
-		effects: &commandEffects{attribute: expansion.attribute, endCommand: expansion.endCommand, bindings: &scratch.arena, argCache: &r.pathArgs},
-	}
-	if !plan && len(r.env.s.resourceBindings) != 0 {
-		scope.env.resourceUses = &expansion.resources
-	}
-
-	e.rosSourceCommands(meta, src, scratch.callArgs[:0], func(name STR, args []ANY) {
-		command := conf.program.commands[name.string()]
-		if command == nil || command.cmd == "" {
-			return
-		}
-		expansion.inputs, expansion.tools, expansion.toolRefs = scratch.files[:0], scratch.tools[:0], scratch.refs[:0]
-		expansion.outputs, expansion.includes = scratch.outputs[:0], scratch.includes[:0]
-		expansion.attributes, expansion.cwd = scratch.attrs[:0], 0
-		expansion.kv, expansion.exts, expansion.resources = KV{}, expansion.exts[:0], expansion.resources[:0]
-		argv := scope.appendMacroCommand(scratch.words[:0], command, args, name.string())
-		if !plan {
-			expansion.endCommand()
-		}
-		visit(expansion, argv)
-		scratch.words = argv[:0]
-	})
-}
-
-func (e *EmitContext) rosSourcePosition(meta SrcMeta) ([]VFS, []VFS, int32) {
-	if e.d.ros == nil {
-		return nil, e.srcInsCandidate(meta.Source), 0
-	}
-
-	src := e.schedulingSourceANY(meta.Source, meta.Resolved)
-	var storage [8]VFS
-	var noAutoStorage [2]VFS
-	inputs := storage[:0]
-	noAuto := noAutoStorage[:0]
-	mark := len(e.prodVFS)
-	e.expandRosSource(meta, src, true, func(cmd *ConfiguredActionExpansion, _ []ANY) {
-		for _, out := range cmd.outputs {
-			if out.flags&(modNoAuto|modTmp) != 0 {
-				noAuto = append(noAuto, out.path)
-			} else {
-				e.prodVFS = append(e.prodVFS, out.path)
-			}
-		}
-		for _, input := range cmd.inputs {
-			if input.isBuild() && !slices.Contains(inputs, input) {
-				inputs = append(inputs, input)
-			}
-		}
-	})
-	autoOutputs := int32(len(e.prodVFS) - mark)
-	e.prodVFS = append(e.prodVFS, noAuto...)
-	outputs := e.prodVFSTake(mark)
-	mark = len(e.prodVFS)
-	e.prodVFS = append(e.prodVFS, inputs...)
-	return outputs, e.prodVFSTake(mark), autoOutputs
-}
-
-type rosImportedMessage struct {
-	dir, name string
-}
-
-func (e *EmitContext) emitRosSource(meta SrcMeta) {
+func (e *EmitContext) emitRosSource(meta SrcMeta, outputs []VFS) {
 	ctx, d := e.ctx, e.d
-	reportNoOutputs := func() {
-		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()),
-			Error: "macro 8 resulted in no outputs, can't add to graph"})
-	}
+
 	if d.ros == nil {
-		reportNoOutputs()
+		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "macro 8 resulted in no outputs, can't add to graph"})
 
 		return
 	}
 
 	src := e.sourceForEmission(meta)
-	r := e.rosCommandScope()
+	toolRef, tool := e.tool(argRosGenerator)
+
+	if outputs == nil {
+		outputs = e.rosOutputPaths(src.relString(), meta.RosZeroCopy)
+	}
+
+	outs := ctx.na.vfsList(outputs...)
 	closure := e.scanner.walkClosure(src, d.scanCtx, scanDomainRos)
-	var importStorage [8]rosImportedMessage
-	imports := importStorage[:0]
+	lang := "cpp"
 
-	if d.ros.Language == LangCPP || d.ros.Language == LangRosBindings {
-		children, _ := e.scanner.cachedChildren(src)
-		for _, dep := range children {
-			dir := path.Dir(dep.relString())
-			kind := path.Base(dir)
-			if kind == "msg" || kind == "srv" && r.plugin.services {
-				dir = path.Dir(dir)
-			}
-			imports = append(imports, rosImportedMessage{dir: cleanRel(dir), name: rosBase(dep)})
-		}
+	switch d.ros.Language {
+	case LangGo:
+		lang = "golang"
+	case LangPy:
+		lang = "python"
+	case LangRosBindings:
+		lang = "python_cpp_bindings"
 	}
 
-	base := rosBase(src)
-	mapImports := rosSplitGeneration(r.env)
-	service := strings.HasSuffix(src.relString(), ".srv")
-	emitted := false
-	e.expandRosSource(meta, src, false, func(cmd *ConfiguredActionExpansion, args []ANY) {
-		if len(cmd.outputs) == 0 {
-			return
-		}
-		emitted = true
-		e.emitRosAction(meta, cmd, args, closure, base, mapImports, service, imports)
-	})
-	if !emitted {
-		reportNoOutputs()
-	}
-}
+	zero := meta.RosZeroCopy && d.ros.Language == LangCPP
+	args := []ANY{tool.any(), strLanguage.any(), internStr(lang).any()}
 
-func (e *EmitContext) emitRosAction(meta SrcMeta, command *ConfiguredActionExpansion, args []ANY, closure Closure, base string, mapImports, service bool, imports []rosImportedMessage) {
-	na := e.ctx.na
-	var outs [5]VFS
-	outputs := outs[:0]
-	for _, output := range command.outputs {
-		outputs = append(outputs, output.path)
-	}
-	outputs = na.vfsList(outputs...)
-	var cmds [2]Cmd
-	commands := cmds[:0]
-	for _, attrs := range command.attributes {
-		section, rest := splitCommandArgs(args)
-		if len(section) > 0 {
-			commands = append(commands, Cmd{CmdArgs: e.rosArgChunks(section), Cwd: attrs.cwd, Env: attrs.env})
-		}
-		args = rest
+	if zero {
+		args = append(args, strHasZeroCopyPeer.any())
 	}
 
-	toolRefs := na.refList(command.toolRefs...)
-	var inputs [8]VFS
-	files := append(append(inputs[:0], command.tools...), command.inputs...)
-	var kv *KV
-	switch command.kv {
-	case rosKV:
-		kv = &rosKV
-	case KV{}:
-	default:
-		kv = ptr(command.kv)
+	if e.rosArgs == nil {
+		e.rosArgs = e.rosModuleArgs()
 	}
-	node := NodeSpec{
-		Node: Node{Platform: e.instance.Platform, Env: envVarsVCS, KV: kv, ForeignDepRefs: toolRefs,
-			Cmds: na.cmdList(commands...), Outputs: outputs, Resources: na.strs.list(command.resources...),
-			Inputs: na.rootInputList(na.vfsList(files...), closure.bucketList()...)},
-		input: InputSpec{roots: na.rootInputList(na.vfsList(command.inputs...), closure.bucketList()...)},
-	}
-	if len(command.exts) != 0 {
-		node.Node.Extra = nodeExtraKVExts(na.exts.list(command.exts...))
-	}
-	ref, pending := e.reserveRosAction(node)
 
-	configured := command.includes
-	var grouped ParsedIncludeSet
-	if !mapImports {
-		grouped = e.rosParsedIncludes(configured, imports, ".h")
-	} else {
-		grouped = e.rosParsedIncludes(configured, nil, "")
+	args = append(args, e.rosArgs...)
+
+	outDir := d.ros.Dir.build()
+
+	if d.ros.Language == LangPy {
+		outDir = build(path.Dir(outs[0].relString()))
 	}
-	for _, output := range command.outputs {
-		out := output.path
-		parsed := grouped
-		if mapImports && len(imports) > 0 {
-			suffix, matched := strings.CutPrefix(path.Base(out.relString()), base)
-			if matched && service {
-				// The wrapper receives message types through the service part headers.
-				suffix, matched = strings.CutPrefix(suffix, "Request")
-				if !matched {
-					suffix, matched = strings.CutPrefix(suffix, "Response")
-				}
-			}
-			if matched && (suffix == ".h" || suffix == "_zero_copy.h" || suffix == "_ros_converter.h") {
-				parsed = e.rosParsedIncludes(configured, imports, suffix)
-			}
+
+	args = append(args, src.any(), strOutputDir.any(), outDir.any())
+
+	cmds := []Cmd{{CmdArgs: ctx.na.chunkList(args), Cwd: srcRootDirVFS.cwd(), Env: envVarsVCS}}
+
+	if zero {
+		second := append([]ANY(nil), args[:3]...)
+
+		second[2] = strCppZeroCopy.any()
+		second = append(second, args[4:]...)
+
+		cmds = append(cmds, Cmd{CmdArgs: ctx.na.chunkList(second), Cwd: srcRootDirVFS.cwd(), Env: envVarsVCS})
+	}
+
+	ref := ctx.emit.reserve()
+	node := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: cmds, Env: envVarsVCS, Inputs: ctx.na.rootInputList(ctx.na.vfsList(tool, src), closure.bucketList()...), Outputs: outs, KV: &rosKV, ForeignDepRefs: ctx.na.refList(toolRef)}, input: InputSpec{roots: ctx.na.inputList(ctx.na.vfsList(src), closure.bucketList()...)}}
+	pending := e.pendingEmit(func() { e.emitReservedNode(node, ref) })
+
+	var includes []STR
+
+	switch d.ros.Language {
+	case LangCPP:
+		includes = append(includes, rosCppIncludes...)
+	case LangRosBindings:
+		includes = append(append(includes, rosBindingsIncludes...),
+			internStr(build(d.ros.Dir.string(), "/", strings.TrimSuffix(path.Base(src.relString()), path.Ext(src.relString())), ".h").string()))
+	}
+
+	if zero {
+		includes = append(includes, rosZeroCopyIncludes...)
+	}
+
+	if d.ros.Language == LangCPP && strings.HasSuffix(src.relString(), ".srv") {
+		includes = append(includes, strSdgSdcBrosTraitsIncludeRosServiceTraitsH)
+	}
+
+	var parsed []IncludeDirective
+
+	for _, inc := range includes {
+		parsed = append(parsed, IncludeDirective{kind: includeQuoted, target: includeTarget(inc.any())})
+	}
+
+	children, _ := e.scanner.cachedChildren(src)
+
+	for _, dep := range children {
+		if d.ros.Language != LangCPP && d.ros.Language != LangRosBindings {
+			break
 		}
-		flags := actionOutputModifiers(output.flags)
-		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: outputs[0],
-			GeneratorRefs: toolRefs, OnUse: pending, ParsedIncludes: parsed, OutputFlags: flags})
-		if flags&(outputNoAuto|outputTemporary) != 0 {
-			continue
+
+		dir := path.Dir(dep.relString())
+
+		if path.Base(dir) == "msg" || path.Base(dir) == "srv" {
+			dir = path.Dir(dir)
 		}
+
+		header := build(dir, "/", strings.TrimSuffix(path.Base(dep.relString()), ".msg"), ".h")
+
+		parsed = append(parsed, IncludeDirective{kind: includeQuoted, target: includeTarget(header.any())})
+	}
+
+	for _, out := range outs {
+		info := GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: outs[0], GeneratorRefs: ctx.na.refList(toolRef), ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed}, OnUse: pending}
+
+		e.register(info)
+
 		if isCCSourceExt(out.relString()) {
 			child := meta
+
 			child.Source = out.any()
-			child.Global = flags&outputGlobal != 0
+			child.Global = d.ros.Language == LangCPP && strings.HasSuffix(src.relString(), ".msg")
 			e.enqueueSrc(child)
-		} else if e.d.ros.Language == LangGo && strings.HasSuffix(out.relString(), ".go") {
+		} else if d.ros.Language == LangGo {
 			e.collectGoAutoSource(out, meta.Seq)
 		}
 	}
-}
-
-func (e *EmitContext) rosArgChunks(args []ANY) ArgChunks {
-	na := e.ctx.na
-	paths := e.ros.pathArgs.args
-	if len(paths) > 0 {
-		start := slices.Index(args, paths[0])
-		end := start + len(paths)
-		if start >= 0 && end <= len(args) && slices.Equal(args[start:end], paths) {
-			return na.chunkList(na.anyList(args[:start]...), paths, na.anyList(args[end:]...))
-		}
-	}
-	return na.chunkList(na.anyList(args...))
-}
-
-func (e *EmitContext) reserveRosAction(node NodeSpec) (NodeRef, *PendingEmit) {
-	ref := e.ctx.emit.reserve()
-
-	return ref, e.pendingEmit(func() { e.emitReservedNode(node, ref) })
-}
-
-func (e *EmitContext) rosParsedIncludes(configured []IncludeDirective, imports []rosImportedMessage, suffix string) ParsedIncludeSet {
-	arena := e.ctx.na.dirs
-	includes := arena.alloc(len(configured) + len(imports))[:0]
-	includes = append(includes, configured...)
-
-	for _, msg := range imports {
-		var header STR
-		if msg.dir == "" {
-			header = internV(msg.name, suffix)
-		} else {
-			header = internV(msg.dir, "/", msg.name, suffix)
-		}
-		includes = append(includes, IncludeDirective{kind: includeQuoted, target: includeTarget(header.any())})
-	}
-
-	arena.commit(len(includes))
-
-	return ParsedIncludeSet{parsedIncludesLocal: includes[:len(includes):len(includes)]}
 }
 
 func (e *EmitContext) emitRosEmpty() {

@@ -16,7 +16,6 @@ var includeScannerBasePathsSlice = []VFS{
 
 type DeclaredSource struct {
 	Token    ANY
-	Argument STR
 	Resolved ResolvedSource
 }
 
@@ -32,10 +31,6 @@ func resolveSourceVFS(ctx *GenCtx, instance ModuleInstance, src string, dirs []V
 }
 
 func resolveSource(ctx *GenCtx, srcInstance ModuleInstance, srcRel string, srcDirs []VFS) ResolvedSource {
-	return resolveSourceInDirs(ctx, srcInstance, srcRel, srcDirs, false)
-}
-
-func resolveSourceInDirs(ctx *GenCtx, srcInstance ModuleInstance, srcRel string, srcDirs []VFS, deferGenerated bool) ResolvedSource {
 	if strings.IndexByte(srcRel, '$') >= 0 {
 		if vfs, ok := moduleRootedVFS(srcInstance.Path.relString(), srcRel); ok {
 			return ResolvedSource{Path: vfs, Existing: vfs.isSource() && ctx.fs.isFileVFS(vfs), Fixed: true}
@@ -60,12 +55,10 @@ func resolveSourceInDirs(ctx *GenCtx, srcInstance ModuleInstance, srcRel string,
 
 	for i := 1; i < len(srcDirs); i++ {
 		if srcDirs[i].isBuild() {
-			if !deferGenerated {
-				candidate := buildJoinClean(srcDirs[i].relString(), srcRel)
+			candidate := buildJoinClean(srcDirs[i].relString(), srcRel)
 
-				if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
-					return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
-				}
+			if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
+				return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
 			}
 
 			generatedDirs = i + 1
@@ -122,20 +115,16 @@ func resolveSourceANY(ctx *GenCtx, srcInstance ModuleInstance, src ANY, srcDirs 
 }
 
 func resolveSourceID(ctx *GenCtx, srcInstance ModuleInstance, src STR, srcDirs []VFS) ResolvedSource {
-	return resolveSourceIDInDirs(ctx, srcInstance, src, srcDirs, false)
-}
-
-func resolveSourceIDInDirs(ctx *GenCtx, srcInstance ModuleInstance, src STR, srcDirs []VFS, deferGenerated bool) ResolvedSource {
 	if strHasDollar(src.any()) {
 		if vfs, ok := rootedPathSTR(srcInstance.Path, src); ok {
 			return ResolvedSource{Path: vfs, Existing: vfs.isSource() && ctx.fs.isFileVFS(vfs), Fixed: true}
 		}
 
-		return resolveSourceInDirs(ctx, srcInstance, src.string(), srcDirs, deferGenerated)
+		return resolveSource(ctx, srcInstance, src.string(), srcDirs)
 	}
 
 	if !src.cleanPath() {
-		return resolveSourceInDirs(ctx, srcInstance, src.string(), srcDirs, deferGenerated)
+		return resolveSource(ctx, srcInstance, src.string(), srcDirs)
 	}
 
 	moduleRel := srcInstance.Path.rel()
@@ -152,12 +141,10 @@ func resolveSourceIDInDirs(ctx *GenCtx, srcInstance ModuleInstance, src STR, src
 
 	for i := 1; i < len(srcDirs); i++ {
 		if srcDirs[i].isBuild() {
-			if !deferGenerated {
-				candidate := buildJoinClean(srcDirs[i].relString(), src.string())
+			candidate := buildJoinClean(srcDirs[i].relString(), src.string())
 
-				if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
-					return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
-				}
+			if ctx.scannerForPlatform(srcInstance.Platform).codegen.lookup(candidate) != nil {
+				return ResolvedSource{Path: candidate, GeneratedDirs: generatedDirs}
 			}
 
 			generatedDirs = i + 1
@@ -170,8 +157,8 @@ func resolveSourceIDInDirs(ctx *GenCtx, srcInstance ModuleInstance, src STR, src
 		}
 	}
 
-	if rooted := src.source(); ctx.fs.isFileVFS(rooted) {
-		return ResolvedSource{Path: rooted, Existing: true, GeneratedDirs: generatedDirs}
+	if present, isDir := ctx.fs.existsID(srcRootRel, src); present && !isDir {
+		return ResolvedSource{Path: src.source(), Existing: true, GeneratedDirs: generatedDirs}
 	}
 
 	return ResolvedSource{Path: joinedSource(moduleRel, src), GeneratedDirs: generatedDirs}
@@ -415,89 +402,6 @@ func (scanner *IncludeScanner) discoverInput(input VFS, ctx *ScanContext) {
 
 	sc.initialOnly = true
 	sc.closureOf(input)
-}
-
-func (scanner *IncludeScanner) collectSearchIncludes(roots []VFS, ctx *ScanContext, inputs []VFS) []VFS {
-	var sc ScanCtx
-	if ctx != nil {
-		sc = ScanCtx{scanner: scanner, context: ctx, cfg: ctx.config(scanDomainCC),
-			parser: scanner.parsers.registry.defaultParser, noResolve: ctx.dontResolveIncludes, readOnly: true}
-	}
-	var seen IdSet
-
-	seen.reset(vfsBound())
-
-	add := func(file VFS) {
-		if info := scanner.codegen.lookup(file); info != nil && info.ProducerRef != 0 {
-			inputs = append(inputs, file)
-		}
-	}
-
-	var visit func(VFS)
-	visit = func(file VFS) {
-		if seen.has(file) {
-			return
-		}
-
-		seen.add(file)
-
-		if file.isBuild() {
-			add(file)
-		}
-
-		// A complete closure stores the build paths in its first bucket.
-		if cl, cached := scanner.closure(file); cached && !cl.incomplete {
-			if cl.self != file && cl.self.isBuild() {
-				add(cl.self)
-			}
-
-			if buckets := cl.bucketList(); len(buckets) > 0 && buckets[0][0].isBuild() {
-				for _, input := range buckets[0] {
-					add(input)
-				}
-			}
-
-			return
-		}
-
-		entry, cached := scanner.codegen.files.get1(file)
-
-		// FindLostIncludes skips Search edges. Reuse the configured paths
-		// without retrying misses that have not been reached by a build edge.
-		if ctx == nil || cached && (!entry.Deferred || entry.Diagnostics != nil) {
-			for _, child := range entry.Paths {
-				visit(child)
-			}
-
-			return
-		}
-
-		if file.isSource() && sc.noResolve {
-			return
-		}
-
-		// Resolve unsettled include edges in this declaration's scope. Keep
-		// these paths local to the traversal so compile scopes can bind them.
-		previousParser, previousConfig := sc.parser, sc.cfg
-
-		sc.setFileParser(file)
-		paths := append(vfsScratches.get(), entry.Paths...)
-		paths = sc.appendResolvedChildren(paths, file, entry)
-		sc.diagnostics = nil
-
-		for _, child := range paths {
-			visit(child)
-		}
-
-		vfsScratches.put(paths)
-		sc.parser, sc.cfg = previousParser, previousConfig
-	}
-
-	for _, root := range roots {
-		visit(root)
-	}
-
-	return inputs
 }
 
 func (scanner *IncludeScanner) establishedClosure(input VFS) Closure {

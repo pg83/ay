@@ -2,28 +2,11 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 func (e *EmitContext) emitOneSource(meta SrcMeta) {
-	var scope actionOutputFlags
-	if meta.Global {
-		scope = outputGlobal
-	}
-	if scope != e.sourceOutputFlags {
-		previous := e.sourceOutputFlags
-		e.sourceOutputFlags = scope
-		defer func() { e.sourceOutputFlags = previous }()
-	}
-
-	if e.instance.Language == LangDocsProto {
-		if srcExtClassOf(meta.Source) == srcExtProto {
-			e.emitProtoDoc(e.sourceForEmission(meta))
-		}
-
-		return
-	}
-
 	e.resolveSrc(&meta)
 	meta.Resolved.Path = e.sourceForEmission(meta)
 	meta.Resolved.Fixed = true
@@ -39,17 +22,10 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		e.pyMetas[i] = PySourceMeta{}
 
 		if py.Kind == pySourceProtoInput {
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module, py.Argument)
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module)
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
-
-			if e.d.pyResfs.static || e.d.pyExternalSource(ps.Extended) {
-				e.collectPySource(ps)
-
-				return
-			}
-
-			yapyc := !e.d.pyBuildNoPYC && (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback)
+			yapyc := (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
 
 			if yapyc {
 				tool := e.pyccTool()
@@ -61,7 +37,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 				e.collectPySource(ps)
 			}
 
-			if py.Kind == pySourceGenerated && !e.producersOnly() && e.d.hasPythonPayload() {
+			if py.Kind == pySourceGenerated && !e.producersOnly() {
 				e.packResources(ResourcePack{DontCompress: true,
 					Tag: e.d.unit.HashTag, Items: e.pySrcResourceItems(e.appendPyResEntries(e.resEntries[:0], ps)),
 					RawCompile: CompileSpec{ForceCxx: true, CFlags: e.instance.Platform.ForceCppFlags},
@@ -81,7 +57,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 
 	switch srcExtClassOf(src.relOrSelf().any()) {
 	case srcExtRos:
-		e.emitRosSource(meta)
+		e.emitRosSource(meta, nil)
 	case srcExtHeader:
 		if meta.Compile.FlatOutput {
 			throwFmt("SRC(%s) produced no outputs", src.string())
@@ -137,10 +113,8 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		if isGoModuleType(e.d.unit.Type) {
 			e.emitGoProtoSource(meta)
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
-			first := len(e.pySrcsReg)
-
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
-			e.emitPyProtoGroupResources(meta.Stmt, first, false)
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)
+			e.emitPyProtoGroupResources(meta.Stmt)
 		} else {
 			e.emitCppProtoFamilySource(meta, cppProtoSpec)
 		}
@@ -168,10 +142,8 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		if isGoModuleType(e.d.unit.Type) {
 			e.emitGoEvSource(meta)
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
-			first := len(e.pySrcsReg)
-
-			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0, 0)
-			e.emitPyProtoGroupResources(meta.Stmt, first, false)
+			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)
+			e.emitPyProtoGroupResources(meta.Stmt)
 		} else {
 			e.emitLibraryEvSource(meta)
 		}
@@ -204,7 +176,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			return
 		}
 
-		if meta.Global && e.collectModuleGlobalSource(meta) {
+		if meta.Global && e.collectModuleGlobalSource(src) {
 			return
 		}
 
@@ -224,25 +196,21 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 }
 
 func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
-	input := meta.Resolved.Path
-	configured := e.archiveInputExts.declared()
+	name := meta.Source.relOrSelf().string()
 
-	if configured {
-		if !e.archiveInputExts.accepts(input) {
-			return false
-		}
-	} else if name := input.relString(); !strings.HasSuffix(name, ".o") && !strings.HasSuffix(name, ".obj") {
+	if !strings.HasSuffix(name, ".o") && !strings.HasSuffix(name, ".obj") {
 		return false
 	}
 
+	input := e.sourceForEmission(meta)
 	info := e.codegen.lookup(input)
 
 	if input.isBuild() && info == nil {
 		return false
 	}
 
-	if input.isBuild() && info.OutputFlags&outputNoAuto != 0 && info.OwnerModule == e.instance.Path {
-		e.warnUnconfiguredSource(input)
+	if input.isBuild() && e.noAutoOutput(input) {
+		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
 
 		return true
 	}
@@ -257,22 +225,40 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 		ref = info.ProducerRef
 	}
 
-	if configured {
-		e.collectArchiveInput(input, ref, meta)
-	} else {
-		e.collectObj(ref, input, meta)
-	}
+	e.collectObj(ref, input, meta)
 
 	return true
 }
 
-func (e *EmitContext) warnUnconfiguredSource(input VFS) {
-	e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
+func (e *EmitContext) noAutoOutput(v VFS) bool {
+	module := e.instance.Path.relString()
+
+	declared := func(files []ANY, stdout *ANY, stdoutNoAuto bool) bool {
+		if stdoutNoAuto && stdout != nil && copyFileOutputVFS(module, stdout.string()) == v {
+			return true
+		}
+
+		return slices.ContainsFunc(files, func(f ANY) bool { return copyFileOutputVFS(module, f.string()) == v })
+	}
+
+	for _, stmt := range e.d.runPrograms {
+		if declared(stmt.OUTNoAutoFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
+			return true
+		}
+	}
+
+	for _, stmt := range e.d.runPython {
+		if declared(stmt.OUTNoAutoFiles, stmt.StdoutFile, stmt.StdoutNoAuto) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
 	for i, input := range paths {
-		if !input.isSource() && (i == 0 || refs[i] != refs[i-1]) {
+		if !input.isSource() {
 			continue
 		}
 
@@ -280,8 +266,8 @@ func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
 
 		out = append(out, refs[:i]...)
 
-		for j := i; j < len(paths); j++ {
-			if !paths[j].isSource() && (len(out) == 0 || out[len(out)-1] != refs[j]) {
+		for j := i + 1; j < len(paths); j++ {
+			if !paths[j].isSource() {
 				out = append(out, refs[j])
 			}
 		}

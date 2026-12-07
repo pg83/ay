@@ -93,8 +93,8 @@ func (e *EmitContext) producerSeq(pos ProducerPos, cythonPlans []CythonStmtPlan)
 		return d.pyRegister[i].DeclSeq
 	case prodPyMain:
 		return d.pyMainDeclSeq
-	case prodConfiguredAction:
-		return d.configuredActions[i].DeclSeq
+	case prodUsrvFile:
+		return d.usrvFiles[i].DeclSeq
 	}
 
 	return math.MaxInt
@@ -104,8 +104,15 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	module := e.instance.Path.relString()
 	na := e.ctx.na
 
-	for i, action := range e.d.configuredActions {
-		positions = append(positions, e.configuredActionPosition(i, action))
+	for i, file := range e.d.usrvFiles {
+		if !e.usrvFileDeclared(file) {
+			continue
+		}
+
+		positions = append(positions, ProducerPos{kind: prodUsrvFile, index: i,
+			outs: na.vfsList(copyFileOutputVFS(module, file.File)),
+			ins:  na.vfsList(e.sourceInputForSchedulingOf(file.Tar)),
+		})
 	}
 
 	for i, stmt := range e.d.fromSandboxes {
@@ -119,7 +126,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			outputs = append(outputs, copyFileOutputVFS(module, name.string()))
 		}
 
-		positions = append(positions, ProducerPos{kind: prodFromSandbox, index: i, outs: na.vfsList(outputs...), autoOutputs: int32(len(stmt.OUTFiles))})
+		positions = append(positions, ProducerPos{kind: prodFromSandbox, index: i, outs: na.vfsList(outputs...)})
 		vfsScratches.put(outputs)
 	}
 
@@ -128,8 +135,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	}
 
 	if e.deferCC && !e.producersOnly() {
-		// Collection applies the module's macro limits before plugins add their resource batches.
-		for lo := 0; lo < len(e.resources); {
+		for lo := 0; e.d.unit.Tag != unitTagPy3Bin && lo < len(e.resources); {
 			hi := lo + 1
 
 			for hi < len(e.resources) && !e.resources[hi-1].EndsBatch {
@@ -174,8 +180,8 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			positions = append(positions, ProducerPos{kind: prodPyRegister, index: i})
 		}
 
-		if e.emitsPythonResources() {
-			if e.d.importMask.resource != nil {
+		if !isProgramModuleType(e.d.moduleStmt.Name) || e.d.unit.Tag != 0 || len(e.resources) > 0 || e.d.pythonSourceCallback {
+			if len(e.d.noCheckImports) > 0 {
 				positions = append(positions, ProducerPos{kind: prodPyNoCheck})
 			}
 
@@ -190,27 +196,24 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 
 		for gi, group := range e.d.pySrcGroups {
 			outputs, inputs = outputs[:0], inputs[:0]
-			searchPyInputs := false
 
 			for si := range group.Srcs {
 				decl := &group.Srcs[si]
 				src := decl.Token
-				resolved := e.resolvePyGroupSource(decl, group.SourceRoot)
+
+				decl.Resolved = e.resolvePythonDeclaration(src, group.SourceRoot)
 
 				if srcExtClassOf(src) == srcExtProto || srcExtClassOf(src) == srcExtEv {
-					outs, ins, _ := e.srcPosition(SrcMeta{Source: src, Resolved: resolved})
+					outs, ins := e.srcPosition(SrcMeta{Source: src, Resolved: decl.Resolved})
 
 					outputs = append(outputs, outs...)
 					inputs = append(inputs, ins...)
-				} else if e.d.pyResfs.available && !resolved.Existing && !resolved.Fixed {
-					searchPyInputs = true
 				} else {
-					inputs = append(inputs, e.schedulingSourceANY(src, resolved))
+					inputs = append(inputs, e.schedulingSourceANY(src, decl.Resolved))
 				}
 			}
 
-			positions = append(positions, ProducerPos{kind: prodPyGroup, index: gi,
-				outs: na.vfsList(outputs...), ins: na.vfsList(inputs...), searchPyInputs: searchPyInputs})
+			positions = append(positions, ProducerPos{kind: prodPyGroup, index: gi, outs: na.vfsList(outputs...), ins: na.vfsList(inputs...)})
 		}
 
 		vfsScratches.put(outputs)
@@ -236,44 +239,6 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	})
 
 	return positions
-}
-
-// Retry a Python input when an output in its search path is still pending.
-// The plugin has already chosen the source name by the time actions retry.
-func (e *EmitContext) pyInputsPending(group PySrcGroup, pi int) bool {
-	for _, decl := range group.Srcs {
-		resolved := decl.Resolved
-		if resolved.Existing || resolved.Fixed || srcExtClassOf(decl.Token) != srcExtPy {
-			continue
-		}
-
-		token := decl.Token.str()
-
-		if input := e.pyResolvedPath(token, resolved, e.codegen.infoCount); input != 0 {
-			if e.producerInputPending(input, pi) {
-				return true
-			}
-
-			continue
-		}
-
-		if e.generatedSourcePending(resolved, token, pi) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func (e *EmitContext) generatedSourcePending(resolved ResolvedSource, token STR, pi int) bool {
-	for i := 1; i < resolved.GeneratedDirs; i++ {
-		dir := e.d.srcDirs[i]
-		if dir.isBuild() && e.producerInputPending(buildJoinClean(dir.relString(), token.string()), pi) {
-			return true
-		}
-	}
-
-	return e.producerInputPending(resolved.Path.rel().build(), pi) || e.producerInputPending(token.buildClean(), pi)
 }
 
 func (e *EmitContext) producerPriority(pos ProducerPos) int {

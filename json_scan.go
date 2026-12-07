@@ -122,3 +122,80 @@ func (c *canonicalResourceScan) object(i int) (int, bool) {
 
 	return i, false
 }
+
+type usrvDepsIndex struct {
+	data  []byte
+	spans map[string][2]int32
+}
+
+func newUsrvDepsIndex(data []byte) *usrvDepsIndex {
+	data = append([]byte(nil), data...)
+
+	index := &usrvDepsIndex{data: data, spans: map[string][2]int32{}}
+	i := jsonSkipSpace(data, jsonSkipSpace(data, 0)+1)
+
+	if data[i] == '}' {
+		return index
+	}
+
+	for {
+		keyEnd := jsonStringEnd(data, i)
+		key := jsonStringView(data[i:keyEnd])
+		start := jsonSkipSpace(data, jsonSkipSpace(data, keyEnd)+1)
+		end := jsonValueEnd(data, start)
+
+		index.spans[key] = [2]int32{int32(start), int32(end)}
+
+		if i = jsonSkipSpace(data, end); data[i] != ',' {
+			return index
+		}
+
+		i = jsonSkipSpace(data, i+1)
+	}
+}
+
+func (x *usrvDepsIndex) has(file string) bool {
+	_, ok := x.spans[file]
+
+	return ok
+}
+
+func (x *usrvDepsIndex) deps(file string) ([]IncludeDirective, bool) {
+	span, ok := x.spans[file]
+
+	if !ok || x.data[span[0]] != '[' {
+		return nil, false
+	}
+
+	var out []IncludeDirective
+
+	if i := jsonSkipSpace(x.data, int(span[0])+1); x.data[i] == ']' {
+		return out, true
+	}
+
+	for i := int(span[0]) + 1; ; {
+		i = jsonSkipSpace(x.data, i)
+
+		if x.data[i] != '"' {
+			throwFmt("USRV_BUILD: dependency of %s is not a string", file)
+		}
+
+		end := jsonStringEnd(x.data, i)
+
+		var dep STR
+
+		if bytes.IndexByte(x.data[i:end], '\\') >= 0 {
+			dep = internStr(jsonStringView(x.data[i:end]))
+		} else {
+			dep = internBytes(x.data[i+1 : end-1])
+		}
+
+		out = append(out, IncludeDirective{kind: includeQuoted, target: includeTarget(dep.any())})
+
+		if i = jsonSkipSpace(x.data, end); x.data[i] != ',' {
+			return out, true
+		}
+
+		i++
+	}
+}

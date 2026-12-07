@@ -16,8 +16,10 @@ func styleSourcePath(module, file string) string {
 	return path.Join(module, file)
 }
 
-func (d *ModuleData) collectCustomStyle(fs *Tree, module string, args []ANY, env Environment) {
-	if styleChecksDisabled(env) {
+func (d *ModuleData) collectCustomStyle(module string, args []ANY, env Environment) {
+	noLint, _ := env.lookupENV(envNoLintValue)
+
+	if noLint == "none" || noLint == "none_internal" || env.is(envTidy, strYes) {
 		return
 	}
 
@@ -26,13 +28,26 @@ func (d *ModuleData) collectCustomStyle(fs *Tree, module string, args []ANY, env
 		"FILE_PROCESSING_TIME": 1, "EXTRA_PARAMS": -1, "DEFAULT_CONFIGS": 1, "GLOBAL_RESOURCES": -1,
 	}
 
-	fields := lintMacroArgs(args, limits)
+	fields := map[string][]string{}
+	key, limit := "", -1
 
-	var resources []styleResource
+	for _, arg := range args {
+		value := arg.string()
 
-	if names := fields["NAME"]; len(names) != 0 {
-		resources = lookupStyleDefinition(fs, names[0].textSTR()).resources
-		d.addStyleResourcePeers(resources)
+		if n, ok := limits[value]; ok {
+			key, limit = value, n
+
+			continue
+		}
+
+		if limit == 0 {
+			key, limit = "", -1
+		}
+
+		if key != "" {
+			fields[key] = append(fields[key], value)
+			limit--
+		}
 	}
 
 	if len(fields["FILES"]) == 0 {
@@ -43,12 +58,9 @@ func (d *ModuleData) collectCustomStyle(fs *Tree, module string, args []ANY, env
 		throwFmt("custom lint: NAME and WRAPPER_SCRIPT require one value each")
 	}
 
-	check := StyleCheck{Name: fields["NAME"][0].textSTR(), Wrapper: fields["WRAPPER_SCRIPT"][0].textSTR(),
-		Resources: resources, Depends: internStrs(anyStrs(fields["DEPENDS"])), ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
+	check := StyleCheck{Name: internStr(fields["NAME"][0]), Wrapper: internStr(fields["WRAPPER_SCRIPT"][0]), Depends: internStrs(fields["DEPENDS"]), ExtraParams: fields["EXTRA_PARAMS"]}
 
-	for _, fileArg := range fields["FILES"] {
-		file := fileArg.string()
-
+	for _, file := range fields["FILES"] {
 		if strings.HasSuffix(file, "ya.make") {
 			throwFmt("custom lint: can't have ya.make in collected files")
 		}
@@ -67,31 +79,14 @@ func (d *ModuleData) collectCustomStyle(fs *Tree, module string, args []ANY, env
 	}
 
 	check.Files = sortedUniqueVFS(check.Files)
-	check.ConfigMap = internStr(joinAnys(fields["DEFAULT_CONFIGS"], ""))
-	check.ConfigType = joinAnys(fields["CONFIG_TYPE"], "")
+	check.ConfigMap = internStr(strings.Join(fields["DEFAULT_CONFIGS"], ""))
+	check.ConfigType = strings.Join(fields["CONFIG_TYPE"], "")
 	check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
 
 	if values := fields["FILE_PROCESSING_TIME"]; len(values) != 0 {
-		check.FileProcessingTime = throw2(strconv.ParseFloat(values[0].string(), 64))
+		check.FileProcessingTime = throw2(strconv.ParseFloat(values[0], 64))
 	}
 
 	d.configurationDepends = append(d.configurationDepends, check.Depends...)
 	d.styleChecks = append(d.styleChecks, check)
-}
-
-// Each occurrence of a keyword starts a new group in _common.sort_by_keywords.
-func lintMacroArgs(args []ANY, limits map[string]int) map[string][]ANY {
-	fields := map[string][]ANY{}
-	key, limit := "", 0
-
-	for _, arg := range args {
-		if name := arg.string(); limits[name] != 0 {
-			key, limit = name, limits[name]
-		} else if limit != 0 {
-			fields[key] = append(fields[key], arg)
-			limit--
-		}
-	}
-
-	return fields
 }

@@ -62,9 +62,7 @@ func dllOutputName(instance ModuleInstance, stmt *ModuleStmt) string {
 	suffix := ".so"
 	env := instance.Platform.ifEnv
 
-	if stmt.Name == tokSoProgram {
-		prefix, suffix = "", instance.Platform.programSuffix()
-	} else if env.bool(envOS_WINDOWS) {
+	if env.bool(envOS_WINDOWS) {
 		prefix, suffix = "", ".dll"
 	} else if env.bool(envOS_DARWIN) || env.bool(envOsIos) {
 		suffix = ".dylib"

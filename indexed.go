@@ -9,15 +9,12 @@ import (
 )
 
 const (
-	indexedMagic                = "AYIDX\x00\x00\x01"
-	indexedMagicUnresolvedLinks = "AYIDX\x00\x00\x02"
-	indexedHeaderSize           = 64
-	indexedEntrySize            = 32
-	indexedKindDir              = 2
-	indexedKindUnresolvedLink   = 3
-	indexedModeLink             = 1 << 16
-	indexedModeLinkText         = 1 << 17
-	indexedReleaseBytes         = 256 << 20
+	indexedMagic        = "AYIDX\x00\x00\x01"
+	indexedHeaderSize   = 64
+	indexedEntrySize    = 32
+	indexedKindDir      = 2
+	indexedModeLink     = 1 << 16
+	indexedReleaseBytes = 256 << 20
 )
 
 type indexedEntry struct {
@@ -66,9 +63,7 @@ func openIndexed(path string) (*IndexedTree, error) {
 		return nil, fmt.Errorf("mmap %s: %w", path, err)
 	}
 
-	switch string(raw[:len(indexedMagic)]) {
-	case indexedMagic, indexedMagicUnresolvedLinks:
-	default:
+	if string(raw[:len(indexedMagic)]) != indexedMagic {
 		return nil, fmt.Errorf("%s: not an indexed archive", path)
 	}
 
@@ -114,31 +109,6 @@ func (t *IndexedTree) name(i int) string {
 	return unsafe.String(unsafe.SliceData(t.names[e.nameOff:]), e.nameLen)
 }
 
-// New archives store a length-prefixed link destination immediately after the name.
-// A resolved link also points to its target's payload for older readers.
-func (t *IndexedTree) linkText(i int) string {
-	e := &t.entries[i]
-
-	if e.mode&indexedModeLinkText == 0 {
-		return ""
-	}
-
-	start := int(e.nameOff) + int(e.nameLen)
-
-	if start+4 > len(t.names) {
-		return ""
-	}
-
-	size := int(binary.LittleEndian.Uint32(t.names[start:]))
-	start += 4
-
-	if size > len(t.names)-start {
-		return ""
-	}
-
-	return bytesString(t.names[start : start+size])
-}
-
 func (t *IndexedTree) mode(i int) uint32 {
 	return t.entries[i].mode
 }
@@ -169,8 +139,6 @@ func (t *IndexedTree) data(i int) []byte {
 	return t.blob[e.a : e.a+e.b : e.a+e.b]
 }
 
-// child looks up a path component. Directory iteration uses children to see
-// all entries, including symlinks whose targets were unavailable when packed.
 func (t *IndexedTree) child(dir int, name string) int {
 	first, count := t.children(dir)
 	lo, hi := first, first+count
@@ -185,7 +153,7 @@ func (t *IndexedTree) child(dir int, name string) int {
 		}
 	}
 
-	if lo < first+count && t.name(lo) == name && t.entries[lo].kind != indexedKindUnresolvedLink {
+	if lo < first+count && t.name(lo) == name {
 		return lo
 	}
 

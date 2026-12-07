@@ -35,10 +35,6 @@ func bisonGeneratedRel(srcRel, genExt string) string {
 	return srcRel + genExt
 }
 
-func (e *EmitContext) bisonSourceOutput(src ANY) VFS {
-	return build(e.instance.Path.relString(), "/", bisonGeneratedRel(e.moduleSourceRel(src), e.d.cc.BisonGenExt))
-}
-
 func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 	src := meta.Source
 	ctx, instance, d := e.ctx, e.instance, e.d
@@ -50,8 +46,9 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 	preprocessHeader := genExt != ".c"
 	baseNoExt := strings.TrimSuffix(srcRel, filepath.Ext(srcRel))
 	headerRel := baseNoExt + ".h"
+	generatedRel := bisonGeneratedRel(srcRel, genExt)
 	headerVFS := build(instance.Path.relString(), "/", headerRel)
-	generatedVFS := e.bisonSourceOutput(src)
+	generatedVFS := build(instance.Path.relString(), "/", generatedRel)
 	srcVFS := e.sourceForEmission(meta)
 	localBucket := e.scanner.parsedBucketForInput(srcVFS, parsedIncludesHeader, nil)
 	ycRef := ctx.emit.reserve()
@@ -78,19 +75,14 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 
 	pe := func() {
 		var views []Closure
-		inputCount := 2
 
 		if preprocessHeader {
-			inputCount++
-
 			for _, sk := range bisonCppSkeletonInputs {
-				view := scanner.walkClosure(sk, scanCtx, scanDomainCC)
-				views = append(views, view)
-				inputCount += len(view.bucketList())
+				views = append(views, scanner.walkClosure(sk, scanCtx, scanDomainCC))
 			}
 		}
 
-		inputs := na.inputs.alloc(inputCount)[:0]
+		inputs := na.inputs.alloc(3 + len(bisonCppSkeletonInputs)*closureBuckets)[:0]
 
 		dedupers.with(func(deduper *DeDuper) {
 			tools := na.vfsList(bldContribToolsBisonBison, bldContribToolsM4M4)
@@ -180,9 +172,15 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 }
 
 func (e *EmitContext) emitBisonY(meta SrcMeta) {
+	_, instance, d := e.ctx, e.instance, e.d
+	src := meta.Source
+
 	e.emitBisonProducer(meta)
 
-	meta.Source = e.bisonSourceOutput(meta.Source).any()
+	generatedRel := bisonGeneratedRel(e.moduleSourceRel(src), d.cc.BisonGenExt)
+	generatedVFS := build(instance.Path.relString(), "/", generatedRel)
+
+	meta.Source = generatedVFS.any()
 	e.enqueueSrc(meta)
 }
 

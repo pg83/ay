@@ -11,95 +11,57 @@ var (
 	debVersionKV = KV{P: pkCL, PC: pcYellow}
 )
 
-func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt, plan runPythonOutputs, script VFS) {
-	var registered [8]*GeneratedFileInfo
-	for _, info := range e.emitRunPython(rp, plan, script, registered[:0]) {
-		path := info.OutputPath
-		out := path.relString()
-		flags := info.OutputFlags
+func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
+	instance := e.instance
 
-		if isGoModuleType(e.d.unit.Type) && strings.HasSuffix(out, ".go") {
-			e.codegen.use(path)
-			e.collectGoAutoSource(path, rp.DeclSeq)
-
-			continue
-		}
-
-		if flags&outputNoAuto != 0 {
-			continue
-		}
-
-		global := flags&outputGlobal != 0
-		switch {
-		case !e.archiveInputExts.declared() && extIsArchiveMember(out):
-			if !e.producersOnly() {
-				e.collectObj(info.ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq, Global: global})
-			}
-		case isNativeSourceExt(out) || isCodegenProducingSrc(out):
-			e.enqueueSrc(SrcMeta{Source: path.any(), Prio: stmtPrioDefault, Auto: true, Global: global})
-		}
-	}
-}
-
-type runPythonOutputs struct {
-	runOutputPlan
-	resources []STR
-}
-
-func (stmt *RunPythonStmt) commandName() string {
-	if stmt.Lua {
-		return "RUN_LUA"
-	}
-	return "RUN_PYTHON3"
-}
-
-func (e *EmitContext) prepareRunPythonOutputs(stmt *RunPythonStmt) runPythonOutputs {
 	var resourceUses []STR
+
 	if e.peers != nil {
-		value := resourceGlobalTokenValue(stmt.Args, e.peers.ResourceGlobals)
-		stmt.Args, resourceUses = value.Args, value.Resources
-		value = resourceGlobalTokenValue(stmt.EnvPairs, e.peers.ResourceGlobals)
-		stmt.EnvPairs = value.Args
+		value := resourceGlobalTokenValue(rp.Args, e.peers.ResourceGlobals)
+
+		rp.Args, resourceUses = value.Args, value.Resources
+		value = resourceGlobalTokenValue(rp.EnvPairs, e.peers.ResourceGlobals)
+		rp.EnvPairs = value.Args
 		resourceUses = resourceKeyUnion(resourceUses, value.Resources)
 	}
 
-	split := len(stmt.INFiles) - stmt.INNoParse
-	locals := [...]confMacroBinding{
-		nativeCommandLocal("Args", stmt.Args),
-		nativeCommandLocal("ScriptPath", []ANY{stmt.ScriptPath}),
-		nativeCommandLocal("IN", stmt.INFiles[:split]),
-		nativeCommandLocal("IN_NOPARSE", stmt.INFiles[split:]),
-		nativeCommandLocal("TOOL", stmt.ToolPaths),
-		nativeCommandLocal("OUTPUT_INCLUDES", stmt.OutputIncludes),
-		nativeCommandLocal("INDUCED_DEPS", stmt.InducedDeps),
-		nativeCommandLocal("ENV", stmt.EnvPairs),
-		nativeCommandLocal("CWD", runScalar(stmt.CWD)),
-	}
-	operands := runOutputOperands{
-		out: stmt.OUTFiles, noAuto: stmt.OUTNoAutoFiles, global: stmt.OUTGlobalFiles,
-		stdout: stmt.StdoutFile, stdoutNoAuto: stmt.StdoutNoAuto,
-	}
-	plan := e.planRunOutputs(stmt.commandName(), operands, stmt.Args, locals[:])
+	outs := e.emitRunPython(rp, resourceUses)
 
-	return runPythonOutputs{runOutputPlan: plan, resources: resourceUses}
+	for _, token := range outs {
+		out := token.string()
+
+		if isGoModuleType(e.d.unit.Type) && strings.HasSuffix(out, ".go") {
+			file := copyFileOutputVFS(instance.Path.relString(), out)
+
+			e.codegen.use(file)
+			e.collectGoAutoSource(file, rp.DeclSeq)
+
+			continue
+		}
+
+		if !slices.Contains(rp.OUTFiles, token) && (rp.StdoutFile == nil || rp.StdoutNoAuto || token != *rp.StdoutFile) {
+			continue
+		}
+
+		switch {
+		case extIsArchiveMember(out):
+			if !e.producersOnly() {
+				path := copyFileOutputVFS(instance.Path.relString(), out)
+
+				e.collectObj(e.codegen.mustInfo(path).ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq})
+			}
+		case isNativeSourceExt(out):
+			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true})
+		case isCodegenProducingSrc(out):
+			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true})
+		}
+	}
 }
 
-func (e *EmitContext) bindRunScript(script ANY, position int) VFS {
-	resolved := resolveSourceANY(e.ctx, e.instance, script, e.d.srcDirs)
-	if resolved.Fixed || resolved.Existing || resolved.Path.isBuild() || script.str().isEmpty() {
-		return resolved.Path
-	}
-
-	path := resolved.withGenerated(e.codegen, script.string(), e.d.srcDirs)
-	if path.isSource() && e.generatedSourcePending(resolved, script.str(), position) {
-		return 0
-	}
-
-	return path
-}
-
-func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, scriptVFS VFS, registered []*GeneratedFileInfo) []*GeneratedFileInfo {
+func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []ANY {
 	ctx, instance, d := e.ctx, e.instance, e.d
+	auxTools := resolveRunProgramAuxTools(ctx, anyStrs(stmt.ToolPaths))
+	scriptVFS := copyFileInputVFSOf(ctx.fs, instance.Path, stmt.ScriptPath)
 	inVFSByToken := make(map[ANY]VFS, len(stmt.INFiles))
 	inVFSs := make([]VFS, 0, len(stmt.INFiles))
 	inSources := make([]VFS, 0, len(stmt.INFiles))
@@ -118,19 +80,67 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, 
 		}
 	}
 
-	if e.skipDirectoryInput(stmt.commandName(), "", inSources) {
+	if e.skipDirectoryInput("RUN_PYTHON3", "", inSources) {
 		return nil
 	}
 
 	e.collectSCInputs(inVFSs[:len(inVFSs)-stmt.INNoParse])
 
-	outputFlags := plan.flags
-	if !e.checkActionOutputs(stmt.commandName(), plan.paths, slices.ContainsFunc(outputFlags, actionOutputFlags.queued)) {
+	outVFSByToken := make(map[ANY]VFS, len(stmt.OUTFiles)+len(stmt.OUTNoAutoFiles)+1)
+
+	for _, f := range stmt.OUTFiles {
+		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
+	}
+
+	for _, f := range stmt.OUTNoAutoFiles {
+		outVFSByToken[f] = copyFileOutputVFS(instance.Path.relString(), f.string())
+	}
+
+	var stdoutVFS *VFS
+
+	if stmt.StdoutFile != nil {
+		vfs := copyFileOutputVFS(instance.Path.relString(), stmt.StdoutFile.string())
+
+		stdoutVFS = &vfs
+		outVFSByToken[*stmt.StdoutFile] = vfs
+	}
+
+	outputTokens := make([]ANY, 0, len(outVFSByToken))
+
+	addOutput := func(token ANY) {
+		if !slices.Contains(outputTokens, token) {
+			outputTokens = append(outputTokens, token)
+		}
+	}
+
+	for _, arg := range stmt.Args {
+		if _, ok := outVFSByToken[arg]; ok {
+			addOutput(arg)
+		}
+	}
+
+	for _, list := range [][]ANY{stmt.OUTFiles, stmt.OUTNoAutoFiles} {
+		for _, token := range list {
+			addOutput(token)
+		}
+	}
+
+	if stmt.StdoutFile != nil {
+		addOutput(*stmt.StdoutFile)
+	}
+
+	outputs := ctx.na.vfs.alloc(len(outputTokens))[:0]
+
+	for _, token := range outputTokens {
+		outputs = append(outputs, outVFSByToken[token])
+	}
+
+	ctx.na.vfs.commit(len(outputs))
+	outputs = outputs[:len(outputs):len(outputs)]
+
+	if e.skipCommandOutputs(outputs) {
 		return nil
 	}
-	outputs := plan.graphOutputs(ctx.na)
-	outVFSByToken, stdoutVFS, resourceUses := plan.byToken, plan.stdout, plan.resources
-	auxTools := resolveRunProgramAuxTools(ctx, anyStrs(stmt.ToolPaths))
 
 	hasCCShard, _ := splitCodegenDetect(stmt)
 
@@ -228,26 +238,32 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, plan runPythonOutputs, 
 	pending := e.pendingEmit(pe)
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for i, out := range plan.paths {
-		parsed := e.pyEmitsIncludes(stmt, out.relString(), splitSrcs, hasCCShard)
-
+	registerPYOutput := func(out VFS, parsed []IncludeDirective) {
 		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
-		info := e.registerActionOutput(GeneratedFileSpec{
+		e.register(GeneratedFileSpec{
 			OutputPath:      out,
 			ProducerRef:     pyRef,
-			ProducerMainOut: plan.main,
+			ProducerMainOut: outputs[0],
 			GeneratorRefs:   toolRefs,
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, ParsedIncludeSet{parsedIncludesLocal: parsed}),
 			OnUse:           pending,
-			OutputFlags:     outputFlags[i],
 		})
-		if flags := info.OutputFlags; flags.queued() && (flags&outputNoAuto == 0 || isGoModuleType(e.d.unit.Type)) {
-			registered = append(registered, info)
-		}
 	}
 
-	return registered
+	for _, f := range stmt.OUTFiles {
+		registerPYOutput(outVFSByToken[f], e.pyEmitsIncludes(stmt, f.string(), splitSrcs, hasCCShard))
+	}
+
+	for _, f := range stmt.OUTNoAutoFiles {
+		registerPYOutput(outVFSByToken[f], e.pyEmitsIncludes(stmt, f.string(), splitSrcs, hasCCShard))
+	}
+
+	if stmt.StdoutFile != nil {
+		registerPYOutput(*stdoutVFS, e.pyEmitsIncludes(stmt, stmt.StdoutFile.string(), splitSrcs, hasCCShard))
+	}
+
+	return outputTokens
 }
 
 type pyRunSnap struct {
@@ -288,13 +304,9 @@ func (e *EmitContext) splitCodegenSrcs(stmt *RunPythonStmt) []VFS {
 		sources = append(sources, v)
 	}
 
-	addInducedSources := func(deps []TypedInclude) {
-		for _, dep := range deps {
-			if dep.Type == strH {
-				continue
-			}
-
-			if v := dep.Include.target.vfs(); v != 0 {
+	addInducedSources := func(deps []IncludeDirective) {
+		for _, d := range deps {
+			if v := d.target.vfs(); v != 0 {
 				if v.isSource() && ctx.fs.isFileVFS(v) {
 					addSource(v)
 				}
@@ -310,7 +322,7 @@ func (e *EmitContext) splitCodegenSrcs(stmt *RunPythonStmt) []VFS {
 		if info := reg.use(vfs); info != nil {
 			for _, gref := range info.GeneratorRefs {
 				if tool, ok := ctx.moduleByRef.get(gref); ok {
-					addInducedSources(tool.InducedDeps)
+					addInducedSources(tool.InducedDeps.bucket(parsedIncludesCpp))
 				}
 			}
 		}
@@ -383,7 +395,7 @@ func (e *EmitContext) emitPYRun(
 	scriptVFS VFS,
 	inVFSByToken map[ANY]VFS,
 	outVFSByToken map[ANY]VFS,
-	stdoutVFS VFS,
+	stdoutVFS *VFS,
 	outputs []VFS,
 	directSources []VFS,
 	directBuilds []VFS,
@@ -424,10 +436,10 @@ func (e *EmitContext) emitPYRun(
 
 	cmdArgs = append(cmdArgs, interp, scriptVFS.any())
 
-	auxToolArgs := prAuxToolTokens(auxTools)
+	auxToolTokens := prAuxToolTokens(auxTools)
 
 	for _, aTok := range stmt.Args {
-		if value, replaced := replaceAuxToolArg(aTok, auxToolArgs); replaced {
+		if value, replaced := replaceAuxToolArg(aTok, auxToolTokens); replaced {
 			cmdArgs = append(cmdArgs, value)
 
 			continue
@@ -479,7 +491,17 @@ func (e *EmitContext) emitPYRun(
 
 	inputChunks := InputChunks(inputs[:len(inputs):len(inputs)])
 
-	cmd := Cmd{CmdArgs: na.chunkList(cmdArgs), Env: env, Stdout: stdoutVFS}
+	var stdoutPath VFS
+
+	if stdoutVFS != nil {
+		stdoutPath = *stdoutVFS
+	}
+
+	cmd := Cmd{CmdArgs: na.chunkList(cmdArgs), Env: env}
+
+	if stdoutPath != 0 {
+		cmd.Stdout = stdoutPath
+	}
 
 	if stmt.CWD != nil {
 		cmd.Cwd = cwdANY((*stmt.CWD).string())

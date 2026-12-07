@@ -109,6 +109,14 @@ func derefStmt(s Stmt, env Environment) Stmt {
 
 			return &c
 		}
+	case *AllResourceFilesStmt:
+		if args, ok := derefList(v.Args, env); ok {
+			c := *v
+
+			c.Args = args
+
+			return &c
+		}
 	case *DeclareResourceStmt:
 		if args, ok := derefList(v.Args, env); ok {
 			c := *v

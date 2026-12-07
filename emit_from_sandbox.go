@@ -16,6 +16,7 @@ var fromSandboxScriptInputs = []VFS{
 type SandboxRecipe struct {
 	Stmt    *FromSandboxStmt
 	Outputs []VFS
+	Auto    int
 	Python3 ANY
 }
 
@@ -47,25 +48,42 @@ func (e *EmitContext) existingSandbox(stmt *FromSandboxStmt) *GeneratedFileInfo 
 	return info
 }
 
-func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
+func fromSandboxAutoLinkMember(name string) bool {
+	return extIsArchiveMember(name)
+}
+
+func (r *SandboxRecipe) linkMembers(ref NodeRef) (memberRefs []NodeRef, memberPaths []VFS) {
+	for _, out := range r.Outputs[:r.Auto] {
+		if fromSandboxAutoLinkMember(out.string()) {
+			memberRefs = append(memberRefs, ref)
+			memberPaths = append(memberPaths, out)
+		}
+	}
+
+	return memberRefs, memberPaths
+}
+
+func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) (memberRefs []NodeRef, memberPaths []VFS) {
 	dir, main := e.instance.Path.relString(), e.moduleMainOutput()
 
 	for _, f := range concat(stmt.OUTFiles, stmt.OUTNoAutoFiles) {
 		if copyFileOutputVFS(dir, f.string()) == main {
 			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: "The name of intermediate output " + ymakeVFS(main) + " matches the module name. Skip command: 0"})
 
-			return
+			return nil, nil
 		}
 	}
 
 	if info := e.existingSandbox(stmt); info != nil {
-		recipe := info.sandbox()
+		for _, out := range info.sandbox().Outputs {
+			local := info.specification()
 
-		for _, out := range recipe.Outputs {
-			e.collectExtractionOutput(e.register(e.codegen.mustInfo(out).specification()))
+			local.OutputPath = out
+
+			e.register(local)
 		}
 
-		return
+		return info.sandbox().linkMembers(info.ProducerRef)
 	}
 
 	ctx := e.ctx
@@ -74,23 +92,19 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 	if len(outVFSs) == 0 {
 		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "macro 0 resulted in no outputs, can't add to graph"})
 
-		return
+		return nil, nil
 	}
 
 	ref := ctx.emit.reserve()
 	pending := e.pendingEmit(func() { e.emitReservedNode(node, ref) })
 	parsed := extractionOutputIncludes(ctx.na, stmt.OutputIncludes)
-	recipe := &SandboxRecipe{Stmt: stmt, Outputs: outVFSs, Python3: e.d.tc.Python3}
+	recipe := &SandboxRecipe{Stmt: stmt, Outputs: outVFSs, Auto: auto, Python3: e.d.tc.Python3}
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
-	for i, out := range outVFSs {
+	for _, out := range outVFSs {
 		e.scanner.inheritInducedIncludes(out, induced, nil)
 
-		var flags actionOutputFlags
-		if i >= auto {
-			flags = outputNoAuto
-		}
-		info := e.register(GeneratedFileSpec{
+		e.register(GeneratedFileSpec{
 			OutputPath:     out,
 			Sandbox:        recipe,
 			ProducerRef:    ref,
@@ -98,11 +112,16 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 
 			ProducerMainOut: outVFSs[0],
 			OnUse:           pending,
-			OutputFlags:     flags,
 		})
-
-		e.collectExtractionOutput(info)
 	}
+
+	for _, out := range outVFSs[:auto] {
+		if rel := out.relString(); !fromSandboxAutoLinkMember(rel) && (isNativeSourceExt(rel) || isCodegenProducingSrc(rel)) {
+			e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault, Auto: true})
+		}
+	}
+
+	return recipe.linkMembers(ref)
 }
 
 func (e *EmitContext) moduleMainOutput() VFS {

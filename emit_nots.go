@@ -4,16 +4,15 @@ import (
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-var notsGlobMemo = newSparseMap[STR, *globMatcher](64)
-
-const (
-	notsRootDir    = "devtools/frontend_build_platform/nots"
-	notsBuilderDir = notsRootDir + "/builder"
+var (
+	notsGlobMemo      = newSparseMap[STR, *globMatcher](64)
+	argNotsBuilderDir = internArg(notsBuilderDir)
 )
+
+const notsBuilderDir = "devtools/frontend_build_platform/nots/builder"
 
 type NotsModule struct {
 	Checks              []NotsCheck
@@ -22,7 +21,6 @@ type NotsModule struct {
 	DependsOnBuild      bool
 	Kind                TOK
 	Prepare             bool
-	ConfiguredInputs    bool
 	AfterBuildCommand   string
 	Hermetic            bool
 	LocalCLI            bool
@@ -81,14 +79,11 @@ func isNotsLegacyModule(name TOK) bool {
 	return false
 }
 
-func newNotsModule(kind TOK, language Language, env Environment, conf *Conf) *NotsModule {
-	c := &NotsModule{Kind: kind, Configs: []string{"tsconfig.json"}, Prepare: language == LangTSPrepare}
+func newNotsModule(kind TOK, language Language, env Environment) *NotsModule {
+	c := &NotsModule{Kind: kind, Configs: []string{"tsconfig.json"}, LocalCLI: env.bool(envTsLocalCli), Prepare: language == LangTSPrepare}
 
-	c.ConfiguredInputs = (kind == tokTsPackage || kind == tokTsLibrary) && !c.Prepare && conf.alias(strTsLibraryEpilogue) != nil
-
-	if !c.ConfiguredInputs {
-		c.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
-	}
+	c.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
+	c.Hermetic = env.bool(envAutocheck) && !env.bool(envTsDisableHermeticNodeModules) && !c.LocalCLI
 
 	switch kind {
 	case tokProtoLibrary:
@@ -262,7 +257,7 @@ func applyNotsStmt(v UnknownStmt, c *NotsModule, env Environment) bool {
 	case "TS_TEST_DEPENDS_ON_BUILD":
 		c.DependsOnBuild = true
 	case "DISABLE_HERMETIC_NODE_MODULES":
-		env.setBool(envTsHermeticNodeModules, false)
+		c.Hermetic = false
 	case "WITH_NODE_MODULES":
 		c.Bundle, c.ProductionBundle = true, slices.Contains(args, "PROD")
 	case "TS_BUILD_SCRIPT":
@@ -271,26 +266,8 @@ func applyNotsStmt(v UnknownStmt, c *NotsModule, env Environment) bool {
 		}
 	case "TS_BUILD_OUTPUTS", "TS_NEXT_OUTPUT", "TS_VITE_OUTPUT", "VITE_OUTPUT", "TS_RSPACK_OUTPUT":
 		c.Outputs = args
-
-		// The library epilogue reads the variables set by the configured macro.
-		return !c.ConfiguredInputs || name != "TS_BUILD_OUTPUTS"
 	case "TS_EXCLUDE_FILES_GLOB":
-		if c.ConfiguredInputs {
-			return false
-		}
-
 		c.Excludes = append(c.Excludes, args...)
-	case "_ESCAPE_SPACES":
-		if !c.ConfiguredInputs || len(args) != 1 {
-			return false
-		}
-
-		id := internEnvSTR(v.Args[0].str())
-		raw := env.string(id)
-
-		if value := notsEscapeSpaces(raw); value != raw {
-			env.setString(id, value)
-		}
 	case "TS_CONFIG":
 		c.Configs = args
 		c.ConfigChanged = true
@@ -339,18 +316,6 @@ func (c *NotsModule) finish(env Environment, report func(string)) {
 
 	c.AfterBuildCommand = env.string(envTsAfterBuildCommand)
 	c.ProtoNonRecursive = env.bool(envTsProtoNonRecursive)
-	c.LocalCLI = stringIsTruthy(env.expand(env.string(envTsLocalCli)))
-	hermetic := env.bool(envAutocheck)
-
-	if value, ok := env.lookupENV(envTsHermeticNodeModules); ok {
-		hermetic = stringIsTruthy(env.expand(value))
-	}
-
-	if env.hasBindingID(envTsSupportsHermeticNodeModules) {
-		hermetic = hermetic && env.is(envTsSupportsHermeticNodeModules, strYes)
-	}
-
-	c.Hermetic = hermetic && !env.bool(envTsDisableHermeticNodeModules) && !c.LocalCLI
 	c.setupBuildEnv(env, report)
 }
 
@@ -401,15 +366,25 @@ func notsBuildEnvFor(env Environment) bool {
 }
 
 func (e *EmitContext) notsResource(dir, name string) ResourceDecl {
+	decl, ok := e.notsResourceLookup(dir, name)
+
+	if !ok {
+		panic(exceptionf("nots: %s did not declare resource %s", dir, name))
+	}
+
+	return decl
+}
+
+func (e *EmitContext) notsResourceLookup(dir, name string) (ResourceDecl, bool) {
 	result := genModule(e.ctx, e.derivePeerInstance(dir))
 
 	for _, decl := range result.ResourceGlobalClosure {
 		if decl.Name.string() == name {
-			return decl
+			return decl, true
 		}
 	}
 
-	panic(exceptionf("nots: %s did not declare resource %s", dir, name))
+	return ResourceDecl{}, false
 }
 
 func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
@@ -420,165 +395,74 @@ func (e *EmitContext) notsPeerInstance(dir string) ModuleInstance {
 	return instance
 }
 
-type notsMetadataPaths struct {
-	erm, nodejs string
+func (e *EmitContext) notsBaseArgs(pj map[string]any) ([]string, []ResourceDecl, string) {
+	return e.notsBaseArgsFor(pj, e.d.nots)
 }
 
-// The JSON facts own both maps. Keep them immutable across module contexts.
-type notsMetadata struct {
-	paths       notsMetadataPaths
-	erm, nodejs map[string]any
-}
-
-func (e *EmitContext) notsMetadata() notsMetadata {
-	ctx := e.ctx
-	env := Environment{s: &e.frame.ifEnv}
-	paths := notsMetadataPaths{
-		erm:    moduleSourceRel("", env.expandVariable(env.string(envErmPackagesPath))),
-		nodejs: moduleSourceRel("", env.expandVariable(env.string(envNodejsCatalogPath))),
-	}
-
-	if paths.erm == "" {
-		throwFmt("nots: ERM_PACKAGES_PATH is not configured")
-	}
-
-	erm := ctx.parsers.notsJSON(paths.erm)
-	nodejs := notsObject(erm["nodejs"])
-
-	if paths.nodejs != "" {
-		nodejs = ctx.parsers.notsJSON(paths.nodejs)
-	}
-
-	return notsMetadata{paths: paths, erm: erm, nodejs: nodejs}
-}
-
-func (m notsMetadata) nodejsVersion(engine any) (string, string) {
-	if engine != nil {
-		return notsSelectVersion(m.nodejs, "nodejs", notsString(engine))
-	}
-
-	file := m.paths.nodejs
-
-	if file == "" {
-		file = m.paths.erm
-	}
-
-	return notsDefaultVersion(m.nodejs, "nodejs", file), ""
-}
-
-func (m notsMetadata) prebuilderVersion() string {
-	const name = "@yatool/prebuilder"
-
-	return notsDefaultVersion(notsObject(m.erm[name]), name, m.paths.erm)
-}
-
-func (e *EmitContext) bindNotsNodejs(env Environment, version string, separateCatalog bool) []ResourceDecl {
-	major := notsVersionParts(version)[0]
-
-	if major < 20 {
-		throwFmt("Node.js %d is unsupported. Update Node.js please. See https://nda.ya.ru/t/Yk0qYZe17DeVKP", major)
-	}
-
-	if major < 22 {
-		e.ctx.onWarn(Warn{Kind: WarnPlugin, Message: "Node.js " + strconv.Itoa(major) + " is deprecated. Update Node.js please. See https://nda.ya.ru/t/LVuJXYQ47adsqL"})
-	}
-
-	dir := "build/platform/nodejs/" + version
-
-	if separateCatalog {
-		dir = "build/platform/nodejs/v" + strconv.Itoa(major) + "/v" + version
-	}
-
-	name := "NODEJS_" + strings.ReplaceAll(version, ".", "_")
-	result := genModule(e.ctx, e.derivePeerInstance(dir))
-	globals := slices.Clone(result.ResourceGlobalClosure)
-	env.setString(envNodejsRoot, "")
-	env.setString(envNodejsRootVarName, name+resourceGlobalSuffix)
-
-	for _, decl := range globals {
-		switch decl.Name.string() {
-		case name:
-			env.setString(envNodejsRoot, "$"+decl.GlobalVar.string())
-		case "WITH_" + name:
-			env.setString(envNotsWithNodejsRoot, "$"+decl.GlobalVar.string())
-		}
-	}
-
-	if major < 25 {
-		return globals
-	}
-
-	if separateCatalog {
-		env.setBool(envNotsTargetNeedsLibatomic, e.instance.Platform.OS == OSLinux)
-
-		if e.ctx.host.OS == OSLinux {
-			env.setString(envNotsLDLibraryPathArgs, "--ld-library-path $NODEJS_ROOT/libs")
-		}
-	} else if e.instance.Platform.OS == OSLinux {
-		atomic := e.notsResource("build/platform/nodejs/libatomic", "LIBATOMIC_1_2_0")
-
-		globals = append(globals, atomic)
-		env.setString(envNotsLDLibraryPathArgs, "--ld-library-path $"+atomic.GlobalVar.string())
-	}
-
-	return globals
-}
-
-func (e *EmitContext) bindNotsRuntime(pj map[string]any, c *NotsModule, metadata notsMetadata) ([]ResourceDecl, bool) {
-	version, err := metadata.nodejsVersion(notsObject(pj["engines"])["node"])
+func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]string, []ResourceDecl, string) {
+	pm := e.ctx.parsers
+	version, err := pm.notsSelectVersion("nodejs", notsString(notsObject(pj["engines"])["node"]))
 
 	if err != "" {
 		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: err})
+	}
 
-		return nil, false
+	parts := notsVersionParts(version)
+
+	if parts[0] < 20 {
+		throwFmt("nots: Node.js %s is unsupported", version)
+	}
+
+	node := ""
+
+	if decl, ok := e.notsResourceLookup("build/platform/nodejs/"+version, "NODEJS_"+strings.ReplaceAll(version, ".", "_")); ok {
+		node = decl.Value.string()
+	}
+
+	pnpm := e.notsResource("build/external_resources/pnpm", "PNPM")
+	nodeResources := genModule(e.ctx, e.derivePeerInstance("build/platform/nodejs/"+version))
+	globals := append(slices.Clone(nodeResources.ResourceGlobalClosure), pnpm)
+	local := "no"
+
+	if c.LocalCLI {
+		local = "yes"
 	}
 
 	env := Environment{s: &e.frame.ifEnv}
-	globals := e.bindNotsNodejs(env, version, metadata.paths.nodejs != "")
-	pnpm := e.notsResource("build/external_resources/pnpm", "PNPM")
-	globals = append(globals, pnpm)
-	env.setString(envPnpmRoot, "$"+pnpm.GlobalVar.string())
-	env.setStringID(envPnpmRootVarName, pnpm.GlobalVar)
+
+	env.setString(envPnpmRoot, pnpm.Value.string())
+
+	pmScript := env.expand(env.string(envPmScript))
+	args := []string{"--arcadia-root", "$(S)", "--arcadia-build-root", "$(B)", "--moddir", e.instance.Path.relString(), "--local-cli", local, "--nodejs-bin", node + "/node", "--pm-script", pmScript, "--pm-type", "pnpm"}
+
+	if parts[0] >= 25 && e.instance.Platform.OS == OSLinux {
+		atomic := e.notsResource("build/platform/nodejs/libatomic", "LIBATOMIC_1_2_0")
+
+		globals = append(globals, atomic)
+		args = append(args, "--ld-library-path", atomic.Value.string())
+	}
 
 	if c.Hermetic {
-		env.setString(envNotsHermeticNodeModulesArg, "--hermetic-node-modules yes")
+		args = append(args, "--hermetic-node-modules", "yes")
 
 		if e.instance.Platform.OS == OSLinux && e.instance.Platform.ISA == ISAX8664 {
 			squash := e.notsResource("devtools/frontend_build_platform/nots/squashfs", "SQUASHFS_TOOLS")
 
 			globals = append(globals, squash)
-			env.setString(envNotsSquashfsToolsArg, "--squashfs-tools-path $"+squash.GlobalVar.string())
+			args = append(args, "--squashfs-tools-path", squash.Value.string())
 		}
 	}
 
 	if pj["usePrebuilder"] == true {
-		v := metadata.prebuilderVersion()
+		v := pm.notsVersion("@yatool/prebuilder", "")
 		name := "YATOOL_PREBUILDER_" + strings.ReplaceAll(v, ".", "_")
 		prebuilder := e.notsResource("build/external_resources/yatool_prebuilder/"+v, name)
 
 		globals = append(globals, prebuilder)
-		env.setString(envYatoolPrebuilderRoot, "$"+prebuilder.GlobalVar.string())
-		env.setString(envNotsYatoolPrebuilderArg, "--yatool-prebuilder-path $YATOOL_PREBUILDER_ROOT/node_modules/@yatool/prebuilder")
+		args = append(args, "--yatool-prebuilder-path", prebuilder.Value.string()+"/node_modules/@yatool/prebuilder")
 	}
 
-	return globals, true
-}
-
-func (e *EmitContext) notsBaseArgs(globals []ResourceDecl) ([]ANY, []STR, string) {
-	env := Environment{s: &e.frame.ifEnv}
-
-	for _, decl := range slices.Backward(globals) {
-		env.setResource(decl)
-	}
-
-	nodejs := env.expand("$NODEJS_ROOT")
-
-	var resources []STR
-
-	env.resourceUses = &resources
-	args := commandVariableArgs(env, envNotsToolBaseArgs)
-
-	return args, resources, nodejs
+	return args, globals, node
 }
 
 func (e *EmitContext) notsRequirements() *Requirements {
@@ -591,32 +475,28 @@ func (e *EmitContext) notsRequirements() *Requirements {
 	return req
 }
 
-func (e *EmitContext) emitNotsNode(n NodeSpec, toolInputs ...VFS) NodeRef {
-	e.addNotsPythonSBOM(&n.Node)
-	e.resolveNodeCodegenDeps(&n)
+func (e *EmitContext) emitNotsNode(n NodeSpec) NodeRef {
+	env := Environment{s: &e.frame.ifEnv}
+	tool := env.string(envNotsTool)
 
-	if len(toolInputs) != 0 {
-		// The host producers are already in ForeignDepRefs. Resolve only the
-		// other inputs in this platform's registry before adding the tools.
-		na := e.ctx.na
-		n.setRegularInputs(len(n.regularInputs()) + 1)
-		n.Inputs = na.inputList(na.vfsList(toolInputs...), n.Inputs...)
+	for ref := range macroRefs(tool) {
+		if ref.raw || ref.flags&modInput == 0 {
+			continue
+		}
+
+		for _, input := range strings.Fields(env.expand(env.string(internEnv(ref.name)))) {
+			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(source(input)))
+		}
 	}
 
-	return e.emitNotsOutput(&n.Node)
-}
-
-func (e *EmitContext) addNotsPythonSBOM(n *Node) {
 	if sbomActive(e.ctx, e.instance) {
 		if ref, file := pythonToolchainSbomComponent(e.ctx, e.instance.Platform); ref != nil && file != nil {
 			n.Inputs = append(n.Inputs, e.ctx.na.vfsList(*file))
 			n.DepRefs = e.ctx.na.refList(append(slices.Clone(n.DepRefs), *ref)...)
 		}
 	}
-}
 
-func (e *EmitContext) emitNotsOutput(n *Node) NodeRef {
-	ref := e.ctx.emit.emitNodePtr(n)
+	ref := e.emitNode(n)
 
 	for _, out := range n.Outputs {
 		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, ProducerMainOut: n.Outputs[0]})
@@ -626,11 +506,12 @@ func (e *EmitContext) emitNotsOutput(n *Node) NodeRef {
 }
 
 type NotsPrepared struct {
-	BaseArgs        []ANY
+	Head            []string
 	Globals         []ResourceDecl
 	Nodejs          string
-	Config          notsProjectInputs
-	ToolRefs        []NodeRef
+	ResourceNames   []STR
+	ToolRef         NodeRef
+	ToolPath        VFS
 	HasDependencies bool
 	Schema          bool
 	SourceFiles     []VFS
@@ -669,12 +550,7 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 	}
 
 	p := e.notsPrepare()
-
-	if len(p.node.Outputs) == 0 {
-		return &ModuleEmitResult{}
-	}
-
-	prepRef := e.emitNotsNode(p.node, p.toolPaths...)
+	prepRef := e.emitNotsNode(p.node)
 
 	p.state.Globals = e.notsTestGlobals(p.state.Globals)
 
@@ -683,57 +559,46 @@ func (e *EmitContext) emitNotsPrepare() *ModuleEmitResult {
 	info.attributes.nots.put(info.id, &p.state)
 	info.GeneratorRefs = p.peerRefs
 	info.attributes.notsInputs.put(info.id, p.peerInputs)
-	info.rareFields().LateOutputs = p.lateOutputs
 
 	return notsResult(output, prepRef, c, p.state.Globals)
 }
 
 type notsPreparation struct {
-	state       NotsPrepared
-	peerRefs    []NodeRef
-	peerInputs  []VFS
-	lateOutputs []VFS
-	node        NodeSpec
-	toolPaths   []VFS
+	state      NotsPrepared
+	peerRefs   []NodeRef
+	peerInputs []VFS
+	node       NodeSpec
 }
 
 func (e *EmitContext) notsPrepare() notsPreparation {
 	ctx, dir, c := e.ctx, e.instance.Path.relString(), e.d.nots
 	pm, na := ctx.parsers, ctx.na
-	env := Environment{s: &e.frame.ifEnv}
-	policy := e.notsPolicyPath(env)
 
 	var pj map[string]any
-	var config notsProjectInputs
 
 	if !c.AutoProto {
 		pj = pm.notsJSON(dir + "/package.json")
-		config = pm.notsProjectInputs(dir, pj, policy)
 	}
 
-	metadata := e.notsMetadata()
-	globals, ok := e.bindNotsRuntime(pj, c, metadata)
-
-	if !ok {
-		return notsPreparation{}
-	}
+	base, globals, nodejs := e.notsBaseArgs(pj)
 
 	if pj["usePrebuilder"] == true {
-		if msg := e.notsPrebuilderError(dir, pj, config, metadata.prebuilderVersion()); msg != "" {
+		if msg := e.notsPrebuilderError(dir, pj); msg != "" {
 			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: msg})
 		}
+	}
+
+	var resourceNames []STR
+
+	for _, decl := range globals {
+		resourceNames = append(resourceNames, decl.Name)
 	}
 
 	var peerRefs []NodeRef
 	var peerInputs []VFS
 	var prepInputs []VFS
-	var lateOutputs []VFS
 
 	addPeer := func(result *ModuleEmitResult) {
-		if result == nil {
-			return
-		}
-
 		globals = append(globals, result.ResourceGlobalClosure...)
 
 		if result.ARPath == nil {
@@ -743,18 +608,16 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		if info := e.codegen.lookup(*result.ARPath); info != nil {
 			peerRefs = append(peerRefs, info.GeneratorRefs...)
 			peerInputs = append(peerInputs, info.notsInputs()...)
-			lateOutputs = append(lateOutputs, info.lateOutputs()...)
 		}
 
 		peerRefs = append(peerRefs, result.ARRef)
 		peerInputs = append(peerInputs, *result.ARPath)
-		lateOutputs = append(lateOutputs, *result.ARPath)
 	}
 
 	localPeers := pm.notsPeers(dir, pj)
 
 	if c.Hermetic {
-		ctx.recordConfiguration(e.instance, nil, nil, internStrs(localPeers))
+		ctx.recordConfiguration(e.instance, nil, internStrs(localPeers))
 	}
 
 	for _, peer := range localPeers {
@@ -765,27 +628,19 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		prepInputs = append(prepInputs, build(peer, "/pnpm-workspace.yaml"))
 	}
 
-	peers := e.d.peerdirs
+	var explicitPeers []ANY
 
-	if c.Kind == tokProtoLibrary {
-		peers = nil
-
-		for _, peer := range e.d.peerdirs {
-			if !slices.Contains(e.d.explicitPeers, peer) {
-				peers = append(peers, peer)
-			}
-		}
-
-		if c.ProtoNonRecursive {
-			peers = append(peers, c.ProtoPeers...)
-		}
+	if c.Kind != tokProtoLibrary {
+		explicitPeers = e.d.peerdirs
+	} else if c.ProtoNonRecursive {
+		explicitPeers = c.ProtoPeers
 	}
 
 	if c.AutoProto {
-		peers = append(peers, internStr(c.ProtoDeps).any())
+		explicitPeers = append(slices.Clone(explicitPeers), internStr(c.ProtoDeps).any())
 	}
 
-	for _, peer := range peers {
+	for _, peer := range explicitPeers {
 		result := e.genPeerModule(e.notsPeerInstance(peer.string()))
 
 		addPeer(result)
@@ -794,48 +649,39 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	peerRefs = dedupRefs(peerRefs)
 	peerInputs = dedup(peerInputs)
 
+	toolRef, toolPath := e.tool(argNotsBuilderDir)
+	prepToolIndex := len(prepInputs)
+
+	prepInputs = append(prepInputs, toolPath)
+
 	if c.Hermetic || c.AutoProto {
 		prepInputs = append(prepInputs, peerInputs...)
 	}
 
-	prepArgs := []string{"prepare-deps", "--tarballs-store", "__tarballs__"}
-	var platform notsTarballPlatform
+	head := append([]string{toolPath.string()}, base...)
+	prepArgs := append(slices.Clone(head), "prepare-deps", "--tarballs-store", "__tarballs__")
 
 	if !c.AutoProto {
 		prepInputs = append(prepInputs, source(dir, "/package.json"))
-		platform = notsHostTarballPlatform(env)
-
-		if platform[0] != "" {
-			command := e.instance.Platform.conf.moduleProperty(e.d.confModule, moduleCommand)
-			switch commandVariableUsage(command.string(), env, envNotsPrepareDepsPlatformArg) {
-			case commandVariableActive:
-				prepArgs = append(prepArgs, "--tarballs-platform", platform[0], platform[1], platform[2])
-			case commandVariableUnused:
-				// A declared slot enables filtering even when the command omits it.
-				if !env.hasBindingID(envNotsPrepareDepsPlatformArg) {
-					platform = notsTarballPlatform{}
-				}
-			}
-		}
 	}
 
-	hasDeps := notsHasDependencies(pj) || config.hasOverrides
+	hasDeps := notsHasDependencies(pj)
 
 	if hasDeps || ctx.fs.isFilePathClean(dir+"/pnpm-lock.yaml") {
 		prepInputs = append(prepInputs, source(dir, "/pnpm-lock.yaml"))
 	}
 
-	configInputs := config.effectiveFiles()
-
-	if c.Hermetic {
-		configInputs = config.files
+	if config := notsString(notsObject(pj["nots"])["commonConfigPath"]); config != "" {
+		prepInputs = append(prepInputs, source(path.Join(dir, config)))
 	}
 
-	prepInputs = append(prepInputs, configInputs...)
+	if c.Hermetic {
+		for _, patch := range notsObject(notsObject(pj["pnpm"])["patchedDependencies"]) {
+			prepInputs = append(prepInputs, source(path.Join(dir, notsString(patch))))
+		}
+	}
 
-	workspace := build(dir, "/pnpm-workspace.yaml")
-	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), workspace}
-	lateOutputs = append(lateOutputs, workspace)
+	prepOutputs := []VFS{build(dir, "/package.json"), build(dir, "/pnpm-lock.yaml"), build(dir, "/pnpm-workspace.yaml")}
 
 	if c.Hermetic {
 		prepOutputs = append(prepOutputs, build(dir, "/node_modules.layer"))
@@ -846,11 +692,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	if hasDeps {
 		if !c.LocalCLI {
-			var supported any
-			if platform[0] != "" {
-				supported = config.supportedArchitectures()
-			}
-			for pkg := range pm.notsTarballs(dir+"/pnpm-lock.yaml", policy, platform, supported) {
+			for _, pkg := range pm.notsLockfile(dir + "/pnpm-lock.yaml").Packages {
 				uris = append(uris, pkg.URI)
 				tarballs = append(tarballs, pkg.Path)
 			}
@@ -861,7 +703,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 
 	if c.AutoProto {
 		if c.Hermetic {
-			for pkg := range pm.notsTarballs(c.ProtoDeps+"/pnpm-lock.yaml", policy, notsTarballPlatform{}, nil) {
+			for _, pkg := range pm.notsLockfile(c.ProtoDeps + "/pnpm-lock.yaml").Packages {
 				uris = append(uris, pkg.URI)
 			}
 
@@ -875,6 +717,8 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 			peers := append([]string{"$_TS_PROTO_PEERS"}, values...)
 
 			slices.Sort(peers)
+
+			env := Environment{s: &e.frame.ifEnv}
 
 			env.setString(envTsProtoPeers, strings.Join(values, " "))
 
@@ -890,12 +734,7 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 		prepOutputs = append(prepOutputs, build(dir, "/__tarballs__/", tarball))
 	}
 
-	base, resources, _ := e.notsBaseArgs(globals)
-	tool := e.notsToolCommand(env, resources)
-	argv := na.chunkList(na.anyList(tool.args...), base, na.anyList(appendInternAnys(nil, prepArgs)...))
-	cmd := Cmd{CmdArgs: argv, Env: tool.env, Resources: tool.resources}
-	inputs := na.rootInputList(na.vfsList(append(prepInputs, tool.inputs...)...))
-	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd), Env: tool.env, Inputs: inputs, Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(tool.toolRefs...), Requirements: e.notsRequirements(), Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: inputs}}
+	prep := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(appendInternAnys(nil, prepArgs)...)), Env: envVarsVCS}), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(prepInputs...)), Outputs: na.vfsList(prepOutputs...), KV: &KV{P: pkTSDep, PC: pcMagenta}, ForeignDepRefs: na.refList(toolRef), Requirements: e.notsRequirements(), Resources: resourceNames, Extra: &NodeExtra{ResourceURIs: make([]STR, len(uris)), KVExts: []KVExt{{Key: "text", Val: dir}}}}, input: InputSpec{roots: na.inputList(prepInputs[:prepToolIndex], prepInputs[prepToolIndex+1:])}}
 
 	for i, uri := range uris {
 		prep.Extra.ResourceURIs[i] = internStr(uri)
@@ -906,8 +745,8 @@ func (e *EmitContext) notsPrepare() notsPreparation {
 	}
 
 	return notsPreparation{
-		state:    NotsPrepared{Globals: globals, Config: config, ToolRefs: prep.ForeignDepRefs, HasDependencies: hasDeps, Schema: e.d.moduleStmt.Schema},
-		peerRefs: peerRefs, peerInputs: peerInputs, lateOutputs: na.vfsList(dedup(lateOutputs)...), node: prep, toolPaths: tool.toolPaths,
+		state:    NotsPrepared{Head: head, Globals: globals, Nodejs: nodejs, ResourceNames: resourceNames, ToolRef: toolRef, ToolPath: toolPath, HasDependencies: hasDeps, Schema: e.d.moduleStmt.Schema},
+		peerRefs: peerRefs, peerInputs: peerInputs, node: prep,
 	}
 }
 
@@ -922,14 +761,9 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	prepare := e.genPeerModule(instance)
 
 	if info := e.codegen.use(output); info != nil {
-		state := info.nots()
-		result := notsResult(output, info.ProducerRef, c, state.Globals)
+		result := notsResult(output, info.ProducerRef, c, info.nots().Globals)
 
-		if files, ok := e.notsBuildFiles(dir); ok {
-			result.TestSuites = e.notsBuildSuites(dir, state, files)
-		} else {
-			result.TestSuites = e.notsFailedBuildSuites(dir, state)
-		}
+		result.TestSuites = e.notsBuildSuites(dir, info.nots(), e.notsFiles(dir, c.Outputs, c.Excludes))
 
 		return result
 	}
@@ -937,64 +771,27 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 	var state *NotsPrepared
 	var peerRefs, prepRefs []NodeRef
 	var peerInputs, prepOutputs []VFS
-	var lateOutputs []VFS
 
 	if prepare.ARPath != nil {
 		info := e.codegen.lookup(*prepare.ARPath)
 
 		state, peerRefs, peerInputs = info.nots(), info.GeneratorRefs, info.notsInputs()
-		lateOutputs = info.lateOutputs()
 		prepRefs, prepOutputs = []NodeRef{prepare.ARRef}, []VFS{*prepare.ARPath}
 	} else {
 		p := e.notsPrepare()
 
-		if len(p.node.Outputs) == 0 {
-			return &ModuleEmitResult{}
-		}
-
+		p.state.Globals = e.notsTestGlobals(p.state.Globals)
 		state, peerRefs, peerInputs = &p.state, p.peerRefs, p.peerInputs
-		lateOutputs = p.lateOutputs
 	}
 
-	var pj map[string]any
-
-	if !c.AutoProto {
-		pj = ctx.parsers.notsJSON(dir + "/package.json")
-		if state.HasDependencies {
-			lock := ctx.parsers.notsLockfileHeader(dir + "/pnpm-lock.yaml")
-			if lock.invalidImporters != "" {
-				throwFmt("Invalid importers in lockfile: %s", lock.invalidImporters)
-			}
-		}
-	}
-
-	globals, ok := e.bindNotsRuntime(pj, c, e.notsMetadata())
-
-	if !ok {
-		return &ModuleEmitResult{}
-	}
-
-	for _, peer := range e.d.peerdirs {
-		// Native proto peers supply imports, while the TS producer binds its
-		// configured resource peers here.
-		if c.Kind == tokProtoLibrary && slices.Contains(e.d.explicitPeers, peer) {
-			continue
-		}
-
-		if result := e.genPeerModule(e.notsPeerInstance(peer.string())); result != nil {
-			globals = append(globals, result.ResourceGlobalClosure...)
-		}
-	}
-
-	globals = append(globals, state.Globals...)
-	hasDeps := state.HasDependencies
+	head, globals, resourceNames, toolRef, hasDeps := state.Head, state.Globals, state.ResourceNames, state.ToolRef, state.HasDependencies
 	autotar := buildScriptsAutotarGendirsPy
 	cmds := []Cmd{{CmdArgs: na.chunkList(na.anyList(wrapccPython3STR.any(), autotar.any(), strUnpack.any(), strExt.any(), strGentar.any())), Env: envVarsVCS, Cwd: build(dir).cwd()}}
-	inputs := append([]VFS{autotar}, prepOutputs...)
+	inputs := append([]VFS{autotar, state.ToolPath}, prepOutputs...)
 
 	inputs = append(inputs, peerInputs...)
 
-	buildFrom := slices.Clone(inputs)
+	buildFrom := append([]VFS{autotar}, inputs[2:]...)
 	buildLeaves := append(slices.Clone(peerInputs), prepOutputs...)
 	outputs := []VFS{output}
 
@@ -1008,15 +805,14 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		outputs = append(outputs, vcsOut)
 	}
 
+	buildHead := slices.Clone(head)
+
 	if c.Bundle && hasDeps {
-		bundle := "--nm-bundle yes"
+		buildHead = append(buildHead, "--nm-bundle", "yes")
 
 		if c.ProductionBundle {
-			bundle += " --nm-bundle-prod yes"
+			buildHead = append(buildHead, "--nm-bundle-prod", "yes")
 		}
-
-		env := Environment{s: &e.frame.ifEnv}
-		env.setString(envNotsNodeModulesBundleArg, bundle)
 	}
 
 	kind, command := pkTSLib, "build-library"
@@ -1027,7 +823,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		kind, command = pkTSProto, "build-ts-proto"
 	}
 
-	args := []string{command}
+	args := append(buildHead, command)
 
 	if c.HasOutputPrefix {
 		prefix := c.OutputPrefix
@@ -1044,16 +840,18 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 	outputs = append(outputs, build(dir, "/output.tar.uuid"))
 
-	var foreignRefs []NodeRef
-	var toolInputs []VFS
+	foreignRefs := []NodeRef{toolRef}
 
 	if c.Kind == tokProtoLibrary {
 		protoArgs, protoInputs, protoRefs, protoLeaves, protocRef, protoGlobals := e.notsProtoInputs()
-		globals = append(globals, protoGlobals...)
+		builtState := *state
+
+		globals = e.notsTestGlobals(append(slices.Clone(globals), protoGlobals...))
+		builtState.Globals = globals
+		state = &builtState
 		foreignRefs = append(foreignRefs, protocRef)
-		toolInputs = append(toolInputs, protoInputs[0])
 		args = append(args, protoArgs...)
-		inputs = append(inputs, protoInputs[1:]...)
+		inputs = append(inputs, protoInputs...)
 		buildFrom = append(buildFrom, protoInputs[1:]...)
 		peerRefs = append(slices.Clone(peerRefs), protoRefs...)
 		inputs = append(inputs, protoLeaves...)
@@ -1067,10 +865,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 
 		args = append(args, "--exclude-globs")
 		args = append(args, c.BaseExcludes...)
-
-		if !c.ConfiguredInputs {
-			args = append(args, c.Excludes...)
-		}
+		args = append(args, c.Excludes...)
 
 		if c.Kind != tokTsPackage {
 			args = append(args, "--build-script", c.BuildScript)
@@ -1087,11 +882,7 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		}
 	}
 
-	sourceFiles, ok := e.notsBuildFiles(dir)
-
-	if !ok {
-		return e.emitFailedNotsBuild(output, state, globals, lateOutputs)
-	}
+	sourceFiles := e.notsFiles(dir, c.Outputs, c.Excludes)
 
 	inputs = append(inputs, sourceFiles...)
 	buildFrom = append(buildFrom, sourceFiles...)
@@ -1101,37 +892,13 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		buildFrom = append(buildFrom, source(dir, "/ya.make"), source(dir, "/package.json"))
 	}
 
+	inputs = dedup(inputs)
+
 	if c.Bundle && hasDeps {
 		outputs = append(outputs, build(dir, "/workspace_node_modules.tar"))
 	}
 
-	globals = e.notsTestGlobals(globals)
-	base, resources, nodejs := e.notsBaseArgs(globals)
-	env := Environment{s: &e.frame.ifEnv}
-	tool := e.notsToolCommand(env, resources)
-	argv := na.chunkList(na.anyList(tool.args...), base, na.anyList(appendInternAnys(nil, args)...))
-	cmd := Cmd{CmdArgs: argv, Env: tool.env, Resources: tool.resources}
-	toolInputs = append(tool.toolPaths, toolInputs...)
-	foreignRefs = append(tool.toolRefs, foreignRefs...)
-	runtimeStart := len(inputs)
-
-	if state.Config.hasHooks || hasDeps && !c.Hermetic {
-		configInputs := state.Config.effectiveFiles()
-
-		if hasDeps {
-			configInputs = state.Config.files
-		}
-
-		inputs = append(inputs, configInputs...)
-	}
-
-	inputs = append(inputs, tool.inputs...)
-	cmds = append(cmds, cmd)
-
-	var copyResources []STR
-	cmds, inputs, outputs, copyResources = e.appendNotsPostbuild(env, cmds, inputs, outputs)
-	buildFrom = append(buildFrom, inputs[runtimeStart:]...)
-	inputs = dedup(inputs)
+	cmds = append(cmds, Cmd{CmdArgs: na.chunkList(na.anyList(appendInternAnys(nil, args)...)), Env: envVarsVCS})
 
 	refs := append(slices.Clone(peerRefs), prepRefs...)
 
@@ -1139,346 +906,19 @@ func (e *EmitContext) emitNotsBuild() *ModuleEmitResult {
 		refs = append(refs, ctx.vcsRef)
 	}
 
-	nodeResources := usesPython3
-
-	if len(copyResources) != 0 {
-		nodeResources = resourceKeyUnion(nodeResources, copyResources)
-	}
-
-	// The node environment summarizes the assignments on its commands.
-	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: tool.env, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: nodeResources}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
-	ref := e.emitNotsNode(n, toolInputs...)
+	n := NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS, Inputs: na.rootInputList(na.vfsList(inputs...)), Outputs: na.vfsList(outputs...), KV: &KV{P: kind, PC: pcMagenta}, ForeignDepRefs: na.refList(foreignRefs...), DepRefs: na.refList(dedupRefs(refs)...), Requirements: e.notsRequirements(), Resources: append(resourceNames, usesPython3...)}, input: InputSpec{roots: na.inputList(na.vfsList(dedup(buildFrom)...)), text: na.vfsList(sourceFiles...)}}
+	ref := e.emitNotsNode(n)
 	info := e.codegen.lookup(output)
 
-	builtState := *state
-	builtState.BaseArgs, builtState.Globals, builtState.Nodejs = base, globals, nodejs
-	info.attributes.nots.put(info.id, &builtState)
+	info.attributes.nots.put(info.id, state)
 	info.GeneratorRefs = dedupRefs(append(slices.Clone(peerRefs), prepRefs...))
 	info.attributes.notsInputs.put(info.id, dedup(buildLeaves))
-	info.rareFields().LateOutputs = lateOutputs
 
 	result := notsResult(output, ref, c, globals)
 
-	result.TestSuites = e.notsBuildSuites(dir, &builtState, sourceFiles)
+	result.TestSuites = e.notsBuildSuites(dir, state, sourceFiles)
 
 	return result
-}
-
-func (e *EmitContext) emitFailedNotsBuild(output VFS, state *NotsPrepared, globals []ResourceDecl, lateOutputs []VFS) *ModuleEmitResult {
-	na := e.ctx.na
-	node := e.configuredFailModule(output)
-
-	if len(node.Cmds) == 0 {
-		return &ModuleEmitResult{}
-	}
-
-	if len(node.Resources) != 0 {
-		e.addNotsPythonSBOM(&node.Node)
-	}
-
-	e.resolveNodeCodegenDeps(&node)
-
-	// The failed command keeps the module's peer outputs, including the
-	// preparation variant's late workspace output. Their producers are known.
-	var peerInputs []VFS
-	var peerRefs []NodeRef
-
-	for _, path := range dedup(lateOutputs) {
-		if info := e.codegen.use(path); info != nil {
-			peerInputs = append(peerInputs, path)
-			peerRefs = append(peerRefs, info.ProducerRef)
-		}
-	}
-
-	peerInputs = na.vfsList(peerInputs...)
-	peerRefs = na.uniqueRefs(peerRefs)
-
-	if len(peerInputs) != 0 {
-		node.setRegularInputs(len(node.regularInputs()) + 1)
-		node.Inputs = na.inputList(peerInputs, node.Inputs...)
-		node.DepRefs = na.uniqueRefs(peerRefs, node.DepRefs)
-	}
-
-	ref := e.emitNotsOutput(&node.Node)
-	info := e.codegen.mustInfo(output)
-	builtState := *state
-	builtState.Globals = e.notsTestGlobals(globals)
-	dir := e.instance.Path.relString()
-
-	if e.ctx.testMode && len(e.d.nots.Checks) != 0 {
-		builtState.BaseArgs, _, builtState.Nodejs = e.notsBaseArgs(builtState.Globals)
-	}
-
-	info.attributes.nots.put(info.id, &builtState)
-	info.GeneratorRefs = peerRefs
-	info.attributes.notsInputs.put(info.id, peerInputs)
-	info.rareFields().LateOutputs = lateOutputs
-
-	result := notsResult(output, ref, e.d.nots, builtState.Globals)
-	result.TestSuites = e.notsFailedBuildSuites(dir, &builtState)
-
-	return result
-}
-
-func (e *EmitContext) notsFailedBuildSuites(dir string, state *NotsPrepared) []*TestSuite {
-	if !e.ctx.testMode || len(e.d.nots.Checks) == 0 {
-		return nil
-	}
-
-	c := e.d.nots
-
-	// The suite can still run under keep-going with individual source files.
-	return e.notsBuildSuites(dir, state, e.notsFiles(dir, c.Outputs, c.Excludes))
-}
-
-func (e *EmitContext) configuredFailModule(output VFS) NodeSpec {
-	na := e.ctx.na
-	env := Environment{s: &e.frame.ifEnv}
-	var inputs []VFS
-	var resources []STR
-	var kv KV
-	var exts []KVExt
-	valid := true
-
-	policy := substPolicy{command: true, emptyUnknown: true, literal: rootVar, rewrite: func(_ string, ref macroRef) (string, int) {
-		switch {
-		case ref.flags&modInput != 0:
-			values := []string{ref.name}
-
-			if !ref.raw {
-				values = splitShellWords(env.expandVariable(env.string(internEnv(ref.name))))
-			}
-
-			var words []string
-
-			for _, value := range values {
-				file := e.notsToolInput(env.expandVariable(value))
-
-				if ref.flags&modDirAllowed == 0 && e.ctx.fs.isSourceDirectory(file) {
-					e.reportDirectoryInput("[unspecified macro]", "", file)
-					valid = false
-
-					break
-				}
-
-				inputs = append(inputs, file)
-
-				if ref.flags&modHide == 0 {
-					words = append(words, strconv.Quote(file.string()))
-				}
-			}
-
-			return strings.Join(words, " "), ref.end
-		case ref.flags&modKeyValue != 0:
-			value := ref.name
-
-			if !ref.raw {
-				value = env.expand(env.string(internEnv(ref.name)))
-			}
-
-			exts = appendCommandKV(&kv, exts, value)
-
-			return "", ref.end
-		case ref.flags&modHide != 0:
-			return "", ref.end
-		case !ref.raw && ref.name == "TARGET":
-			return strconv.Quote(output.string()), ref.end
-		case !ref.raw && ref.name == "YMAKE_PYTHON3":
-			resources = usesPython3
-
-			return wrapccPython3STR.string(), ref.end
-		default:
-			return "", 0
-		}
-	}}
-	command := substMacroDeeply(env.string(internEnv("FAIL_MODULE_CMD")), nil, env, nil, &policy)
-	var cmds []Cmd
-	var args []ANY
-	flush := func() {
-		if len(args) != 0 {
-			cmds = append(cmds, Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS})
-			args = args[:0]
-		}
-	}
-
-	if !valid || !eachShellToken(command, 0, true, func(word STR) {
-		if word == 0 {
-			flush()
-		} else {
-			args = append(args, pathAny(word))
-		}
-	}) {
-		return NodeSpec{}
-	}
-
-	flush()
-
-	return NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmds...), Env: envVarsVCS,
-		Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(output), KV: &kv, Extra: nodeExtraKVExts(exts), Resources: resources}}
-}
-
-func notsEscapeSpaces(value string) string {
-	const root = "${ARCADIA_ROOT}/"
-
-	var escaped strings.Builder
-
-	if !strings.HasPrefix(value, root) {
-		escaped.WriteString(root)
-	}
-
-	start := 0
-
-	for i := 0; i < len(value); i++ {
-		// The root prefix after a space starts the next entry.
-		if value[i] == ' ' && !strings.HasPrefix(value[i+1:], root) {
-			escaped.WriteString(value[start:i])
-			escaped.WriteString(`\ `)
-			start = i + 1
-		}
-	}
-
-	if escaped.Len() == 0 {
-		return value
-	}
-
-	escaped.WriteString(value[start:])
-
-	return escaped.String()
-}
-
-func (e *EmitContext) notsBuildFiles(dir string) ([]VFS, bool) {
-	c := e.d.nots
-
-	if !c.ConfiguredInputs {
-		return e.notsFiles(dir, c.Outputs, c.Excludes), true
-	}
-
-	env := Environment{s: &e.frame.ifEnv}
-	value := env.expandVariable(env.string(envTsGlobFiles))
-
-	if value == "" {
-		return nil, true
-	}
-
-	files := make([]VFS, 0, strings.Count(value, " ")+1)
-
-	producersDeclared := false
-	declareProducers := func() {
-		if !producersDeclared {
-			producersDeclared = true
-			e.emitDeclaredProducers(nil)
-		}
-	}
-
-	add := func(word string) bool {
-		file, rooted := moduleRootedVFS(dir, word)
-		var isDir bool
-
-		if !rooted {
-			file, isDir = e.notsRelativeTextInput(word, declareProducers)
-		} else if file.isSource() {
-			isDir = e.ctx.fs.isSourceDirectory(file)
-		} else if e.codegen.lookup(file) == nil {
-			declareProducers()
-
-			if e.codegen.lookup(file) == nil {
-				e.ctx.onWarn(Warn{Kind: WarnMissingProducer, Where: makeFileWhere(dir), Error: "cannot find source file: " + ymakeVFS(file)})
-			}
-		}
-
-		if isDir {
-			e.reportDirectoryInput("[unspecified macro]", "$L/TEXT/", file)
-
-			return false
-		}
-
-		files = append(files, file)
-
-		return true
-	}
-
-	if strings.ContainsAny(value, `\'"`) {
-		ok := true
-
-		eachQuotedWord(value, 0, func(word STR) {
-			if ok {
-				ok = add(word.string())
-			}
-		})
-
-		if !ok {
-			return nil, false
-		}
-	} else {
-		for word := range strings.FieldsFuncSeq(value, func(r rune) bool {
-			return r == ' ' || r == '\t' || r == '\r' || r == '\n'
-		}) {
-			if !add(word) {
-				return nil, false
-			}
-		}
-	}
-
-	return files, true
-}
-
-func (e *EmitContext) notsRelativeTextInput(name string, declareProducers func()) (VFS, bool) {
-	// Command inputs resolve the first existing entry before checking its type.
-	resolveIn := func(dir VFS) (VFS, bool) {
-		if dir.isBuild() {
-			file := buildJoinClean(dir.relString(), name)
-
-			if e.codegen.lookup(file) == nil {
-				declareProducers()
-
-				if e.codegen.lookup(file) == nil {
-					return 0, false
-				}
-			}
-
-			return file, false
-		}
-
-		present, isDir := e.ctx.fs.exists(dir.rel(), name)
-
-		if !present {
-			return 0, false
-		}
-
-		file := sourceJoinClean(dir.relString(), name)
-
-		if !isDir {
-			e.ctx.fs.noteFile(file)
-		}
-
-		return file, isDir
-	}
-
-	module := e.instance.Path
-
-	if file, isDir := resolveIn(module); file != 0 {
-		return file, isDir
-	}
-
-	for _, dir := range e.d.srcDirs {
-		if file, isDir := resolveIn(dir); file != 0 {
-			return file, isDir
-		}
-	}
-
-	if file, isDir := resolveIn(srcRootDirVFS); file != 0 {
-		return file, isDir
-	}
-
-	if file, _ := resolveIn(module.rel().build()); file != 0 {
-		return file, false
-	}
-
-	if file, _ := resolveIn(bldRootDirVFS); file != 0 {
-		return file, false
-	}
-
-	return sourceJoinClean(module.relString(), name), false
 }
 
 func (e *EmitContext) emitNotsTest() *ModuleEmitResult {

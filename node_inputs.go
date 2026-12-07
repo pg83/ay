@@ -27,7 +27,7 @@ func (e *EmitContext) checkDeclaredInputs(node *NodeSpec) {
 	missing := func(v VFS) {
 		if v != node.input.existingSource && v.isSource() && !e.ctx.fs.isReadFile(v.rel()) && !e.ctx.fs.isFileVFS(v) && !slices.Contains(e.unknownSources, v) {
 			e.ctx.onWarn(Warn{
-				Kind:  WarnMissingSource,
+				Kind: WarnMissingSource, Message: "source file not found: " + v.string(),
 				Where: makeFileWhere(e.instance.Path.relString()), Error: "cannot find source file: " + e.unresolvedSourceName(v),
 			})
 		}
@@ -36,9 +36,7 @@ func (e *EmitContext) checkDeclaredInputs(node *NodeSpec) {
 	if node.input.root != 0 {
 		missing(node.input.root)
 
-		if node.input.roots == nil {
-			return
-		}
+		return
 	}
 
 	roots := node.input.roots

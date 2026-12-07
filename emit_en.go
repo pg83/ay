@@ -59,9 +59,9 @@ func (e *EmitContext) enumSerializedBaseParts(stmt *GenerateEnumSerializationStm
 	return e.instance.Path.relString(), "/", header
 }
 
-func (e *EmitContext) emitEnumSrcStmt(stmt *GenerateEnumSerializationStmt, plan ProducerPos) {
+func (e *EmitContext) emitEnumSrcStmt(stmt *GenerateEnumSerializationStmt) {
 	if stmt.Variant == "noexcept_header" {
-		e.emitAliceEnumSrcStmt(stmt, plan.outs[0])
+		e.emitAliceEnumSrcStmt(stmt)
 
 		return
 	}
@@ -73,12 +73,13 @@ func (e *EmitContext) emitEnumSrcStmt(stmt *GenerateEnumSerializationStmt, plan 
 	ctx, d := e.ctx, e.d
 	withHeader := stmt.Variant == "with_header"
 	headerInput := e.resolveEnumHeaderInput(stmt.Header, d.srcDirs)
-	serializedCPPPath := plan.outs[0]
+	baseDir, baseSep, baseName := e.enumSerializedBaseParts(stmt)
+	serializedCPPPath := build(baseDir, baseSep, baseName, "_serialized.cpp")
 
 	var serializedHPath VFS
 
 	if withHeader {
-		serializedHPath = plan.outs[1]
+		serializedHPath = build(baseDir, baseSep, baseName, "_serialized.h")
 	}
 
 	enRef := ctx.emit.reserve()
@@ -142,10 +143,12 @@ func (e *EmitContext) emitEnumSrcStmt(stmt *GenerateEnumSerializationStmt, plan 
 	}
 }
 
-func (e *EmitContext) emitAliceEnumSrcStmt(stmt *GenerateEnumSerializationStmt, output VFS) {
+func (e *EmitContext) emitAliceEnumSrcStmt(stmt *GenerateEnumSerializationStmt) {
 	ctx := e.ctx
 	na := ctx.na
 	header := e.resolveEnumHeaderInput(stmt.Header, e.d.srcDirs)
+	dir, sep, base := e.enumSerializedBaseParts(stmt)
+	output := build(dir, sep, base, "_serialized.h")
 	ref := ctx.emit.reserve()
 
 	var info *GeneratedFileInfo

@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	javaDetekt             = &javaLinter{name: internStr("detekt"), wrapper: internStr("tools/detekt_linter/wrapper.py")}
+	javaDetekt             = &javaLinter{name: internStr("detekt"), wrapper: internStr("tools/detekt_linter/wrapper.py"), resourcePeer: "build/platform/java/detekt", resource: internStr("DETEKT_RESOURCE_GLOBAL")}
 	srcJavaStyleMigrations = source(javaStyleMigrations)
 )
 
@@ -29,14 +29,15 @@ const (
 )
 
 type javaLinter struct {
-	name    STR
-	wrapper STR
+	name         STR
+	wrapper      STR
+	resourcePeer string
+	resource     STR
 }
 
 type javaCustomLint struct {
 	linter      *javaLinter
 	configTypes []string
-	resources   []styleResource
 }
 
 func (ctx *GenCtx) javaTestSuites(jm *JavaModule) []*TestSuite {
@@ -168,69 +169,21 @@ func (ctx *GenCtx) javaProducer(jm *JavaModule, out VFS) NodeRef {
 	return ctx.javaReg(jm).use(out).ProducerRef
 }
 
-func (ctx *GenCtx) javaStyleExecutable(jm *JavaModule, globals []ResourceDecl) ANY {
-	if local, ok := jm.instance.Platform.Flags[envUSE_SYSTEM_JDK]; ok {
-		root := local.string()
-
-		if root != "" && !strings.HasSuffix(root, "/") {
-			root += "/"
-		}
-
-		return testArg(root + "bin/java")
-	}
-
-	version := jm.data.styleJDKVersion.string()
-	name := "JDK_DEFAULT"
-
-	if version != "" {
-		name = "JDK" + version
-	}
-
-	var root VFS
-
-	for _, decl := range globals {
-		resource := decl.Name.string()
-
-		if resource != name && (version == "" || !strings.HasPrefix(resource, name)) {
-			continue
-		}
-
-		if root != 0 {
-			javaReport(ctx, jm, "Found several jdk resources of the same version: "+name)
-
-			return 0
-		}
-
-		root = decl.Value
-	}
-
-	if root == 0 {
-		javaReport(ctx, jm, "Failed to resolve "+name+" for Java style")
-
-		return 0
-	}
-
-	return testArg(root.string() + "/bin/java")
-}
-
 func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
-	if !jm.hasJavaStyle() {
+	d := jm.data
+	dirs := ctx.javaSrcDirsTestData(jm)
+
+	if d.lintLevel == "none" || d.noLint == "none" || len(d.javaSrcs) == 0 {
 		return nil
 	}
 
-	d := jm.data
 	srclst := build(jm.dir, "/lint-java.srclst")
 	s := ctx.javaSuiteBase(jm, strJavaStyle, strJavaStyle2, strStyle)
-	javaArg := ctx.javaStyleExecutable(jm, s.globals)
-
-	if javaArg == 0 {
-		return nil
-	}
 
 	s.timeout = 240
 	s.requirements = map[string]string{"ram": "16"}
 	s.supportsTestParameters = true
-	s.relatedPaths = append([]ANY{srcJavaStyleMigrations.any()}, sortedUniqueByText(ctx.javaSrcDirsTestData(jm))...)
+	s.relatedPaths = append([]ANY{srcJavaStyleMigrations.any()}, sortedUniqueByText(dirs)...)
 	s.runInputs = append(s.runInputs, srclst)
 	s.deps = []NodeRef{ctx.javaProducer(jm, srclst)}
 	s.env = append(slices.Clone(d.testEnv), javaStyleServerEnv)
@@ -239,6 +192,9 @@ func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
 		s.env = append(s.env, javaStyleServerEnv)
 	}
 
+	globals := ctx.javaGlobals(jm)
+	jdk := "JDK" + javaConfGlobals["JDK_LATEST_VERSION"]
+	javaArg := testArg(globals[interned(jdk)].string() + "/bin/java")
 	configArg := testArg(javaStyleConfigs[d.lintLevel])
 	srclstArg := testArg(srclst.string() + "::$(S)")
 
@@ -369,8 +325,8 @@ func (ctx *GenCtx) javaCustomLintSuite(jm *JavaModule, l javaCustomLint) *TestSu
 		configs = append(configs, path.Join(path.Dir(inc.relString()), c))
 	}
 
-	check := StyleCheck{Name: l.linter.name, Wrapper: l.linter.wrapper, Resources: l.resources, Files: files, ExtraConfigs: configs}
-	s := ctx.styleSuite(check, jm.path.rel(), slices.Clone(jm.data.testEnv), check.selectResources(ctx.javaResourceGlobals(jm)))
+	check := StyleCheck{Name: l.linter.name, Wrapper: l.linter.wrapper, Resource: l.linter.resource, Files: files, ExtraConfigs: configs}
+	s := ctx.styleSuite(check, jm.path.rel(), slices.Clone(jm.data.testEnv), styleCheckResources(check, ctx.javaResourceGlobals(jm)))
 
 	s.p = jm.instance.Platform
 

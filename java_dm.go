@@ -88,7 +88,7 @@ type javaResolveLevel struct {
 	libs  Vec[javaLibSlot]
 	queue []javaResolvedPeer
 	stack [][]javaResolvedPeer
-	order []uint32
+	order []*JavaModule
 }
 
 type javaClosureScratch struct {
@@ -320,6 +320,18 @@ func (lv *javaResolveLevel) addMembers(c javaClosure) {
 	}
 }
 
+func (lv *javaResolveLevel) visit(id uint32) bool {
+	p := lv.peer(id)
+
+	if p.visited == lv.epoch {
+		return false
+	}
+
+	p.visited = lv.epoch
+
+	return true
+}
+
 func (lv *javaResolveLevel) resolveTo(conflict, target uint32) {
 	if p := lv.peer(conflict); p.acc != lv.epoch {
 		p.acc = lv.epoch
@@ -481,18 +493,16 @@ func (r *javaConflictResolver) record(lib uint32, rec *javaConflictRecord) *java
 
 func (r *javaConflictResolver) accept(conflict, target *JavaModule, managed bool) *JavaModule {
 	lv := r.lv
-	slot := lv.peer(conflict.id)
-	if slot.acc == lv.epoch {
-		target = r.ctx.jc.byID[slot.target]
-	} else {
-		slot.acc, slot.target = lv.epoch, target.id
-	}
+
+	lv.resolveTo(conflict.id, target.id)
+
+	t := lv.peer(conflict.id).target
 
 	if managed {
-		lv.resolveTo(target.id, target.id)
+		lv.resolveTo(t, t)
 	}
 
-	return target
+	return r.ctx.jc.byID[t]
 }
 
 func (r *javaConflictResolver) resolve(cur javaResolvedPeer, depth int) *JavaModule {
@@ -703,13 +713,7 @@ func (ctx *GenCtx) javaResolveConflicts(jm *JavaModule, lv *javaResolveLevel) {
 	queue := lv.queue[:0]
 
 	admit := func(peer javaResolvedPeer) bool {
-		slot := lv.peer(peer.m.id)
-		if slot.visited == lv.epoch {
-			return false
-		}
-
-		slot.visited = lv.epoch
-		if slot.member != lv.epoch {
+		if !lv.visit(peer.m.id) || lv.peer(peer.m.id).member != lv.epoch {
 			return false
 		}
 
@@ -751,7 +755,7 @@ func (ctx *GenCtx) javaResolveConflicts(jm *JavaModule, lv *javaResolveLevel) {
 		case resolved == nil:
 			continue
 		default:
-			lv.peer(resolved.id).visited = lv.epoch
+			lv.visit(resolved.id)
 
 			if resolved.closureReady {
 				lv.addMembers(ctx.jc.exclude(resolved.closure, excludePred, false))
@@ -765,60 +769,54 @@ func (ctx *GenCtx) javaResolveConflicts(jm *JavaModule, lv *javaResolveLevel) {
 	lv.queue = queue[:0]
 }
 
-func (lv *javaResolveLevel) preorder(jm *JavaModule, byID []*JavaModule) []uint32 {
-	order := lv.order[:0]
-	stack := lv.stack[:0]
-	direct := jm.direct
-	peers := lv.peers.s
-	epoch := lv.epoch
-	excludedTags := jm.data.dmTagsExclude
+func (lv *javaResolveLevel) preorder(byID []*JavaModule, direct []javaResolvedPeer, skipTransitiveImpl bool) []*JavaModule {
+	res := lv.order[:0]
+	stack := append(lv.stack[:0], direct)
 
-	for {
-		if len(direct) == 0 {
-			if len(stack) == 0 {
-				break
-			}
+	for len(stack) > 0 {
+		top := stack[len(stack)-1]
 
-			direct = stack[len(stack)-1]
+		if len(top) == 0 {
 			stack = stack[:len(stack)-1]
 
 			continue
 		}
 
-		cur := direct[0]
-		direct = direct[1:]
+		cur := top[0]
 
-		if cur.impl && jm.unit.compileView && len(stack) != 0 {
+		stack[len(stack)-1] = top[1:]
+
+		if skipTransitiveImpl && len(stack) > 1 && cur.impl {
 			continue
 		}
 
-		id := cur.m.id
-		if int(id) >= len(peers) || peers[id].acc != epoch {
+		p := lv.peer(cur.m.id)
+
+		if p.acc != lv.epoch {
 			continue
 		}
 
-		// Conflict resolution records a slot for the selected module too.
-		id = peers[id].target
-		if peers[id].seen == epoch {
+		t := p.target
+
+		if tp := lv.peer(t); tp.seen == lv.epoch {
 			continue
+		} else {
+			tp.seen = lv.epoch
 		}
 
-		peers[id].seen = epoch
-		target := byID[id]
+		target := byID[t]
 
-		if len(excludedTags) == 0 || !javaTagIn(target.data.moduleTag, excludedTags) {
-			order = append(order, id)
-		}
+		res = append(res, target)
+
 		if len(target.direct) > 0 {
-			stack = append(stack, direct)
-			direct = target.direct
+			stack = append(stack, target.direct)
 		}
 	}
 
 	lv.stack = stack[:0]
-	lv.order = order
+	lv.order = res
 
-	return order
+	return res
 }
 
 type javaClosureSeq = iter.Seq[JavaClosureEntry]
@@ -865,7 +863,23 @@ func (ctx *GenCtx) javaManagedOf(jm *JavaModule) javaManaged {
 	ctx.javaResolveConflicts(jm, lv)
 
 	byID := ctx.jc.byID
-	mods := slices.Clone(lv.preorder(jm, byID))
+	sorted := lv.preorder(byID, jm.direct, jm.unit.compileView)
+	excludedTags := jm.data.dmTagsExclude
+	n := 0
+
+	for _, m := range sorted {
+		if !javaTagIn(m.data.moduleTag, excludedTags) {
+			n++
+		}
+	}
+
+	mods := make([]uint32, 0, n)
+
+	for _, m := range sorted {
+		if !javaTagIn(m.data.moduleTag, excludedTags) {
+			mods = append(mods, m.id)
+		}
+	}
 
 	var foreign []JavaClosureEntry
 
@@ -894,49 +908,8 @@ func (ctx *GenCtx) javaManagedOf(jm *JavaModule) javaManaged {
 	}
 
 	jm.managed = javaManaged{mods: mods, foreign: foreign}
-	ctx.checkJavaPeerPolicies(jm, lv, jm.managed)
 
 	return jm.managed
-}
-
-func (ctx *GenCtx) checkJavaPeerPolicies(jm *JavaModule, lv *javaResolveLevel, managed javaManaged) {
-	platform := jm.instance.Platform
-	global := platform.peerPolicies
-	from := jm.path.rel()
-	local := jm.result.peerPolicies
-
-	// Resolve direct edges through the same dependency management slots as the closure.
-	for _, edge := range jm.direct {
-		peer := edge.m
-
-		if jm.manageable {
-			if resolved := lv.peer(peer.id); resolved.acc == lv.epoch {
-				peer = ctx.jc.byID[resolved.target]
-			} else {
-				continue
-			}
-		}
-
-		if provider := peer.result.peerPolicies; global.needsDirectPeerCheck(local, provider) && (!jm.manageable || !javaTagIn(peer.data.moduleTag, jm.data.dmTagsExclude)) {
-			global.checkDirectPeer(from, peer.path.rel(), local, provider, ctx.onWarn)
-		}
-	}
-
-	for _, peer := range jm.unmanageable {
-		if provider := peer.res.peerPolicies; global.needsDirectPeerCheck(local, provider) && peer.res.testProject != 0 && peer.res.ModuleStmtName != 0 && !peer.res.excluded {
-			global.checkDirectPeer(from, peer.res.testProject.rel(), local, provider, ctx.onWarn)
-		}
-	}
-
-	if jm.manageable && !jm.unit.transparent && global != nil && global.priorityCount != 0 {
-		for _, id := range managed.mods {
-			platform.checkTransitivePeer(from, ctx.jc.byID[id].path.rel(), ctx.onWarn)
-		}
-
-		for _, peer := range managed.foreign {
-			platform.checkTransitivePeer(from, peer.foreign.testProject.rel(), ctx.onWarn)
-		}
-	}
 }
 
 type javaIncludedState uint8
@@ -1037,10 +1010,10 @@ func (ctx *GenCtx) javaIncludedRecipeOf(jm *JavaModule, record bool) (javaInclud
 		}
 	}
 
-	for _, id := range ctx.javaManagedOf(jm).mods {
-		p := ctx.jc.byID[id]
+	for e := range ctx.javaManagedPeersClosure(jm) {
+		p := e.java
 
-		if !slices.Contains(jm.managedPeers, p) && !jm.rules.pins(p) {
+		if p == nil || !slices.Contains(jm.managedPeers, p) && !jm.rules.pins(p) {
 			continue
 		}
 

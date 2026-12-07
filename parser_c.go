@@ -4,9 +4,7 @@ import (
 	"bytes"
 )
 
-type CIncludeDirectiveParser struct {
-	inducedBucket ParsedIncludeBucket
-}
+type CIncludeDirectiveParser struct{}
 
 func (CIncludeDirectiveParser) parse(rel string, data [][]byte, a *BumpAllocator[IncludeDirective]) ParsedIncludeSet {
 	local := countedDirectives(a, func(block []IncludeDirective) int { return parseCIncludesChunks(data, block, 0) })

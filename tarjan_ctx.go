@@ -11,7 +11,6 @@ type tarjanNode struct {
 	index   int32
 	low     int32
 	onStack bool
-	emitted bool
 }
 
 type TarjanCtx struct {
@@ -19,12 +18,15 @@ type TarjanCtx struct {
 	stack              []VFS
 	next               int32
 	closure            IdSet
-	g                  *ScanCtx
+	g                  ClosureSink
 	hits               uint64
 	visitV             VFS
-	emitIncomplete     bool
+	emitK              int
 	emitHasDiagnostics bool
+	emitBuf            []VFS
 	childFn            func(VFS)
+	spliceFn           func(VFS)
+	emitFn             func([]VFS) (int, bool)
 }
 
 func (t *TarjanScratch) reset(uint32) {
@@ -70,6 +72,23 @@ func (t *TarjanScratch) setOnStack(v VFS, b bool) {
 	t.nodes[t.slots[v]].onStack = b
 }
 
+type ClosureSink interface {
+	forEachChild(v VFS, fn func(VFS))
+	opaqueInputs(v VFS) []VFS
+
+	mainOut(v VFS) VFS
+
+	opaqueMainOut(v VFS) VFS
+
+	cachedWindow(v VFS) (window Closure, cached bool)
+
+	emitClosure(members []VFS, fill func(block []VFS) (int, bool))
+
+	hasOwnDiagnostics(v VFS) bool
+
+	windowSubsumed(v VFS) bool
+}
+
 type TarjanPool struct {
 	free []*TarjanCtx
 }
@@ -90,7 +109,7 @@ func (p *TarjanPool) put(tc *TarjanCtx) {
 	p.free = append(p.free, tc)
 }
 
-func (tc *TarjanCtx) runSCC(g *ScanCtx, root VFS) uint64 {
+func (tc *TarjanCtx) runSCC(g ClosureSink, root VFS) uint64 {
 	tc.scratch.reset(vfsBound())
 	tc.stack = tc.stack[:0]
 	tc.next = 0
@@ -99,6 +118,8 @@ func (tc *TarjanCtx) runSCC(g *ScanCtx, root VFS) uint64 {
 
 	if tc.childFn == nil {
 		tc.childFn = tc.visitChild
+		tc.spliceFn = tc.spliceChild
+		tc.emitFn = tc.emitMembers
 	}
 
 	tc.strongconnect(root)
@@ -124,76 +145,70 @@ func (tc *TarjanCtx) visitChild(w VFS) {
 		if tc.scratch.lowOf(w) < tc.scratch.lowOf(v) {
 			tc.scratch.setLow(v, tc.scratch.lowOf(w))
 		}
-	} else if tc.scratch.onStackHas(w) && tc.scratch.indexOf(w) < tc.scratch.lowOf(v) {
+	} else if tc.scratch.indexOf(w) < tc.scratch.lowOf(v) {
 		tc.scratch.setLow(v, tc.scratch.indexOf(w))
 	}
 }
 
 func (tc *TarjanCtx) spliceChild(ch VFS) {
 	if tc.scratch.onStackHas(ch) {
-		tc.emitMember(ch)
-
 		return
 	}
 
-	cl, _ := tc.g.scanner.closure(ch)
-	tc.emitIncomplete = tc.emitIncomplete || cl.incomplete
-	if tc.closure.has(ch) {
+	if tc.g.windowSubsumed(ch) {
 		return
 	}
+
+	cl, _ := tc.g.cachedWindow(ch)
 
 	tc.emitHasDiagnostics = tc.emitHasDiagnostics || cl.hasDiagnostics
-	tc.g.spliceClosure(cl)
+	tc.emitK = cl.spliceInto(&tc.closure, tc.emitBuf, tc.emitK)
 
 	if main := tc.g.opaqueMainOut(ch); main != 0 {
-		tc.g.scanner.buckets.spliceOne(&tc.closure, main)
+		tc.emitK = tc.closure.spliceOne(main, tc.emitBuf, tc.emitK)
 	}
 }
 
-func (tc *TarjanCtx) emitMember(v VFS) {
-	entry := &tc.scratch.nodes[tc.scratch.slots[v]]
-	if entry.emitted {
-		return
-	}
-	entry.emitted = true
+func (tc *TarjanCtx) emitMembers(block []VFS) (int, bool) {
+	members := tc.emitMembersSlice()
+	k := 0
 
-	scanner := tc.g.scanner
-	buckets := scanner.buckets
-	children, _ := scanner.codegen.files.get1(v)
-	tc.emitIncomplete = tc.emitIncomplete || children.Deferred
-	tc.emitHasDiagnostics = tc.emitHasDiagnostics || children.Diagnostics != nil
-	buckets.spliceOne(&tc.closure, v)
-
-	for _, input := range tc.g.opaqueInputs(v) {
-		buckets.spliceOne(&tc.closure, input)
-	}
-
-	// A loop has one included-input list. Members enter it on first
-	// visit, and edges leaving the loop append their completed lists
-	// before the visitor continues to the next edge.
-	for _, child := range children.Paths {
-		tc.spliceChild(child)
-	}
-
-	if main := tc.g.mainOut(v); main != 0 {
-		buckets.spliceOne(&tc.closure, main)
-	}
-}
-
-func (tc *TarjanCtx) emitMembers(members []VFS) {
-	self := members[0]
-	buckets := tc.g.scanner.buckets
-	tc.closure.reset(vfsBound())
-	tc.closure.add(self)
-	buckets.resetScratch(self)
-	tc.emitIncomplete = false
 	tc.emitHasDiagnostics = false
-	tc.emitMember(self)
 
-	cl := buckets.storeScratch(self)
-	cl.incomplete = !tc.g.readOnly && tc.emitIncomplete
-	cl.hasDiagnostics = tc.emitHasDiagnostics
-	tc.g.storeLoopClosure(members, cl)
+	for _, u := range members {
+		tc.emitHasDiagnostics = tc.emitHasDiagnostics || tc.g.hasOwnDiagnostics(u)
+
+		if !tc.closure.has(u) {
+			tc.closure.add(u)
+			block[k] = u
+			k++
+		}
+	}
+
+	for _, u := range members {
+		if main := tc.g.mainOut(u); main != 0 {
+			k = tc.closure.spliceOne(main, block, k)
+		}
+
+		for _, input := range tc.g.opaqueInputs(u) {
+			k = tc.closure.spliceOne(input, block, k)
+		}
+	}
+
+	tc.emitBuf = block
+	tc.emitK = k
+
+	for _, u := range members {
+		tc.g.forEachChild(u, tc.spliceFn)
+	}
+
+	tc.emitBuf = nil
+
+	return tc.emitK, tc.emitHasDiagnostics
+}
+
+func (tc *TarjanCtx) emitMembersSlice() []VFS {
+	return tc.stack[tc.sccStart():]
 }
 
 func (tc *TarjanCtx) sccStart() int {
@@ -213,7 +228,7 @@ func (tc *TarjanCtx) strongconnect(v VFS) {
 	tc.stack = append(tc.stack, v)
 	tc.visitV = v
 
-	tc.g.forEachResolvedChildID(v, tc.childFn)
+	tc.g.forEachChild(v, tc.childFn)
 
 	if tc.scratch.lowOf(v) != tc.scratch.indexOf(v) {
 		return
@@ -222,7 +237,8 @@ func (tc *TarjanCtx) strongconnect(v VFS) {
 	sccStart := tc.sccStart()
 	members := tc.stack[sccStart:]
 
-	tc.emitMembers(members)
+	tc.closure.reset(vfsBound())
+	tc.g.emitClosure(members, tc.emitFn)
 
 	for _, u := range members {
 		tc.scratch.setOnStack(u, false)

@@ -13,7 +13,7 @@ func (e *EmitContext) emitAS(srcVFS VFS, in ModuleCCInputs, hostP *Platform) (No
 		outVFS, inVFS = composeASPaths(instance, srcVFS)
 	}
 
-	if !e.checkOutputOwner("AS", outVFS) {
+	if !e.submitOutput(outVFS) {
 		return 0, outVFS, false
 	}
 
@@ -53,9 +53,7 @@ func (e *EmitContext) emitAS(srcVFS VFS, in ModuleCCInputs, hostP *Platform) (No
 
 	node.setRegularInputs(1)
 
-	ref := e.emitNode(node)
-	e.recordSubmittedOutput(outVFS)
-	return ref, outVFS, true
+	return e.emitNode(node), outVFS, true
 }
 
 func composeASPaths(instance ModuleInstance, srcVFS VFS) (out, input VFS) {

@@ -269,24 +269,34 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 		b.script(buildScriptsProcessCommandFilesPy)
 		b.cmd(b.fsTools(strMd.any(), ktCls.any()), 0)
 
-		kt := d.kotlinCompile
-		b.input(kt.inputs...)
-		for _, input := range kt.inputs {
-			if input.isBuild() {
-				b.deps = append(b.deps, b.use(input))
-			}
+		kt := b.python(buildScriptsRunJavacPy)
+
+		for _, s := range javacScriptsOf() {
+			b.script(s)
 		}
-		b.deps = append(b.deps, kt.tools...)
-		for _, resource := range kt.resources {
-			b.useResource(resource)
+
+		kt = append(kt, strKotlin.any(), strSourcesList.any(), ktSrclist.any(), b.resourcePath(globals, jdk, "/bin/java"))
+
+		switch d.jdkReal {
+		case "11", "17", "21", "22", "23":
+		default:
+			kt = append(kt, strEnableNativeAccessAllUnnamed.any(), strSunMiscUnsafeMemoryAccessAllow.any())
 		}
+
+		kt = append(kt, strJar.any(), b.resourcePath(globals, "KOTLIN_COMPILER", "/kotlin-compiler.jar"),
+			strNoStdlib.any(), strModuleName.any(), internStr(jm.name).any(),
+			internV("@", ktSrclist.string()).any(), strClasspath.any(), internV("@", ktCp.string()).any(),
+			strJvmDefaultNoCompatibility.any(), strXconsistentDataClassCopyVisibility.any(),
+			strD.any(), ktCls.any())
+
+		kt = append(kt, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
+		kt = append(kt, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any())
 
 		if d.withKapt {
 			ctx.javaKaptCmds(jm, b, kt)
 		}
 
-		b.cmdChunks(ctx.na.chunkList(kt.args), kt.cwd, kt.env...)
-		d.kotlinCompile = nil
+		b.cmd(kt, bldRootDirVFS, lcAll)
 
 		allKt := build(jm.dir, "/all-kt-sources.txt")
 
@@ -327,7 +337,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	javac = append(javac, b.resourcePath(globals, jdk, "/bin/javac"), internV("@", srclst.string()).any(), strClasspath.any(), bldBfgJar.any(), strXpkginfoAlways.any())
-	javac = b.appendCompileFlags(javac, d.javacOpts)
+	javac = append(javac, d.javacOpts.curIDs...)
 
 	if len(d.annotationProcs) > 0 {
 		javac = append(javac, strProcessor.any(), internStr(strings.Join(d.annotationProcs, ",")).any())
@@ -336,7 +346,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	javac = append(javac, strD.any(), cls.any(), strG.any(), strEncoding.any(), strUtf8.any())
-	b.compileCommand(javac, d.compileEnv)
+	b.cmd(javac, bldRootDirVFS, lcAll)
 
 	if abi {
 		abiDir := build(jm.dir, "/abi")
@@ -413,31 +423,17 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	}
 
 	for _, dep := range d.externalDeps {
-		if strings.HasPrefix(dep, "/") {
-			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: "source file name is outside the build tree: " + dep})
-			b.input(source(jm.dir, "/", dep))
+		if rel, ok := strings.CutPrefix(dep, "$(S)/"); ok {
+			b.input(source(rel))
 
 			continue
 		}
 
-		resolved := resolveSource(ctx, jm.instance, dep, d.srcDirs)
-		input := resolved.withGenerated(ctx.javaReg(jm), dep, d.srcDirs)
-		b.input(input)
-
-		switch {
-		case input.isBuild():
-			if ref := b.use(input); ref != 0 {
-				b.deps = append(b.deps, ref)
-
-				continue
-			}
-
-			dep = ymakeVFS(input)
-		case resolved.Existing || resolved.Fixed:
-			continue
+		if msg := ctx.javaExternalDependencyError(jm.dir, dep); msg != "" {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: msg})
 		}
 
-		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: "cannot find source file: " + dep})
+		b.input(source(jm.dir, "/", dep))
 	}
 
 	b.setKV(pkJV, pcLightBlue, true)
@@ -517,7 +513,7 @@ func (ctx *GenCtx) javaEmitIJar(jm *JavaModule) {
 	b.emitModule(jm)
 }
 
-func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt *javaKotlinCompile) {
+func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt []ANY) {
 	d := jm.data
 	bindir := jm.path.rel().build().string()
 	ap := ctx.javaToolJar(jm, b, "contrib/java/org/jetbrains/kotlin/kotlin-annotation-processing/"+javaKotlinVersion)
@@ -534,7 +530,7 @@ func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt *j
 	args = append(args, strApOptions.any())
 	args = append(args, internAnys(d.kaptAPOptions)...)
 	args = append(args, str3.any())
-	args = append(args, compileKt.args...)
+	args = append(args, compileKt...)
 
 	args = append(args, internV("-Xplugin=", ap.string()).any(),
 		strP.any(), internV("plugin:org.jetbrains.kotlin.kapt3:sources=", bindir, "/kapt_gen_src").any(),
@@ -548,7 +544,7 @@ func (ctx *GenCtx) javaKaptCmds(jm *JavaModule, b *javaNodeBuilder, compileKt *j
 		args = append(args, strP.any(), internV("plugin:org.jetbrains.kotlin.kapt3:processors=", p).any())
 	}
 
-	b.cmdIn(args, compileKt.cwd, compileKt.env...)
+	b.cmd(args, bldRootDirVFS, EnvVar{Name: envLcAll, Value: strEnUsUtf8.any()})
 
 	res := b.python(buildScriptsResolveJavaSrcsPy)
 
@@ -621,4 +617,16 @@ func javacScriptsOf() []VFS {
 	}
 
 	return javacScriptsLazy
+}
+
+func (ctx *GenCtx) javaExternalDependencyError(dir, dep string) string {
+	if strings.HasPrefix(dep, "/") {
+		return "source file name is outside the build tree: " + dep
+	}
+
+	if ctx.fs.isFilePathClean(path.Join(dir, dep)) || ctx.fs.isFilePathClean(path.Clean(dep)) {
+		return ""
+	}
+
+	return "cannot find source file: " + dep
 }

@@ -20,6 +20,11 @@ var recentResourcePaths struct {
 	next   int
 }
 
+var javaProtoIncludeLast struct {
+	dirs []VFS
+	args []ANY
+}
+
 type javaNodeBuilder struct {
 	inputContext *EmitContext
 	inputRoots   []VFS
@@ -53,26 +58,28 @@ func (b *javaNodeBuilder) cmd(args []ANY, cwd VFS, extra ...EnvVar) {
 }
 
 func (b *javaNodeBuilder) cmdIn(args []ANY, cwd ANY, extra ...EnvVar) {
-	b.cmdChunks(b.ctx.na.chunkList(b.ctx.na.anyList(args...)), cwd, extra...)
-}
+	env := envVarsVCS[:len(envVarsVCS):len(envVarsVCS)]
 
-func (b *javaNodeBuilder) cmdChunks(args ArgChunks, cwd ANY, extra ...EnvVar) {
+	if len(extra) > 0 {
+		env = append(append(make(EnvVars, 0, len(envVarsVCS)+len(extra)), envVarsVCS...), extra...)
+	}
+
 	for _, e := range extra {
-		b.env.setCommandEntry(e)
+		found := false
+
+		for i := range b.env {
+			if b.env[i].Name == e.Name {
+				b.env[i] = e
+				found = true
+			}
+		}
+
+		if !found {
+			b.env = append(b.env, e)
+		}
 	}
 
-	env := b.ctx.javaCommandEnvironment(extra)
-	b.cmds = append(b.cmds, Cmd{CmdArgs: args, Cwd: cwd, Env: env})
-}
-
-func (ctx *GenCtx) javaCommandEnvironment(entries EnvVars) EnvVars {
-	if len(entries) == 0 {
-		return envVarsVCS
-	}
-
-	slot := &ctx.javaEnvMemo[min(len(entries), len(ctx.javaEnvMemo)-1)]
-	*slot = entries.withCommandDefaults(ctx.na, *slot)
-	return *slot
+	b.cmds = append(b.cmds, Cmd{CmdArgs: b.ctx.na.chunkList(b.ctx.na.anyList(args...)), Cwd: cwd, Env: env})
 }
 
 func (b *javaNodeBuilder) input(vs ...VFS) {
@@ -134,10 +141,8 @@ func (b *javaNodeBuilder) emitTo(ref NodeRef) {
 	na := b.ctx.na
 	env := envVarsVCS
 
-	if len(b.cmds) == 1 {
-		env = b.cmds[0].Env
-	} else if len(b.env) > 0 {
-		env = b.ctx.javaCommandEnvironment(b.env)
+	if len(b.env) > 0 {
+		env = append(append(EnvVars{}, envVarsVCS...), b.env...)
 	}
 
 	kv := new(KV)
@@ -255,20 +260,6 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 
 	ctx.javaRegisterProducers(jm, frame)
 	ctx.javaRegisterFiles(jm)
-
-	bindCompile := jm.unit.kind == juJar || jm.unit.kind == juExternal
-	bindProto := jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0
-	// Bind against the active module and its registered producers.
-	env := Environment{s: &frame.ifEnv}
-	if bindCompile || bindProto {
-		ctx.javaBindCommandResources(jm, env)
-	}
-	if bindCompile {
-		ctx.javaBindCompileCommands(jm, env)
-	}
-	if bindProto {
-		ctx.javaBindProtoCommands(jm, env)
-	}
 
 	outs := jm.outputs()
 
@@ -397,13 +388,45 @@ func (ctx *GenCtx) javaRegisterProducers(jm *JavaModule, frame *ModuleFrame) {
 
 	e.emitDeclaredProducers(nil)
 
-	// Module input extensions take precedence over noauto, including for
-	// redirected stdout. Other outputs enter through explicit source bindings.
-	for _, index := range e.prodOrder {
-		for _, out := range e.prodPos[index].outs {
-			if info := e.codegen.lookup(out); info != nil && jm.acceptsInput(info.OutputPath) {
-				jm.macroOuts = javaPushUniq(jm.macroOuts, info.OutputPath)
+	add := func(tokens []ANY) {
+		for _, token := range tokens {
+			out := copyFileOutputVFS(jm.dir, token.string())
+
+			if !jm.acceptsInput(out) {
+				continue
 			}
+
+			jm.macroOuts = javaPushUniq(jm.macroOuts, out)
+		}
+	}
+
+	for _, entry := range d.copyFiles {
+		add([]ANY{internAny(entry.Dst)})
+	}
+
+	for _, stmt := range d.fromSandboxes {
+		add(stmt.OUTFiles)
+		add(stmt.OUTNoAutoFiles)
+	}
+
+	for _, entry := range d.bundles {
+		add([]ANY{internAny(entry.Name)})
+	}
+
+	for _, stmt := range d.runPrograms {
+		add(stmt.OUTFiles)
+
+		if stmt.StdoutFile != nil && !stmt.StdoutNoAuto {
+			add([]ANY{*stmt.StdoutFile})
+		}
+	}
+
+	for _, stmt := range d.runPython {
+		add(stmt.OUTFiles)
+		add(stmt.OUTNoAutoFiles)
+
+		if stmt.StdoutFile != nil {
+			add([]ANY{*stmt.StdoutFile})
 		}
 	}
 }
@@ -468,31 +491,27 @@ func (ctx *GenCtx) javaResourceGlobals(jm *JavaModule) []ResourceDecl {
 		return jm.resourceGlobals
 	}
 
-	// Peer resolution can generate modules and borrow the deduper.
-	managed := ctx.javaManagedOf(jm)
-	out := slices.Clip(jm.globals)
+	var out []ResourceDecl
 
-	if len(managed.mods)+len(managed.foreign) != 0 {
-		dedupers.with(func(seen *DeDuper) {
-			for _, decl := range jm.globals {
-				seen.addStable(decl.strID())
-			}
+	seen := map[STR]bool{}
 
-			add := func(decls []ResourceDecl) {
-				for _, decl := range decls {
-					if seen.addStable(decl.strID()) {
-						out = append(out, decl)
-					}
-				}
+	add := func(decls []ResourceDecl) {
+		for _, decl := range decls {
+			if !seen[decl.GlobalVar] {
+				seen[decl.GlobalVar] = true
+				out = append(out, decl)
 			}
+		}
+	}
 
-			for _, id := range managed.mods {
-				add(ctx.jc.byID[id].globals)
-			}
-			for _, peer := range managed.foreign {
-				add(peer.foreign.privateResourceGlobals)
-			}
-		})
+	add(jm.globals)
+
+	for e := range ctx.javaManagedPeersClosure(jm) {
+		if e.java != nil {
+			add(e.java.globals)
+		} else {
+			add(e.foreign.privateResourceGlobals)
+		}
 	}
 
 	jm.resourceGlobals, jm.resourceGlobalsDone = out[:len(out):len(out)], true
@@ -530,6 +549,24 @@ func (ctx *GenCtx) javaGlobals(jm *JavaModule) map[STR]VFS {
 	jm.globalsByName = javaGlobalsOf(ctx.javaResourceGlobals(jm))
 
 	return jm.globalsByName
+}
+
+func javaProtoIncludeArgs(dirs []VFS) []ANY {
+	last := &javaProtoIncludeLast
+
+	if last.args != nil && slices.Equal(last.dirs, dirs) {
+		return last.args
+	}
+
+	args := make([]ANY, len(dirs))
+
+	for i, inc := range dirs {
+		args[i] = internV("-I=", inc.string()).any()
+	}
+
+	last.dirs, last.args = append(last.dirs[:0], dirs...), args
+
+	return args
 }
 
 func (b *javaNodeBuilder) resourcePath(globals map[STR]VFS, name, suffix string) ANY {
@@ -651,21 +688,29 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 
 		scanCtx.protoInclude = ctx.na.vfsList(jm.protoInclude...)
 
-		for _, recipe := range d.protoCommands {
-			if extIsGztproto(recipe.source.relString()) {
-				ctx.gztProtoSource(jm.instance, recipe.source, scanCtx, jm.protoInclude)
+		protoSources := make([]VFS, 0, len(d.protoSrcs))
+
+		var generated []VFS
+
+		for _, src := range d.protoSrcs {
+			input := resolveSourceOrGeneratedANY(ctx, jm.instance, src, d.srcDirs)
+
+			if extIsGztproto(src.string()) {
+				generated = append(generated, ctx.gztProtoSource(jm.instance, input, scanCtx, jm.protoInclude))
+			} else {
+				protoSources = append(protoSources, input)
 			}
 		}
 
-		for _, recipe := range d.protoCommands {
-			if extIsEv(recipe.source.relString()) {
-				ctx.javaEmitEvProto(jm, scanCtx, recipe.source, recipe.input)
-			}
+		protoSources = append(protoSources, generated...)
 
-			autoInputs = append(autoInputs, ctx.javaEmitProtoPB(jm, scanCtx, recipe))
+		for _, input := range protoSources {
+			autoInputs = append(autoInputs, ctx.javaEmitProtoPB(jm, globals, scanCtx, input))
 		}
 
-		d.protoCommands = nil
+		for _, src := range d.evSrcs {
+			autoInputs = append(autoInputs, ctx.javaEmitProtoPB(jm, globals, scanCtx, ctx.javaEmitEvProto(jm, scanCtx, resolveSourceVFS(ctx, jm.instance, src, d.srcDirs))))
+		}
 	}
 
 	jdk := javaJDKResource(d.jdkReal)
@@ -692,7 +737,7 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	}
 
 	args = append(args, strDelim.any())
-	args = b.appendCompileFlags(args, d.javacOpts)
+	args = append(args, d.javacOpts.curIDs...)
 	args = append(args, strSource.any(), str11.any(), strTarget.any(), str11.any(), strDelim.any())
 
 	for e := range closure {
@@ -700,14 +745,10 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	}
 
 	args = append(args, strDelim.any(), strNoStdlib.any(), strModuleName.any(), internStr(jm.name).any())
-
-	if d.externalKotlincOpts != nil {
-		args = b.appendCompileFlags(args, *d.externalKotlincOpts)
-	}
-
+	args = append(args, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
 	args = append(args, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any(), strYaEndCommandFile.any())
 
-	b.compileCommand(args, d.compileEnv)
+	b.cmd(args, bldRootDirVFS)
 	b.input(autoInputs...)
 
 	for _, s := range []string{"build/scripts/java_command_file.py", "build/scripts/process_command_files.py", "build/scripts/javac_daemon_client.py", "build/scripts/JavacDaemon.jar", "build/scripts/canonicalize_java_abi_jar.py"} {
@@ -763,7 +804,9 @@ func (b *javaNodeBuilder) closure(closure javaClosureSeq, n int) {
 	}
 }
 
-func (ctx *GenCtx) javaEmitEvProto(jm *JavaModule, scanCtx *ScanContext, ev, out VFS) {
+func (ctx *GenCtx) javaEmitEvProto(jm *JavaModule, scanCtx *ScanContext, ev VFS) VFS {
+	rel := ev.relString()
+	out := build(jm.dir, "/", strings.TrimSuffix(path.Base(rel), path.Ext(rel)), "_ev.proto")
 	b := ctx.javaBuilder(jm)
 
 	b.cmd(b.fsTools(strCopy.any(), ev.any(), out.any()), 0)
@@ -788,200 +831,65 @@ func (ctx *GenCtx) javaEmitEvProto(jm *JavaModule, scanCtx *ScanContext, ev, out
 		ProducerMainOut: out,
 		OnUse:           ctx.javaPendingEmit(func() { b.emitTo(ref) }),
 	})
+
+	return out
 }
 
-type javaProtoCommand struct {
-	source  VFS
-	input   VFS
-	outputs []VFS
-	inputs  []javaProtoInput
-	cmd     Cmd
-}
-
-type javaProtoInput struct {
-	path VFS
-	tool NodeRef
-}
-
-func javaProtoOutputPath(dir string, flags macroFlags, operand ANY, name string) VFS {
-	switch {
-	case vfsHasPrefix(name):
-		name = name[vfsPrefixLen:]
-	case operand.vfs() != 0 && flags&modCutPath != 0:
-		// A transformed basename keeps its input directory until the output
-		// path is made relative to the module or to the build root.
-		name = joinRel(path.Dir(operand.vfs().relString()), name)
-	default:
-		return buildJoinClean(dir, name)
-	}
-
-	if flags&modNoRel == 0 {
-		name = joinRel(dir, composeSrcDirOutputRel(dir, name))
-	}
-
-	return buildClean(name)
-}
-
-func (ctx *GenCtx) javaBindProtoCommands(jm *JavaModule, env Environment) {
+func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, globals map[STR]VFS, scanCtx *ScanContext, protoVFS VFS) VFS {
 	d := jm.data
-	conf := jm.instance.Platform.conf
-	const name = "_JAVA_PROTO_CMD"
-	command, macro := conf.program.commands[name], conf.alias(internStr(name))
-
-	if command == nil || macro == nil || len(macro.sig.positional) != 1 {
-		throwFmt("%s: missing configured Java protoc command with one file parameter", jm.dir)
-	}
-
-	commands := make([]javaProtoCommand, 0, len(d.protoSrcs)+len(d.evSrcs))
-	var gazetteer []javaProtoCommand
-
-	for _, src := range d.protoSrcs {
-		input := resolveSourceOrGeneratedANY(ctx, jm.instance, src, d.srcDirs)
-
-		if extIsGztproto(src.string()) {
-			gazetteer = append(gazetteer, javaProtoCommand{source: input, input: gztProtoOutput(input)})
-		} else {
-			commands = append(commands, javaProtoCommand{source: input, input: input})
-		}
-	}
-
-	commands = append(commands, gazetteer...)
-
-	for _, src := range d.evSrcs {
-		input := resolveSourceVFS(ctx, jm.instance, src, d.srcDirs)
-		base := path.Base(input.relString())
-		proto := build(jm.dir, "/", strings.TrimSuffix(base, path.Ext(base)), "_ev.proto")
-		commands = append(commands, javaProtoCommand{source: input, input: proto})
-	}
-
-	include := make([]ANY, 2, 2+len(jm.protoInclude))
-	include[0], include[1] = bldRootDirVFS.any(), srcRootDirVFS.any()
-
-	for _, dir := range jm.protoInclude {
-		include = append(include, dir.any())
-	}
-
-	var file [1]ANY
-	var envScratch [8]EnvVar
-	vars := EnvVars(envScratch[:0])
-	var resources []STR
-	var inputs []javaProtoInput
-	var outputs []VFS
-	var cwd ANY
-	type inputOperand struct {
-		operand ANY
-		isTool  bool
-	}
-
-	resolved := map[inputOperand]javaProtoInput{}
-	env.resourceUses = &resources
-	locals := [...]confMacroBinding{
-		{name: macro.sig.positional[0], values: file[:], bound: true},
-		{name: internStr("_PROTO__INCLUDE"), values: include, bound: true},
-	}
-	scope := commandBindings{
-		locals:     locals[:],
-		moduleVars: locals[1:],
-		env:        env,
-		conf:       conf,
-		resolve: func(flags macroFlags, operand ANY) ANY {
-			isTool := flags&modTool != 0
-
-			if !isTool && operand == file[0] {
-				return operand
-			}
-
-			key := inputOperand{operand, isTool}
-			input, ok := resolved[key]
-
-			if !ok {
-				switch {
-				case isTool:
-					input.tool, input.path = ctx.toolRef(jm.instance.Platform, internArgSTR(operand.relOrSelf()))
-				case operand.vfs() != 0:
-					input.path = cleanVFS(operand.vfs())
-				default:
-					input.path = ctx.programInputVFS(jm.instance, d.srcDirs, operand.string())
-				}
-
-				resolved[key] = input
-			}
-
-			if !slices.Contains(inputs, input) {
-				inputs = append(inputs, input)
-			}
-
-			return input.path.any()
-		},
-		effects: &commandEffects{attribute: func(flags macroFlags, operand, value ANY) ANY {
-			switch {
-			case flags&modOutput != 0:
-				out := javaProtoOutputPath(jm.dir, flags, operand, value.string())
-				outputs = javaPushUniq(outputs, out)
-				return out.any()
-			case flags&modCwd != 0:
-				cwd = cwdANY(value.string())
-			case flags&modEnv != 0:
-				vars.setCommandAttribute(flags, value.string())
-			}
-			return value
-		}},
-	}
-
-	recipe := conf.state.structuredCommand(command)
-	var previous javaProtoCommand
-
-	for i := range commands {
-		node := &commands[i]
-		file[0] = node.input.any()
-		cwd, inputs, outputs, resources = 0, inputs[:0], outputs[:0], resources[:0]
-		vars = vars[:0]
-
-		var scratch [32]ANY
-		args := scope.appendArgs(scratch[:0], recipe)
-
-		if len(outputs) == 0 {
-			throwFmt("%s: configured Java protoc command has no output", jm.dir)
-		}
-
-		node.outputs = ctx.na.vfsList(outputs...)
-		node.inputs = previous.inputs
-		usedResources := previous.cmd.Resources
-
-		if !slices.Equal(node.inputs, inputs) {
-			node.inputs = slices.Clone(inputs)
-		}
-
-		if !slices.Equal(usedResources, resources) {
-			usedResources = ctx.na.strs.list(resources...)
-		}
-
-		node.cmd = Cmd{CmdArgs: ctx.na.chunkList(ctx.na.anyList(args...)), Cwd: cwd,
-			Env: vars.withCommandDefaults(ctx.na, previous.cmd.Env), Resources: usedResources}
-		previous = *node
-	}
-
-	d.protoCommands = commands
-	d.protoSrcs, d.evSrcs = nil, nil
-}
-
-func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, scanCtx *ScanContext, recipe javaProtoCommand) VFS {
+	protoRel := protoVFS.relString()
+	out := build(strings.TrimSuffix(protoRel, path.Ext(protoRel)), ".jsrc")
 	b := ctx.javaBuilder(jm)
-	b.cmds = []Cmd{recipe.cmd}
+	javaOut := strBJavaOut.any()
+	args := b.python(buildScriptsTaredProtocPy)
 
-	for _, input := range recipe.inputs {
-		b.input(input.path)
+	args = append(args,
+		strTarOutput.any(), out.any(),
+		strProtocOutDir.any(), javaOut,
+		b.resourcePath(globals, "JAVA_PROTOC", "/bin/protoc"),
+		internV("-I=./", d.protoNamespace).any(),
+		strIB2.any(), strIS2.any(),
+	)
 
-		ref := input.tool
+	args = append(args, javaProtoIncludeArgs(jm.protoInclude)...)
+	args = append(args, strIS2.any(), strJavaOutBJavaOut.any())
 
-		if ref == 0 {
-			ref = b.use(input.path)
+	if d.kotlinProto {
+		args = append(args, strKotlinOutBJavaOut.any())
+	}
+
+	args = append(args, internAnys(d.protocFlags)...)
+	args = append(args, protoVFS.rel().any())
+
+	var extraEnv []EnvVar
+
+	for _, plugin := range d.javaProtoArgs {
+		if plugin.kotlinGrpc {
+			kgrpc := b.resourcePath(globals, "KOTLIN_GRPC", "/grpc_kotlin")
+
+			extraEnv = append(extraEnv,
+				EnvVar{Name: envJavaHome, Value: b.resourcePath(globals, javaJDKResource(d.jdkReal), "")},
+				EnvVar{Name: envKotlinGrpcJar, Value: internV(kgrpc.string(), "/protoc-gen-grpc-kotlin-", javaKotlinGrpcVersion, ".jar").any()},
+			)
+
+			args = append(args, internV("--plugin=protoc-gen-kotlin_grpc=", kgrpc.string(), "/grpc_kotlin").any(), strKotlinGrpcOutBJavaOut.any())
+
+			continue
 		}
+
+		ref, bin := ctx.toolRef(jm.instance.Platform, plugin.tool)
 
 		b.deps = append(b.deps, ref)
+		b.input(bin)
+		args = append(args, internV("--plugin=protoc-gen-", plugin.name, "=", bin.string()).any(), internV("--", plugin.name, "_out=$(B)/java_out").any())
 	}
 
-	protoVFS := recipe.input
+	if protoVFS.isBuild() {
+		b.cmd(args, bldRootDirVFS, extraEnv...)
+	} else {
+		b.cmd(args, srcRootDirVFS, extraEnv...)
+	}
+
 	b.input(protoVFS)
 	b.deps = append(b.deps, b.use(protoVFS))
 
@@ -996,22 +904,44 @@ func (ctx *GenCtx) javaEmitProtoPB(jm *JavaModule, scanCtx *ScanContext, recipe 
 	}
 
 	b.setKV(pkPB, pcYellow, false)
-	b.outputs = recipe.outputs
+	b.outputs = []VFS{out}
 
 	ref := ctx.emit.reserve()
 	pending := ctx.javaPendingEmit(func() { b.emitTo(ref) })
-	reg := ctx.javaReg(jm)
-	out := recipe.outputs[0]
 
-	for _, output := range recipe.outputs {
-		reg.register(GeneratedFileSpec{
-			OutputPath:      output,
-			OwnerModule:     jm.path,
-			OwnerChain:      jm.owned,
-			ProducerRef:     ref,
-			ProducerMainOut: out,
-			OnUse:           pending,
+	ctx.javaReg(jm).register(GeneratedFileSpec{
+		OutputPath:      out,
+		OwnerModule:     jm.path,
+		OwnerChain:      jm.owned,
+		ProducerRef:     ref,
+		ProducerMainOut: out,
+		OnUse:           pending,
+	})
+
+	return out
+}
+
+func (b *javaNodeBuilder) renderKotlincOpts(globals map[STR]VFS, opts []string) []ANY {
+	out := make([]ANY, 0, len(opts))
+
+	for _, o := range opts {
+		if strings.Contains(o, javaKotlinCompilerGlobal) {
+			kc := b.resourcePath(globals, "KOTLIN_COMPILER", "")
+
+			o = strings.ReplaceAll(o, javaKotlinCompilerGlobal, kc.string())
+		}
+
+		if !strings.ContainsRune(o, '$') {
+			out = append(out, internStr(o).any())
+
+			continue
+		}
+
+		values, _ := commandArgumentExpression(o, func(name string, _ bool) ([]ANY, string) {
+			return nil, ""
 		})
+
+		out = append(out, values...)
 	}
 
 	return out

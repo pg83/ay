@@ -8,7 +8,6 @@ import (
 
 var (
 	argDashBBin     = internV("-B", binPath)
-	envObjectSuffix = internEnv("OBJ_SUF")
 	ccKV            = KV{P: pkCC, PC: pcGreen}
 	cxxBisonFlags   = []ANY{argWnoUnusedButSetVariable.any(), argWnoDeprecatedCopy.any()}
 	cxxRagelFlags   = []ANY{argWnoImplicitFallthrough.any()}
@@ -68,6 +67,7 @@ type ModuleCCInputs struct {
 	*ModuleCompileEnv
 
 	PerSourceCFlags []ANY
+	AddIncl         []VFS
 	CFlags          []ANY
 	CCBlocks        *CcModuleArgBlocks
 	FlatOutput      bool
@@ -80,42 +80,10 @@ type ModuleCCInputs struct {
 	ExistingSource  VFS
 }
 
-func (d *ModuleData) bindCCObjectSuffix(env Environment, configured bool) {
-	cc := &d.cc
-	cc.ObjSuf, cc.ObjectSuffixStem = d.unit.ObjSuf, nil
-	if configured {
-		if suffix, assigned := env.lookupENV(envObjectSuffix); assigned {
-			cc.ObjSuf = 0
-			if suffix = strings.TrimPrefix(env.expand(suffix), "."); suffix != "" {
-				cc.ObjSuf = internStr(suffix)
-			}
-			return
-		}
-	}
-	if d.unit.ObjectSuffixStem != "" {
-		cc.ObjectSuffixStem = &d.unit.ObjectSuffixStem
-	} else if isYqlUdfStaticModule(d.moduleStmt.Name) {
-		cc.ObjectSuffixStem = ptr("udfs")
-	}
-}
-
-func (d *ModuleData) bindLocalCompilerFlags(env Environment) {
-	cc := &d.cc
-	cc.CompilerEnv = env
-	cc.Flags = d.flags
-	cc.CFlags = d.cFlags
-	cc.CXXFlags = d.cxxFlags
-	cc.CXXFlagsVar = d.cxxFlagsVar
-	cc.COnlyFlags = d.cOnlyFlags
-	cc.ClangWarnings = configuredUserWarnings(env)
-	cc.FlagResourceUses = [3][]STR{d.compilerFlagUses[compilerFlagsCommon].Private, d.compilerFlagUses[compilerFlagsCxx].Private, d.compilerFlagUses[compilerFlagsCOnly].Private}
-	cc.ModuleScopeCFlags = d.moduleScopeCFlags
-	cc.NoOptimize = d.noOptimize
-}
-
 func newModuleCCInputs(env *ModuleCompileEnv) ModuleCCInputs {
 	return ModuleCCInputs{
 		ModuleCompileEnv: env,
+		AddIncl:          env.AddIncl,
 		CFlags:           env.CFlags,
 		CCBlocks:         &env.CCBlocks,
 		ObjSuf:           env.ObjSuf,
@@ -124,24 +92,7 @@ func newModuleCCInputs(env *ModuleCompileEnv) ModuleCCInputs {
 
 func (e *EmitContext) ccInputsFor(compile CompileSpec) ModuleCCInputs {
 	ctx, instance, d := e.ctx, e.instance, e.d
-	in := ccInputsForSpec(&d.cc, compile)
-
-	if compile.EnvCFlags != nil {
-		in.CFlags = compile.EnvCFlags
-		env := d.cc
-
-		env.CFlags = in.CFlags
-
-		blocks := bindCCModuleArgBlocks(ctx.na, instance.Platform, &env, d.cc.CCBlocks.includes)
-
-		in.CCBlocks = &blocks
-	}
-
-	return in
-}
-
-func ccInputsForSpec(env *ModuleCompileEnv, compile CompileSpec) ModuleCCInputs {
-	in := newModuleCCInputs(env)
+	in := newModuleCCInputs(&d.cc)
 
 	in.PerSourceCFlags = compile.CFlags
 	in.FlatOutput = compile.FlatOutput
@@ -156,6 +107,29 @@ func ccInputsForSpec(env *ModuleCompileEnv, compile CompileSpec) ModuleCCInputs 
 		variant := compile.Variant.string()
 
 		in.Variant = &variant
+	}
+
+	envDelta := false
+
+	if compile.EnvAddIncl != nil {
+		in.AddIncl = compile.EnvAddIncl
+		envDelta = true
+	}
+
+	if compile.EnvCFlags != nil {
+		in.CFlags = compile.EnvCFlags
+		envDelta = true
+	}
+
+	if envDelta {
+		env := d.cc
+
+		env.AddIncl = in.AddIncl
+		env.CFlags = in.CFlags
+
+		blocks := composeCCModuleArgBlocks(ctx.na, instance.Platform, &env)
+
+		in.CCBlocks = &blocks
 	}
 
 	return in
@@ -184,16 +158,8 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 	}
 
 	if e.deferCC {
-		if !e.checkOutputOwner("CXX", out) {
+		if !e.submitOutput(out) {
 			return 0, out, false
-		}
-
-		if srcVFS.isBuild() && e.d.confModule != nil && e.d.confModule.sharesCompile {
-			if info := e.codegen.lookup(out); info != nil && info.SharedCompile &&
-				info.OwnerModule == e.instance.Path && info.SourcePath == srcVFS {
-				e.recordSubmittedOutput(out)
-				return info.ProducerRef, out, true
-			}
 		}
 
 		if reserved == 0 {
@@ -201,7 +167,6 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		}
 
 		e.ccPending = append(e.ccPending, CCPending{src: srcVFS, out: out, inputs: in, ref: reserved})
-		e.recordSubmittedOutput(out)
 
 		return reserved, out, true
 	}
@@ -212,7 +177,11 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		return ref, out, true
 	}
 
-	in = e.ccSourceIncludes(srcVFS, in)
+	in.IncludeView = e.scanner.walkClosure(srcVFS, e.d.scanCtx, scanDomainCC)
+
+	if in.MainOutInducedInputs {
+		in.IncludeInputs = e.mainOutInducedInputs(ctx.na, in.IncludeView)
+	}
 
 	if e.d.multimodule == tokFbsLibrary {
 		ref, out := e.bindFbsNativeSource(srcVFS, out, in, reserved)
@@ -220,19 +189,9 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		return ref, out, true
 	}
 
-	ref, outPath, _ := e.composeCCNodeAt(srcVFS, out, in, ctx.host, reserved, e)
+	ref, outPath, _ := e.composeCCNodeAt(srcVFS, out, in, ctx.host, reserved)
 
 	return ref, outPath, true
-}
-
-func (e *EmitContext) ccSourceIncludes(src VFS, in ModuleCCInputs) ModuleCCInputs {
-	in.IncludeView = e.scanner.walkClosure(src, e.d.scanCtx, scanDomainCC)
-
-	if in.MainOutInducedInputs {
-		in.IncludeInputs = e.mainOutInducedInputs(e.ctx.na, in.IncludeView)
-	}
-
-	return in
 }
 
 func (e *EmitContext) mainOutInducedInputs(na *NodeArenas, includeView Closure) []VFS {
@@ -258,7 +217,7 @@ func (e *EmitContext) mainOutInducedInputs(na *NodeArenas, includeView Closure) 
 	return out[:len(out):len(out)]
 }
 
-func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hostP *Platform, reserved NodeRef, owner *EmitContext) (NodeRef, VFS, InputChunks) {
+func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hostP *Platform, reserved NodeRef) (NodeRef, VFS, InputChunks) {
 	instance := e.instance
 	na := e.ctx.na
 	srcRel := trimModulePrefix(srcVFS.relString(), instance.Path.relString())
@@ -274,13 +233,8 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	blocks := compilerCommandBlocks(in.CCBlocks, isCxx)
 	tok := na.anyList(inVFS.any(), argDashC.any(), argDashO.any(), outVFS.any())
 	inChunk := tok[0:1]
-	wrapcc := owner.ccWrapper == nil && len(blocks.wrapHead) > 0
+	wrapcc := len(blocks.wrapHead) > 0
 	compiler := blocks.cHead
-	var wrapper *configuredNativeCommand
-
-	if owner.ccWrapper != nil {
-		wrapper = owner.bindCCWrapper(srcVFS, isCxx)
-	}
 
 	var tail []ANY
 
@@ -293,10 +247,6 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	if wrapcc {
 		total += 3
-	}
-
-	if wrapper != nil {
-		total++
 	}
 
 	if len(tail) > 0 {
@@ -323,11 +273,6 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		chunks[k+1] = inChunk
 		chunks[k+2] = instance.Platform.WrapccTail
 		k += 3
-	}
-
-	if wrapper != nil {
-		chunks[k] = wrapper.args
-		k++
 	}
 
 	chunks[k] = compiler
@@ -386,17 +331,6 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		nInputs++
 	}
 
-	var wrapperRoots InputChunks
-
-	if wrapper != nil {
-		if i := slices.Index(wrapper.inputs, includeSelf); i >= 0 {
-			wrapper.inputs = slices.Delete(wrapper.inputs, i, i+1)
-		}
-
-		wrapperRoots = na.rootInputList(na.vfsList(wrapper.inputs...))
-		nInputs += len(wrapperRoots) + 1
-	}
-
 	if len(in.IncludeInputs) > 0 {
 		nInputs++
 	}
@@ -411,14 +345,6 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		inputChunks = append(inputChunks, wrapccPyChunk)
 	}
 
-	if wrapper != nil {
-		if len(wrapper.tools) > 0 {
-			inputChunks = append(inputChunks, na.vfsList(wrapper.tools...))
-		}
-
-		inputChunks = append(inputChunks, wrapperRoots...)
-	}
-
 	regular := len(inputChunks)
 
 	inputChunks = append(inputChunks, includeBuckets...)
@@ -431,17 +357,6 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	allInputs := InputChunks(inputChunks[:len(inputChunks):len(inputChunks)])
 	compilerCmd := Cmd{CmdArgs: cmdArgs, Env: env, Resources: blocks.resources}
-	var foreignRefs []NodeRef
-	var extra *NodeExtra
-
-	if wrapper != nil {
-		env = wrapper.commandEnv(na, env)
-		compilerCmd.Env = env
-		compilerCmd.Cwd = wrapper.cwd
-		compilerCmd.Resources = resourceKeyUnion(compilerCmd.Resources, wrapper.resources)
-		foreignRefs = na.refList(wrapper.toolRefs...)
-		kv, extra = &wrapper.kv, nodeExtraKVExts(wrapper.extra)
-	}
 
 	var cmds []Cmd
 
@@ -460,8 +375,8 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	node := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: cmds,
 		Env:  env, Inputs: allInputs, Outputs: na.vfsList(outVFS),
-		KV: kv, Extra: extra, ForeignDepRefs: foreignRefs,
-		Resources: resources}, input: InputSpec{root: in.IncludeView.self, roots: wrapperRoots, existingSource: in.ExistingSource},
+		KV:        kv,
+		Resources: resources}, input: InputSpec{root: in.IncludeView.self, existingSource: in.ExistingSource},
 	}
 
 	node.setRegularInputs(regular)
@@ -786,13 +701,11 @@ func composeCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv)
 
 	na.anys.commit(k)
 
-	return bindCCModuleArgBlocks(na, p, in, incl[:k:k])
-}
-
-func bindCCModuleArgBlocks(na *NodeArenas, p *Platform, in *ModuleCompileEnv, includes []ANY) CcModuleArgBlocks {
+	includes := incl[:k:k]
 	binding := na.flagBlocks.one()
 
-	binding.bind(na, p, in)
+	*binding = compilerFlagBlocks{arena: na, platform: p, input: *in}
+	binding.input.CCBlocks = CcModuleArgBlocks{}
 
 	return CcModuleArgBlocks{compilerFlags: binding, includes: includes}
 }

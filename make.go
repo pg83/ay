@@ -43,7 +43,6 @@ type MakeFlags struct {
 
 	addModulesToResults      bool
 	stripPackagesFromResults bool
-	stripIdleBuildResults    *bool
 	srcRoot                  string
 	bldRoot                  string
 	outRoot                  string
@@ -57,7 +56,7 @@ type MakeFlags struct {
 	hostBuildType            string
 	targetPlat               string
 	hostPlat                 string
-	globalFlags              map[string]string
+	dflags                   map[string]string
 	tflags                   map[string]string
 	hflags                   map[string]string
 	platformFlags            map[string]string
@@ -66,7 +65,6 @@ type MakeFlags struct {
 	testLevel                int
 	runTests                 int
 	testSizes                []string
-	testTypes                []string
 	testTags                 []string
 	sandboxing               bool
 	dist                     bool
@@ -151,8 +149,7 @@ func warnHandler(keepGoing, verbose bool, errs *ConfigureErrors, emit func(line 
 			throwFmt("%s: %s", w.Kind, w.text())
 		}
 
-		if !(fatalable || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc ||
-			w.Kind == WarnUnknownLocation || w.Kind == WarnUnbuildableTarget || verbose) {
+		if !(fatalable || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc || w.Kind == WarnUnknownLocation || verbose) {
 			return
 		}
 
@@ -214,10 +211,8 @@ func cmdMake(g GlobalFlags, args []string) int {
 		})
 	})
 
-	targets := selectMakeTargets(fs, mf.targets, onWarn)
-
 	if mf.outputs.context != "" {
-		g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+		g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 		events.sync()
 		writeGenerationOutputs(mf.outputs, g, !mf.sandboxing, errs, g.makeFiles)
@@ -227,12 +222,12 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	if mf.threads == 0 {
 		if mf.dumpGraph {
-			g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+			g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 			events.sync()
 			writeGraph(g, !mf.sandboxing)
 		} else {
-			genStream(fs, parsers, targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+			genStream(fs, parsers, mf.targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 			events.sync()
 		}
 
@@ -248,7 +243,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	ex.startGarbageCollector()
 
-	results := genStream(fs, parsers, targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+	results := genStream(fs, parsers, mf.targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 	ex.run(results)
 
@@ -280,54 +275,34 @@ func cmdMake(g GlobalFlags, args []string) int {
 }
 
 func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootYaConf map[string]any) (hostP, targetP *Platform) {
-	makeYaConf, _ := rootYaConf["make"].(map[string]any)
 	rootHostYaFlags := yaConfStringTable(rootYaConf["host_platform_flags"])
 	rootTargetYaFlags := yaConfStringTable(rootYaConf["flags"])
 	hostInternalYaFlags := readOptionalYaConfSection(fs, "build/internal/ya.conf", "host_platform_flags")
 	targetInternalYaFlags := readOptionalYaConfSection(fs, "build/internal/ya.conf", "flags")
 	hostPlatformFlags := map[string]string{}
-	globalFlags := map[string]string{}
+	targetOptFlags := map[string]string{}
 
 	copyStatsFlags(hostPlatformFlags, hostInternalYaFlags)
 	copyStatsFlags(hostPlatformFlags, rootHostYaFlags)
-	copyStatsFlags(hostPlatformFlags, yaConfStringTable(makeYaConf["host_platform_flags"]))
 	copyStatsFlags(hostPlatformFlags, mf.hflags)
-	copyStatsFlags(globalFlags, targetInternalYaFlags)
-	copyStatsFlags(globalFlags, rootTargetYaFlags)
-	copyStatsFlags(globalFlags, yaConfStringTable(makeYaConf["flags"]))
-	copyStatsFlags(globalFlags, mf.globalFlags)
-	mf.globalFlags = globalFlags
+	copyStatsFlags(targetOptFlags, targetInternalYaFlags)
+	copyStatsFlags(targetOptFlags, rootTargetYaFlags)
+	copyStatsFlags(targetOptFlags, mf.dflags)
 
 	disableFlake8Migrations := rootYaConf["disable_flake8_migrations"] != false
-
-	if value, ok := makeYaConf["disable_flake8_migrations"].(bool); ok {
-		disableFlake8Migrations = value
-	}
 
 	if value, ok := os.LookupEnv("YA_TEST_DISABLE_FLAKE8_MIGRATIONS"); ok {
 		disableFlake8Migrations = envEnabled(value)
 	}
 
 	if disableFlake8Migrations {
-		globalFlags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
+		targetOptFlags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
 	}
 
-	if mf.runTests > 0 {
-		globalFlags["TESTS_REQUESTED"] = "yes"
-	}
-
-	mf.applyDistbuildOptions(fs, rootYaConf, makeYaConf)
-
-	hostSpec := mf.hostPlat
-	if hostSpec == "" && mf.dist {
-		// Stock ya uses a Linux x86_64 execution host for distributed builds.
-		hostSpec = "default-linux-x86_64"
-	}
-
-	hOS, hISA := resolvePlatform(hostSpec)
+	hOS, hISA := resolvePlatform(mf.hostPlat)
 	targetSpec := mf.targetPlat
 
-	if targetSpec == "" && !mf.dist {
+	if targetSpec == "" {
 		targetSpec = string(makePlatformID(hOS, hISA))
 	}
 
@@ -354,6 +329,7 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 
 	if mf.runTests > 0 {
 		hostFlags["TESTS_REQUESTED"] = "yes"
+		targetOptFlags["TESTS_REQUESTED"] = "yes"
 	}
 
 	copyStatsFlags(hostFlags, hostPlatformFlags)
@@ -363,7 +339,7 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 
 	targetFlags := map[string]string{}
 
-	copyStatsFlags(targetFlags, globalFlags)
+	copyStatsFlags(targetFlags, targetOptFlags)
 	targetFlags["IS_CROSS_SANITIZE"] = "yes"
 	targetFlags["FORCE_NO_PIC"] = "yes"
 	yaToolchainFlags(targetFlags, targetTC, targetTCFlags)
@@ -429,7 +405,7 @@ func yaToolchainFlags(flags map[string]string, tc *Toolchain, tcFlags map[string
 	flags["YA"] = "yes"
 }
 
-func genStream(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
+func genStream(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
 	emitter := newStreamingEmitter(onNode)
 
 	emitter.addModulesToResults = addModulesToResults
@@ -445,9 +421,9 @@ func parseMakeFlags(args []string) *MakeFlags {
 	state := getopt.NewState(append([]string{"ay-make"}, args...))
 
 	config := getopt.Config{
-		Opts: getopt.OptStr("GrdktbThx:D:j:B:o:I:C:"),
+		Opts: getopt.OptStr("GrdktThx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
-			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-type:,test-tag:,test-traceback:,build-all,strip-idle-build-results,no-strip-idle-build-results," +
+			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-traceback:," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
@@ -462,7 +438,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 		treeShared:    os.Getenv("AY_TREE_SHARED"),
 		testTraceback: "short",
 		hostBuildType: "release",
-		globalFlags:   map[string]string{},
+		dflags:        map[string]string{},
 		threads:       runtime.NumCPU(),
 		tflags:        map[string]string{},
 		hflags:        map[string]string{},
@@ -491,10 +467,6 @@ func parseMakeFlags(args []string) *MakeFlags {
 		case opt.Char == 't':
 			mf.testLevel++
 			mf.runTests++
-		case opt.Char == 'b' || opt.Name == "build-all" || opt.Name == "no-strip-idle-build-results":
-			mf.stripIdleBuildResults = ptr(false)
-		case opt.Name == "strip-idle-build-results":
-			mf.stripIdleBuildResults = ptr(true)
 		case opt.Char == 'o' || opt.Name == "output":
 			mf.outRoot = opt.OptArg
 		case opt.Char == 'I' || opt.Name == "install":
@@ -506,7 +478,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 		case opt.Name == "cmd-prefix":
 			mf.cmdPrefixes = append(mf.cmdPrefixes, parseCmdPrefix(opt.OptArg))
 		case opt.Char == 'D' || opt.Name == "define":
-			parseKV(mf.globalFlags, opt.OptArg)
+			parseKV(mf.dflags, opt.OptArg)
 		case opt.Char == 'j' || opt.Name == "jobs":
 			n, perr := strconv.Atoi(opt.OptArg)
 
@@ -547,8 +519,6 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.testLevel = max(mf.testLevel, 1)
 		case opt.Name == "test-size":
 			mf.testSizes = append(mf.testSizes, strings.ToLower(opt.OptArg))
-		case opt.Name == "test-type":
-			mf.testTypes = append(mf.testTypes, opt.OptArg)
 		case opt.Name == "test-tag":
 			mf.testTags = append(mf.testTags, opt.OptArg)
 		case opt.Name == "dist":
@@ -614,17 +584,8 @@ func parseMakeFlags(args []string) *MakeFlags {
 		mf.buildType = *mf.targetBuildType
 	}
 
-	cwd := throw2(os.Getwd())
-
 	if mf.srcRoot == "" {
-		mf.srcRoot = findSourceRoot(cwd)
-		base := throw2(filepath.Rel(mf.srcRoot, cwd))
-
-		for i, target := range mf.targets {
-			if !filepath.IsAbs(target) {
-				mf.targets[i] = filepath.Join(base, target)
-			}
-		}
+		mf.srcRoot = findSourceRoot(throw2(os.Getwd()))
 	}
 
 	if mf.bldRoot == "" {
@@ -640,6 +601,8 @@ func parseMakeFlags(args []string) *MakeFlags {
 	}
 
 	if len(mf.targets) == 0 {
+		cwd := throw2(os.Getwd())
+
 		if rel, err := filepath.Rel(mf.srcRoot, cwd); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			mf.targets = []string{rel}
 		}
@@ -723,15 +686,13 @@ configuration flags:
   --xbuild <value>              Build type <value> (overrides -r/-d).
   --musl                        MUSL=yes.
   --build <value>               Build type <value>, as --xbuild.
-  --target-platform <id>        Target platform id (default: host platform,
-                                or local platform with --dist).
+  --target-platform <id>        Target platform id (default: <host>).
   --target-platform-build-type T  Target build type; overrides --build.
   --target-platform-flag KEY=V  Target-axis -D flag (repeatable).
   --target-platform-tests       Generate test nodes, as -t.
-  --host-platform <id>          Host platform id (default: local platform,
-                                or default-linux-x86_64 with --dist).
+  --host-platform <id>          Host platform id (default: <host>).
   --host-build-type <value>     Host build type (default: release).
-  -D, --define KEY=VALUE        Global build flag (repeatable).
+  -D, --define KEY=VALUE        Target-axis -D flag (repeatable).
   --host-platform-flag KEY=V    Host-axis -D flag (repeatable).
 
 target flags:
@@ -742,16 +703,13 @@ ya compatibility flags:
   -x                            Accepted from ya command lines, not modeled.
   --test-size <size>            Emit only test suites of these sizes
                                 (repeatable).
-  --test-type <types>           Select test suite types. Prefix exclusions with -
-                                (repeatable).
   --test-tag <tags>             Select test tags; prefix exclusions with -
                                 (repeatable).
-  --dist                        Apply frontend distbuild flags and run
-                                ymake_conf.py without -l.
+  --dist                        Configure for distbuild: ymake_conf.py runs
+                                without -l.
   --ignore-nodes-exit-code      Accepted, not modeled.
   --warning-mode <modes>        Accepted, not modeled.
   --cache-tests                 Test outputs are tarred (no dir outputs).
-  -b, --build-all               Keep idle build results when running tests.
   --output-only-tests           Accepted, not modeled.
   --cache-namespace <name>      Accepted, not modeled.
   --report-skipped-suites       Accepted, not modeled.

@@ -42,6 +42,20 @@ func moddirHash(moduleDir string) string {
 	return enchex.EncodeToString(sum[:])
 }
 
+func isProtoLibraryPeer(ctx *GenCtx, peerPath string) bool {
+	if !peerYaMakeExists(ctx.fs, dirKey(peerPath).source()) {
+		return false
+	}
+
+	for _, s := range moduleStmts(ctx, peerPath) {
+		if m, ok := s.(*ModuleStmt); ok {
+			return m.Name == tokProtoLibrary
+		}
+	}
+
+	return false
+}
+
 func descPeerClosure(e *EmitContext, peerdirs []ANY, injectBuiltins, commonGoogle bool) DescPeerSpan {
 	ctx, instance := e.ctx, e.instance
 

@@ -10,27 +10,15 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-type JSONFactError struct {
-	message string
-	python  string
-}
-
-func (e JSONFactError) Error() string { return e.message }
-
-var jsonFact = newFact("json", 2, func(_ string, data [][]byte, w *FactWriter) {
-	text := concatChunks(data)
+var jsonFact = newFact("json", 1, func(_ string, data [][]byte, w *FactWriter) {
 	var v any
 
-	if extractFailure(w, func() { throw(json.Unmarshal(text, &v)) }) {
-		w.text(pyJSONErrorMessage(text))
-
-		return
+	if !extractFailure(w, func() { throw(json.Unmarshal(concatChunks(data), &v)) }) {
+		encodeDoc(w, v)
 	}
-
-	encodeDoc(w, v)
 }, func(r *FactReader, _ string) ParsedJSON {
 	if r.int() != 0 {
-		return ParsedJSON{Error: newException(JSONFactError{message: r.text(), python: r.text()})}
+		return ParsedJSON{Error: exceptionf("%s", r.text())}
 	}
 
 	return ParsedJSON{Value: decodeDoc(r)}
@@ -101,65 +89,43 @@ var cfgVarsFact = newFact("cfg-vars", 1, func(_ string, data [][]byte, w *FactWr
 	return r.texts(r.strs())
 })
 
-var lockFact = newFact("pnpm-lock", 3, func(_ string, data [][]byte, w *FactWriter) {
-	var doc parsedNotsLockfile
-	if extractFailure(w, func() { doc = decodeNotsLockfile(concatChunks(data)) }) {
+var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+	version, entries, ok := notsLockfileScan(text)
+
+	if extractFailure(w, func() {
+		if !ok {
+			version, entries = notsLockfileDecode(text)
+		}
+	}) {
 		return
 	}
 
-	w.text(doc.header.version)
-	w.text(doc.header.invalidImporters)
-	w.int(uint32(len(doc.entries)))
-	for _, e := range doc.entries {
-		w.str(e.name)
-		w.str(e.tarball)
-		w.str(e.integrity)
-		var flags uint32
-		if e.directory {
-			flags |= 1
-		}
-		if e.requiresBuild {
-			flags |= 2
-		}
-		if e.hasAddons {
-			flags |= 4
-		}
-		w.int(flags)
-	}
+	w.text(version)
+	w.int(uint32(len(entries)))
 
-	w.int(uint32(len(doc.optional)))
-	for _, name := range slices.Sorted(maps.Keys(doc.optional)) {
-		restrictions := doc.optional[name]
-		w.text(name)
-		w.int(uint32(restrictions.invalid))
-		for _, values := range restrictions.values {
-			if values == nil {
-				w.int(0)
-			} else {
-				w.int(uint32(len(values)) + 1)
-				for _, value := range values {
-					w.text(value)
-				}
-			}
-		}
+	for _, e := range entries {
+		w.text(e.name)
+		w.text(e.typ)
+		w.text(e.tarball)
+		w.text(e.integrity)
+		w.flag(e.requiresBuild)
+		w.flag(e.hasAddons)
 	}
 }, func(r *FactReader, _ string) LockDoc {
 	if r.int() != 0 {
 		return LockDoc{err: r.text()}
 	}
 
-	doc := LockDoc{
-		header:       notsLockHeader{version: r.text(), invalidImporters: r.text()},
-		packageCount: int(r.int()),
+	doc := LockDoc{version: r.text(), entries: make([]notsLockEntry, r.int())}
+
+	for i := range doc.entries {
+		e := &doc.entries[i]
+
+		e.name, e.typ, e.tarball, e.integrity = r.text(), r.text(), r.text(), r.text()
+		e.requiresBuild, e.hasAddons = r.int() != 0, r.int() != 0
 	}
-	if doc.packageCount != 0 {
-		doc.packages = *r
-		if r.file == nil {
-			// A cold fact's words belong to the pooled writer. The index's
-			// mapped words can be kept for the life of this configure run.
-			doc.packages.words = slices.Clone(r.words)
-		}
-	}
+
 	return doc
 })
 
@@ -201,6 +167,75 @@ var canonFact = newFact("canon", 1, func(_ string, data [][]byte, w *FactWriter)
 	}
 }, func(r *FactReader, _ string) CanonDoc {
 	return CanonDoc{valid: r.int() != 0, bad: r.int() != 0, resources: r.texts(r.strs())}
+})
+
+var usrvFact = newFact("usrv-deps", 1, func(rel string, data [][]byte, w *FactWriter) {
+	text := concatChunks(data)
+
+	if !json.Valid(text) || text[jsonSkipSpace(text, 0)] != '{' {
+		var v any
+
+		if extractFailure(w, func() {
+			throw(json.Unmarshal(text, &v))
+
+			if _, object := v.(map[string]any); !object {
+				throwFmt("expected JSON object in %s", rel)
+			}
+		}) {
+			w.text(pyJSONDecodeError(text))
+		} else {
+			w.int(0)
+		}
+
+		return
+	}
+
+	index := newUsrvDepsIndex(text)
+
+	w.int(0)
+	w.int(uint32(len(index.spans)))
+
+	for _, key := range slices.Sorted(maps.Keys(index.spans)) {
+		var deps []IncludeDirective
+
+		state, listed := uint32(usrvBadItem), false
+
+		if try(func() { deps, listed = index.deps(key) }) == nil {
+			state = usrvNotList
+
+			if listed {
+				state = usrvList
+			}
+		}
+
+		w.text(key)
+		w.int(state)
+		w.int(uint32(len(deps)))
+
+		for _, d := range deps {
+			encodeDirective(w, d)
+		}
+	}
+}, func(r *FactReader, _ string) *UsrvDeps {
+	if r.int() != 0 {
+		return &UsrvDeps{err: r.text(), pyErr: r.text()}
+	}
+
+	n := r.int()
+	doc := &UsrvDeps{entries: make(map[string]UsrvEntry, n)}
+
+	for ; n != 0; n-- {
+		key := r.text()
+		e := UsrvEntry{state: r.int()}
+
+		for k := r.int(); k != 0; k-- {
+			e.deps = append(e.deps, decodeDirective(r))
+		}
+
+		doc.entries[key] = e
+	}
+
+	return doc
 })
 
 var aliceMessagesFact = newFact("alice-messages", 1, func(_ string, data [][]byte, w *FactWriter) {
@@ -285,6 +320,12 @@ const (
 	docInt
 	docInt64
 	docUint64
+)
+
+const (
+	usrvNotList = iota
+	usrvList
+	usrvBadItem
 )
 
 func (w *FactWriter) u64(v uint64) {
@@ -428,55 +469,46 @@ type ResourceBundleDoc struct {
 }
 
 type LockDoc struct {
-	header       notsLockHeader
-	packageCount int
-	packages     FactReader
-	err          string
-}
-
-// Validation only reads the header. Tarball and prebuilder consumers iterate
-// the same persisted projection without allocating a decoded package table.
-func (doc LockDoc) entries(yield func(notsLockEntry) bool) {
-	r := doc.packages
-	for range doc.packageCount {
-		name, tarball, integrity := r.str(), r.str(), r.str()
-		flags := r.int()
-		if !yield(notsLockEntry{
-			name: name, tarball: tarball, integrity: integrity,
-			directory: flags&1 != 0, requiresBuild: flags&2 != 0, hasAddons: flags&4 != 0,
-		}) {
-			return
-		}
-	}
-}
-
-func (doc LockDoc) optionalConstraints() map[string]notsPlatformConstraints {
-	r := doc.packages
-	// Each package occupies three string slots and one flag word.
-	r.si += 3 * doc.packageCount
-	r.ii += doc.packageCount
-	count := r.int()
-	if count == 0 {
-		return nil
-	}
-	optional := make(map[string]notsPlatformConstraints, count)
-	for range count {
-		name := r.text()
-		restrictions := notsPlatformConstraints{invalid: uint8(r.int())}
-		for i := range restrictions.values {
-			if count := r.int(); count > 0 {
-				restrictions.values[i] = r.texts(int(count - 1))
-			}
-		}
-		optional[name] = restrictions
-	}
-	return optional
+	version string
+	entries []notsLockEntry
+	err     string
 }
 
 type CanonDoc struct {
 	valid     bool
 	bad       bool
 	resources []string
+}
+
+type UsrvEntry struct {
+	state uint32
+	deps  []IncludeDirective
+}
+
+type UsrvDeps struct {
+	err     string
+	pyErr   string
+	entries map[string]UsrvEntry
+}
+
+func (x *UsrvDeps) has(file string) bool {
+	_, ok := x.entries[file]
+
+	return ok
+}
+
+func (x *UsrvDeps) deps(file string) ([]IncludeDirective, bool) {
+	e, ok := x.entries[file]
+
+	if !ok || e.state == usrvNotList {
+		return nil, false
+	}
+
+	if e.state == usrvBadItem {
+		throwFmt("USRV_BUILD: dependency of %s is not a string", file)
+	}
+
+	return slices.Clone(e.deps), true
 }
 
 type FuzzCorpusDoc struct {

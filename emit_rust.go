@@ -24,11 +24,6 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	outputs := []VFS{out}
 
 	globals = e.scriptModuleResources([][]ResourceDecl{globals})
-
-	if d.hasStandaloneProducers() {
-		e.emitDeclaredProducers(nil)
-	}
-
 	result.ResourceGlobalClosure = globals
 	var direct, dependencies, native []VFS
 
@@ -62,50 +57,10 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
-	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
-	var peerOutputs []VFS
-	var peerIncludedBuilds [][]VFS
-	var sourcePeers []VFS
 
 	for _, peer := range peers {
-		peerOutput := moduleOutputPath(peer.result)
-		if d.resourcePassPeers && peer.result.SbomComponentPath != nil {
-			peerOutputs = append(peerOutputs, *peer.result.SbomComponentPath)
-		}
-
-		info, _ := e.codegen.byRel.get(peerOutput.rel())
-
-		if info == nil {
-			continue
-		}
-
-		if buildFromPeers {
-			if deps := info.buildFromDeps(); deps != nil {
-				inputs = append(inputs, deps.Inputs...)
-				if len(deps.TemplateRoots) > 0 {
-					sourcePeers = append(sourcePeers, peerOutput)
-				}
-			}
-		}
-
-		if moduleInputs := info.moduleInputs(); moduleInputs != nil {
-			e.peers.addSearchFix(moduleInputs.SearchFix, buildFromPeers && peerOutput.isBuild())
-			inputs = append(inputs, moduleInputs.Includes...)
-			if search := moduleInputs.searchIncludes(); len(search) > 0 {
-				e.peers.SearchIncludes = append(e.peers.SearchIncludes, search)
-				if buildFromPeers && peerOutput.isBuild() {
-					inputs = append(inputs, search...)
-				}
-			}
-		}
-
-		if d.resourcePassPeers {
-			if !info.InputsOnly {
-				peerOutputs = append(peerOutputs, peerOutput)
-			}
-			if builds := info.includedBuildInputs(); len(builds) > 0 {
-				peerIncludedBuilds = append(peerIncludedBuilds, builds)
-			}
+		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
+			inputs = append(inputs, info.Includes...)
 		}
 	}
 
@@ -124,29 +79,16 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	script := buildScriptsRustPy
 
 	inputs = append(inputs, script)
-	var textInputs, templateSources, templateOutputs []VFS
+	var textInputs, textTemplates []VFS
 
 	input := func(file string) VFS {
-		p := e.resolveModuleSourceVFS(internAny(file), d.srcDirs)
+		p := e.moduleSourceVFS(internAny(file))
 
 		inputs = append(inputs, p)
 		textInputs = append(textInputs, p)
 
-		if p.isBuild() && e.codegen.lookup(p) == nil {
-			e.ctx.onWarn(Warn{Kind: WarnMissingProducer, Where: makeFileWhere(instance.Path.relString()),
-				Error: "cannot find source file: " + ymakeVFS(p)})
-		} else if srcIsTemplate(p) {
-			if p.isSource() {
-				templateSources = append(templateSources, p)
-			} else {
-				e.includeClosure(p).each(func(file VFS) {
-					if file.isBuild() {
-						templateOutputs = append(templateOutputs, file)
-					} else {
-						templateSources = append(templateSources, file)
-					}
-				})
-			}
+		if srcIsTemplate(p) {
+			textTemplates = append(textTemplates, p)
 		}
 
 		return p
@@ -266,24 +208,15 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	command := resourceGlobalArgumentValue(args, globals, &e.ctx.resourceEnv)
 
-	node := NodeSpec{Node: Node{Module: true, Platform: instance.Platform,
+	ref := e.emitLazyModuleNode(NodeSpec{Node: Node{Module: true, Platform: instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(command.Args...)), Env: envVarsVCS}),
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(outputs...), KV: &rustKV,
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
 		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...)), text: na.vfsList(textInputs...)},
-	}
-	e.deferBuildFromSources(&node.Node, sourcePeers)
-	e.deferBuildFromSearch(&node.Node, e.peers.BuildFromSearch)
+	}, nil)
 
-	// The JSON visitor passes peer outputs and their included producers through
-	// PassPeers. A template's included sources follow only a direct BuildFrom edge.
-	includedBuilds := na.dedupClosure(templateOutputs, [][]VFS{peerOutputs}, peerIncludedBuilds)
-	ref := e.registerLazyModuleOutputs(node, nil, nil, includedBuilds, nil)
-
-	if len(templateSources) > 0 {
-		e.codegen.forwardModuleIncludedDeps(out, &ModuleIncludedDeps{
-			Inputs: na.dedupClosure(templateSources), BuildFromOnly: true,
-		})
+	if len(textTemplates) > 0 {
+		e.codegen.setModuleInputs(out, d.moduleStmt.Name, na.vfsList(textTemplates...), nil, nil, nil, false)
 	}
 
 	result.ARRef, result.LDRef = ref, ref

@@ -92,11 +92,6 @@ func (b *ArchiveBackend) readFile(rel string) [][]byte {
 	i := b.nodeOf(rel)
 
 	if i < 0 {
-		// A cached directory listing can omit a link in the path.
-		i = b.lookupRel(rel)
-	}
-
-	if i < 0 {
 		throwFmt("open %s: %v", rel, syscall.ENOENT)
 	}
 
@@ -165,44 +160,6 @@ func (b *ArchiveBackend) readDir(dir STR, rel string) DirView {
 
 func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
-}
-
-func (b *ArchiveBackend) witnessPath(rel string) (exists, regular bool) {
-	node := b.lookupRel(rel)
-	return node >= 0, node >= 0 && !b.tree.isDir(node)
-}
-
-func (b *ArchiveBackend) witnessEntries(rel string) []witnessEntry {
-	node := b.lookupRel(rel)
-	if node < 0 || !b.tree.isDir(node) || b.tree.mode(node)&ownerRead == 0 {
-		return nil
-	}
-	first, count := b.tree.children(node)
-	entries := make([]witnessEntry, 0, count)
-	for child := first; child < first+count; child++ {
-		entries = append(entries, witnessEntry{
-			name: b.tree.name(child), directory: b.tree.isDir(child), symlink: b.tree.mode(child)&indexedModeLink != 0,
-		})
-	}
-	return entries
-}
-
-func (b *ArchiveBackend) nonSymlinkExists(rel string) bool {
-	return b.pathExists(rel)
-}
-
-func (b *ArchiveBackend) readableFile(rel string) bool {
-	i := b.lookupRel(rel)
-
-	if i < 0 || b.tree.isDir(i) {
-		return false
-	}
-
-	if b.tree.mode(i)&ownerRead == 0 {
-		throwFmt("open %s: %v", rel, syscall.EACCES)
-	}
-
-	return true
 }
 
 func (b *ArchiveBackend) testPathReadError(rel string) error {

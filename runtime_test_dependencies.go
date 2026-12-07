@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path"
 	"slices"
 	"strings"
 )
@@ -8,12 +9,14 @@ import (
 type TestDependencyModule struct {
 	instance     ModuleInstance
 	bundle       bool
+	complete     bool
 	sharedObject bool
 	unrollBundle bool
 	includePeers bool
 	final        bool
 	multimodule  bool
 	fake         bool
+	peers        []TestBuildDependency
 
 	peerInstances []ModuleInstance
 }
@@ -34,9 +37,6 @@ func (e *EmitContext) recordTestDependencyModule(result *ModuleEmitResult, decla
 	if name == tokPackageFinal || name == tokCiGroup || d.nots != nil && e.instance.Language != LangTSPrepare || declaration == tokSdcUnion && e.instance.Language == LangCPP {
 		final = true
 	}
-	if declaration == tokProtoLibrary && d.confModule != nil {
-		final = d.confModule.has(moduleIsFinalTarget)
-	}
 
 	sharedObject, unrollBundle := testDependencySharedObject(name), false
 
@@ -44,7 +44,7 @@ func (e *EmitContext) recordTestDependencyModule(result *ModuleEmitResult, decla
 		sharedObject, unrollBundle = testDependencyBundleRendering(env.string(envMODULE_TYPE))
 	}
 
-	result.testDependencyModule = TestDependencyModule{instance: e.instance, bundle: bundle, sharedObject: sharedObject, unrollBundle: unrollBundle, includePeers: includePeers, final: final, multimodule: multimodule,
+	result.testDependencyModule = TestDependencyModule{instance: e.instance, bundle: bundle, complete: complete, sharedObject: sharedObject, unrollBundle: unrollBundle, includePeers: includePeers, final: final, multimodule: multimodule,
 		fake: !complete && env.bool(envFakeModule)}
 
 	if unit := result.ModuleStmtName; isUnionModule(unit) || unit == tokPackageFinal || unit == tokCiGroup || unit == tokGenLibrary || unit == tokDocsLibrary {
@@ -82,7 +82,7 @@ func (ctx *GenCtx) runtimeTestDependencyModule(dependency TestBuildDependency) T
 	if jm := result.java; jm != nil {
 		sharedObject, unrollBundle := testDependencyBundleRendering(jm.data.moduleType)
 
-		return TestDependencyModule{bundle: true, sharedObject: sharedObject, unrollBundle: unrollBundle, includePeers: true, final: jm.unit.finalTarget(), multimodule: len(javaModuleUnits[jm.stmt]) > 1 || jm.unit.proto || jm.unit.fbs, fake: jm.unit.kind == juContrib && jm.data.fakeModule}
+		return TestDependencyModule{bundle: true, sharedObject: sharedObject, unrollBundle: unrollBundle, includePeers: true, final: jm.unit.finalTarget(), multimodule: len(javaModuleUnits[jm.stmt]) > 1 || jm.unit.proto || jm.unit.fbs, fake: jm.unit.kind == juContrib && jm.data.fakeModule, peers: result.testDependencyModule.peers}
 	}
 
 	return result.testDependencyModule
@@ -100,7 +100,45 @@ func testDependencyOutput(result *ModuleEmitResult) VFS {
 	return 0
 }
 
-func sortTestDependencyArtifacts(artifacts []TestBuildDependency) []TestBuildDependency {
+func (ctx *GenCtx) runtimeTestDependencies(dir STR) []TestBuildDependency {
+	roots := ctx.testBuildDependencies(dir)
+
+	var artifacts []TestBuildDependency
+
+	ctx.testWalkEpoch++
+
+	var visit func(TestBuildDependency, bool)
+
+	visit = func(dependency TestBuildDependency, root bool) {
+		result := dependency.result
+
+		if result.testWalkEpoch == ctx.testWalkEpoch {
+			return
+		}
+
+		module := ctx.runtimeTestDependencyModule(dependency)
+
+		if root && module.multimodule && module.bundle && !module.final {
+			return
+		}
+
+		result.testWalkEpoch = ctx.testWalkEpoch
+
+		if (!root || !module.multimodule || module.final) && !module.fake && testDependencyOutput(result) != 0 {
+			artifacts = append(artifacts, dependency)
+		}
+
+		if module.bundle && module.includePeers {
+			for _, peer := range module.peers {
+				visit(peer, false)
+			}
+		}
+	}
+
+	for _, dependency := range roots {
+		visit(dependency, true)
+	}
+
 	if len(artifacts) > 1 {
 		type keyed struct {
 			build bool
@@ -136,6 +174,35 @@ func sortTestDependencyArtifacts(artifacts []TestBuildDependency) []TestBuildDep
 	return slices.CompactFunc(artifacts, func(a, b TestBuildDependency) bool {
 		return testDependencyOutput(a.result) == testDependencyOutput(b.result)
 	})
+}
+
+func (ctx *GenCtx) runtimeTestOutputDirs(dependency TestBuildDependency, dirs []string) []string {
+	result := dependency.result
+
+	if result.testWalkEpoch == ctx.testWalkEpoch {
+		return dirs
+	}
+
+	result.testWalkEpoch = ctx.testWalkEpoch
+
+	module := &result.testDependencyModule
+	sharedObject, unrollBundle := module.sharedObject, module.unrollBundle
+
+	if jm := result.java; jm != nil {
+		sharedObject, unrollBundle = testDependencyBundleRendering(jm.data.moduleType)
+	}
+
+	if output := testDependencyOutput(result); output != 0 && sharedObject {
+		return append(dirs, path.Dir(output.string()))
+	}
+
+	if unrollBundle {
+		for _, peer := range module.peers {
+			dirs = ctx.runtimeTestOutputDirs(peer, dirs)
+		}
+	}
+
+	return dirs
 }
 
 func (ctx *GenCtx) testDependencyMainRefs(project VFS) map[NodeRef]bool {

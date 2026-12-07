@@ -7,13 +7,12 @@ import (
 )
 
 var (
+	goCgoBaseCFlags    = []ANY{strW.any(), internStr("-pthread").any(), internStr("-fpic").any()}
 	goCgoCopyCmdHead   = []ANY{wrapccPython3STR.any(), copyFsToolsVFS.any(), strCopy.any()}
 	goCgo1ToolChunk    = []ANY{str3.any(), strGoCgoTool.any(), internStr("-objdir").any()}
 	goCgoImportStd     = []ANY{internStr("-import_runtime_cgo=false").any(), internStr("-import_syscall=false").any()}
 	goCgoImportDefault = []ANY{internStr("-import_runtime_cgo=true").any(), internStr("-import_syscall=true").any()}
 	goCgoExportExts    = []string{".c", ".cc", ".cpp", ".cxx", ".C"}
-	envCgoCFlagsValue  = internEnv("CGO_CFLAGS_VALUE")
-	envCgo2CFlagsValue = internEnv("CGO2_CFLAGS_VALUE")
 )
 
 var goCgo1Head = []ANY{
@@ -102,24 +101,20 @@ func goModuleUsesCgoC(d *ModuleData) bool {
 	})
 }
 
-func (d *ModuleData) collectCgoFlags(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
-	macro := platform.conf.alias(call.Raw)
-
-	if macro == nil {
-		return
+func goCgoCFlags(d *ModuleData) []ANY {
+	if len(d.cgoCflags) == 0 {
+		return goCgoBaseCFlags
 	}
 
-	// This configured body also calls the native CFLAGS macro. Nested
-	// calls use the native statement without applying the Go alias again.
-	platform.conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(name STR, args []ANY) {
-		var scratch [1]Stmt
+	out := make([]ANY, 0, len(goCgoBaseCFlags)+len(d.cgoCflags))
 
-		stmts := appendMacroCallStmts(scratch[:0], name, args, args, call.Line, func(format string, a ...any) {
-			throwFmt("%s: %s: "+format, append([]any{macro.file, name.string()}, a...)...)
-		})
+	out = append(out, goCgoBaseCFlags...)
 
-		collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
-	})
+	for _, f := range d.cgoCflags {
+		out = append(out, f)
+	}
+
+	return out
 }
 
 func (e *EmitContext) goCgoIncludeArgs() []ANY {
@@ -307,8 +302,7 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 	na.anys.commit(len(files))
 
 	inclArgs := e.goCgoIncludeArgs()
-	config := Environment{s: &e.frame.ifEnv}
-	cflags := na.anyList(configuredCompilerFlags(config.string(envCgoCFlagsValue), config)...)
+	cflagsStr := goCgoCFlags(e.d)
 	inputCap := 1 + len(files)
 
 	for _, f := range files {
@@ -376,13 +370,13 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 			goCgo1Head,
 			pathBlock[:k:k],
 			goCgo1ToolChunk,
-			na.anyList(build(dir).any(), strImportpath.any(), internStr(e.goPackageImportPath()).any()),
+			na.anyList(build(dir).any(), strImportpath.any(), internStr(e.goCgoImportPath()).any()),
 			goCgoImportPathFlags(instance.Platform.Go, dir),
 			na.anyList(str3.any()),
 			instance.Platform.TargetArgs,
 			instance.Platform.SysrootArgs,
 			inclArgs,
-			cflags,
+			cflagsStr,
 			srcsBlock,
 		), Env: env, Cwd: srcRootDirVFS.cwd()}),
 		Env: env, Inputs: na.rootInputList(inputs[:ni:ni]), KV: &goToolKV,
@@ -409,8 +403,14 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 	na.dirs.commit(nd)
 
 	parsed := ParsedIncludeSet{parsedIncludesLocal: includes[:nd:nd]}
-	cgo2Flags := configuredCompilerFlags(config.string(envCgo2CFlagsValue), config)
-	cgo2Spec := CompileSpec{CFlags: na.anyConcat(cflags, cgo2Flags)}
+	cgoCF := goCgoCFlags(d)
+	cgo2CF := na.anys.alloc(len(cgoCF) + 1)
+	cgo2N := copy(cgo2CF, cgoCF)
+
+	cgo2CF[cgo2N] = argWnoUnusedVariable.any()
+	na.anys.commit(cgo2N + 1)
+
+	cgo2Spec := CompileSpec{CFlags: cgo2CF[: cgo2N+1 : cgo2N+1]}
 
 	for _, f := range files {
 		e.register(GeneratedFileSpec{OutputPath: f.cgo1, ProducerRef: ref, ParsedIncludes: parsed})
@@ -426,6 +426,14 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 
 	e.enqueueSrc(SrcMeta{Source: exportC.any(), Prio: stmtPrioDefault})
 	e.enqueueSrc(SrcMeta{Source: gotypes.any(), Prio: stmtPrioDefault})
+}
+
+func (e *EmitContext) goCgoImportPath() string {
+	if dir := e.instance.Path.relString(); goPackageName(dir, e.d) != "main" {
+		return strings.TrimSuffix(e.instance.Platform.Go.importPath(dir), "/gotest")
+	}
+
+	return "main"
 }
 
 func (e *EmitContext) goCgoLinkOFlags() []ANY {
@@ -478,8 +486,7 @@ func (e *EmitContext) flushGoCgo2() {
 	na.vfs.commit(ko)
 
 	inclArgs := e.goCgoIncludeArgs()
-	config := Environment{s: &e.frame.ifEnv}
-	cflags := na.anyList(configuredCompilerFlags(config.string(envCgoCFlagsValue), config)...)
+	cflagsStr := goCgoCFlags(e.d)
 	linkOFlags := e.goCgoLinkOFlags()
 	linkOScripts := ctx.scripts[linkOScriptVFS.rel()]
 	inputs := na.vfs.alloc(len(linkOScripts) + 3 + ko + len(d.localLDFlags.Inputs))
@@ -534,7 +541,7 @@ func (e *EmitContext) flushGoCgo2() {
 				p.TargetArgs,
 				p.SysrootArgs,
 				inclArgs,
-				cflags,
+				cflagsStr,
 				na.anyList(mainC.any(), strC2.any(), strO.any(), mainO.any()),
 			), Env: goVcsEnv},
 			Cmd{CmdArgs: na.chunkList(

@@ -20,40 +20,35 @@ func bucketMix64BlockAVX2(p *VFS, n int) (sum, xr uint64)
 func bucketMix64BlockAVX512(p *VFS, n int) (sum, xr uint64)
 
 func bucketHashPlatform(elems []VFS) (sum, xr uint64) {
-	pos := 0
-
 	if len(elems) >= bucketHashSIMDMin {
 		if useBucketHashAVX512 {
 			k := len(elems) &^ 7
 
 			sum, xr = bucketMix64BlockAVX512(&elems[0], k)
 			elems = elems[k:]
-			pos = k
 		} else if useBucketHashAVX2 {
 			k := len(elems) &^ 3
 
 			sum, xr = bucketMix64BlockAVX2(&elems[0], k)
 			elems = elems[k:]
-			pos = k
 		}
 	}
 
 	var sum1, xor1 uint64
 
 	for len(elems) >= 2 {
-		z0 := mixBucketEntry(elems[0], pos)
-		z1 := mixBucketEntry(elems[1], pos+1)
+		z0 := mix64(uint64(elems[0]))
+		z1 := mix64(uint64(elems[1]))
 
 		sum += z0
 		sum1 += z1
 		xr ^= z0
 		xor1 ^= z1
 		elems = elems[2:]
-		pos += 2
 	}
 
-	for i, v := range elems {
-		z := mixBucketEntry(v, pos+i)
+	for _, v := range elems {
+		z := mix64(uint64(v))
 
 		sum += z
 		xr ^= z

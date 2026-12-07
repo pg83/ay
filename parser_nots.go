@@ -1,18 +1,34 @@
 package main
 
 import (
-	"iter"
+	"bytes"
+	"encoding/base64"
 	"maps"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/goccy/go-yaml"
+)
+
+var ()
+
+const (
+	notsERMPath   = "devtools/frontend_build_platform/erm/erm-packages.json"
+	notsTier0Path = "devtools/frontend_build_platform/nots/constants/src/tier0-settings.yaml"
 )
 
 type NotsPackage struct {
 	Path string
 	URI  string
+}
+
+type NotsLockfile struct {
+	Packages      []NotsPackage
+	RequiresBuild []string
+	NoHasAddons   []string
 }
 
 type ParsedJSON struct {
@@ -26,6 +42,36 @@ func (pm *IncludeParserManager) parsedJSON(rel string) ParsedJSON {
 
 func (pm *IncludeParserManager) parsedJSONID(key STR) ParsedJSON {
 	return fact(pm.fs, jsonFact, key)
+}
+
+func (pm *IncludeParserManager) usrvDeps(rel string) *UsrvDeps {
+	return pm.usrvDepsID(internStr(rel))
+}
+
+func (pm *IncludeParserManager) usrvDepsChecked(v VFS) (*UsrvDeps, string) {
+	if !pm.fs.isFileVFS(v) {
+		if pm.fs.isDir(srcRootRel, v.relString()) {
+			return nil, "IsADirectoryError(21, 'Is a directory')"
+		}
+
+		return nil, "FileNotFoundError(2, 'No such file or directory')"
+	}
+
+	if doc := fact(pm.fs, usrvFact, v.rel()); doc.err != "" {
+		return nil, doc.pyErr
+	} else {
+		return doc, ""
+	}
+}
+
+func (pm *IncludeParserManager) usrvDepsID(key STR) *UsrvDeps {
+	doc := fact(pm.fs, usrvFact, key)
+
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
+	}
+
+	return doc
 }
 
 func (pm *IncludeParserManager) notsJSON(rel string) map[string]any {
@@ -130,17 +176,28 @@ func notsVersionParts(s string) []int {
 	return out
 }
 
-func notsDefaultVersion(resource map[string]any, tool, metadataPath string) string {
-	version := notsString(resource["default"])
+func (pm *IncludeParserManager) notsVersion(tool, constraint string) string {
+	version, err := pm.notsSelectVersion(tool, constraint)
 
-	if version == "" {
-		throwFmt("nots: no default version for %s in %s", tool, metadataPath)
+	if err != "" {
+		throwFmt("nots: %s", err)
 	}
 
 	return version
 }
 
-func notsSelectVersion(resource map[string]any, tool, constraint string) (string, string) {
+func (pm *IncludeParserManager) notsSelectVersion(tool, constraint string) (string, string) {
+	resource := notsObject(pm.notsJSON(notsERMPath)[tool])
+	fallback := notsString(resource["default"])
+
+	if fallback == "" {
+		throwFmt("nots: no default version for %s in %s", tool, notsERMPath)
+	}
+
+	if constraint == "" {
+		return fallback, ""
+	}
+
 	original := "There is no allowed version to satisfy this range: '" + constraint + "'"
 	selected := ""
 
@@ -171,199 +228,335 @@ func notsSelectVersion(resource map[string]any, tool, constraint string) (string
 
 	slices.SortFunc(versions, func(a, b string) int { return slices.Compare(notsVersionParts(a), notsVersionParts(b)) })
 
-	return "", "Requested " + tool + " version range '" + constraint + "' could not be satisfied. \n" +
+	return fallback, "Requested " + tool + " version range '" + constraint + "' could not be satisfied. \n" +
 		"Please use a range that would include one of the following: " + strings.Join(versions, ", ") + ". \n" +
 		"For further details please visit the link: https://docs.yandex-team.ru/frontend-in-arcadia/_generated/toolchain \n" +
 		"Original error: " + original
 }
 
 type notsLockEntry struct {
-	name, tarball, integrity            STR
-	directory, requiresBuild, hasAddons bool
+	name, typ, tarball, integrity string
+	requiresBuild, hasAddons      bool
 }
 
-func (pm *IncludeParserManager) notsLockfile(rel string) LockDoc {
-	doc := fact(pm.fs, lockFact, internStr(rel))
+func (pm *IncludeParserManager) notsLockfile(rel string) *NotsLockfile {
+	key := internStr(rel)
 
-	if doc.err != "" {
-		throwFmt("%s: %s", rel, doc.err)
+	if v, ok := pm.cache.notsLocks.get(key); ok {
+		return v
 	}
 
-	return doc
+	doc := fact(pm.fs, lockFact, key)
+
+	if doc.err != "" {
+		throwFmt("%s", doc.err)
+	}
+
+	version, entries := doc.version, doc.entries
+
+	if version != "6.0" && version != "9.0" {
+		throwFmt("%s: unsupported lockfileVersion %q", rel, version)
+	}
+
+	result := &NotsLockfile{}
+	seen := make(map[string]bool)
+	registry := ""
+
+	for _, item := range entries {
+		name := item.name
+		res := struct{ Type, Tarball, Integrity string }{item.typ, item.tarball, item.integrity}
+
+		if item.requiresBuild {
+			result.RequiresBuild = append(result.RequiresBuild, name)
+
+			if !item.hasAddons {
+				result.NoHasAddons = append(result.NoHasAddons, name)
+			}
+		}
+
+		if res.Type == "directory" {
+			continue
+		}
+
+		tarball := res.Tarball
+
+		if tarball == "" {
+			id, _, _ := strings.Cut(strings.TrimLeft(name, "/"), "(")
+			pos := strings.LastIndexByte(id, '@')
+
+			if pos <= 0 || !notsPackageKeyValid(id[:pos]) || !notsPackageVersionValid(id[pos+1:]) {
+				throwFmt("%s: cannot infer tarball URL from %q", rel, name)
+			}
+
+			if registry == "" {
+				registry = notsString(notsObject(notsObject(pm.notsYAML(notsTier0Path)["pnpm"])["defaults"])["registry"])
+			}
+
+			tarball = strings.TrimRight(registry, "/") + "/" + strings.ReplaceAll(id[:pos], "/", "%2f") + "/-/" + path.Base(id[:pos]) + "-" + id[pos+1:] + ".tgz"
+		}
+
+		tarball, _, _ = strings.Cut(tarball, "?")
+
+		if strings.HasPrefix(tarball, "file:") {
+			throwFmt("%s: tarball cannot point to a file: %s", rel, tarball)
+		}
+
+		if (strings.HasPrefix(tarball, "https://") || strings.HasPrefix(tarball, "http://")) && !strings.HasPrefix(tarball, "https://npm.yandex-team.ru/") && !strings.HasPrefix(tarball, "http://npm.yandex-team.ru/") {
+			throwFmt("%s: tarball must use npm.yandex-team.ru: %s", rel, tarball)
+		}
+
+		algo, hash, found := strings.Cut(res.Integrity, "-")
+
+		if !found || algo != "sha1" && algo != "sha512" {
+			throwFmt("%s: invalid integrity %q", rel, res.Integrity)
+		}
+
+		throw2(base64.StdEncoding.DecodeString(hash))
+
+		u := throw2(url.Parse(tarball))
+		filename := path.Base(u.Path)
+		packageEnd := strings.LastIndex(u.Path, "/-/")
+		local := ""
+
+		if packageEnd >= 0 {
+			packagePath := u.Path[:packageEnd]
+			parts := strings.Split(strings.TrimRight(packagePath, "/"), "/")
+
+			local = parts[len(parts)-1]
+
+			if len(parts) > 1 && strings.HasPrefix(parts[len(parts)-2], "@") {
+				local = parts[len(parts)-2] + "/" + local
+			}
+
+			local += "/-/" + filename
+		} else {
+			parts := strings.Split(u.Path, "/")
+
+			local = strings.Join(parts[max(0, len(parts)-3):], "/")
+		}
+
+		rawPath := u.EscapedPath()
+
+		if sep := strings.LastIndex(rawPath, "/-/"); sep >= 0 && strings.Contains(rawPath[sep+3:], "/") {
+			u.RawPath = rawPath[:sep+3] + path.Base(rawPath)
+			u.Path = throw2(url.PathUnescape(u.RawPath))
+
+			tarball = u.String()
+		}
+
+		if !strings.HasPrefix(tarball, "https://") && !strings.HasPrefix(tarball, "http://") {
+			tarball = "https://npm.yandex-team.ru/" + tarball
+		}
+
+		if !seen[local] {
+			result.Packages = append(result.Packages, NotsPackage{Path: local, URI: tarball + "#integrity=" + res.Integrity})
+			seen[local] = true
+		}
+	}
+
+	pm.cache.notsLocks.put(key, result)
+
+	return result
 }
 
-func (pm *IncludeParserManager) notsTarballs(rel string, policy VFS, platform notsTarballPlatform, supported any) iter.Seq[NotsPackage] {
-	return func(yield func(NotsPackage) bool) {
-		doc := pm.notsLockfile(rel)
-		pm.validateNotsLockfileVersion(rel, doc.header)
-		if doc.packageCount == 0 {
-			return
+func notsLockfileDecode(data []byte) (string, []notsLockEntry) {
+	var doc struct {
+		Version  string        `yaml:"lockfileVersion"`
+		Packages yaml.MapSlice `yaml:"packages"`
+	}
+	throw(yaml.Unmarshal(data, &doc))
+
+	entries := make([]notsLockEntry, 0, len(doc.Packages))
+
+	for _, item := range doc.Packages {
+		meta := notsObject(item.Value)
+		resolution := notsObject(meta["resolution"])
+		requiresBuild, _ := meta["requiresBuild"].(bool)
+		_, hasAddons := meta["hasAddons"]
+
+		entries = append(entries, notsLockEntry{
+			name: notsString(item.Key), typ: notsString(resolution["type"]),
+			tarball: notsString(resolution["tarball"]), integrity: notsString(resolution["integrity"]),
+			requiresBuild: requiresBuild, hasAddons: hasAddons,
+		})
+	}
+
+	return doc.Version, entries
+}
+
+func notsLockfileScan(data []byte) (string, []notsLockEntry, bool) {
+	version := ""
+	entries := []notsLockEntry(nil)
+	inPackages := false
+
+	for len(data) != 0 {
+		line := data
+		next := []byte(nil)
+
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line, next = data[:i], data[i+1:]
 		}
-		registryOnly := pm.notsLockfileContract().registryOnly
-		var optional map[string]notsPlatformConstraints
-		if platform[0] != "" {
-			optional = doc.optionalConstraints()
+
+		data = next
+		line = bytes.TrimRight(line, " \r")
+
+		if len(line) == 0 {
+			continue
 		}
-		seen := make(map[string]bool)
-		var registry string
-		for entry := range doc.entries {
-			name := entry.name.string()
-			if entry.directory || !notsSupportsPlatform(optional, name, platform, supported) {
+
+		if line[0] != ' ' {
+			inPackages = false
+
+			if rest, found := bytes.CutPrefix(line, []byte("lockfileVersion:")); found {
+				value, ok := notsLockScalar(bytes.TrimSpace(rest))
+
+				if !ok {
+					return "", nil, false
+				}
+
+				version = value
+			} else if string(line) == "packages:" {
+				inPackages = true
+			} else if !notsLockTopKey(line) {
+				return "", nil, false
+			}
+
+			continue
+		}
+
+		if !inPackages {
+			continue
+		}
+
+		if bytes.HasPrefix(line, []byte("    ")) {
+			if len(entries) == 0 {
 				continue
 			}
 
-			var pkg NotsPackage
-			if !registryOnly && !entry.tarball.isEmpty() {
-				pkg = pm.notsLegacyTarball(rel, entry.tarball)
-			} else {
-				id := name
-				if doc.header.version == "6.0" {
-					id = strings.TrimPrefix(id, "/")
+			entry := &entries[len(entries)-1]
+
+			switch {
+			case bytes.HasPrefix(line, []byte("    resolution:")):
+				if !notsLockResolution(entry, bytes.TrimSpace(line[len("    resolution:"):])) {
+					return "", nil, false
+				}
+			case bytes.HasPrefix(line, []byte("    requiresBuild:")):
+				value, ok := notsLockScalar(bytes.TrimSpace(line[len("    requiresBuild:"):]))
+
+				if !ok || value != "true" && value != "false" {
+					return "", nil, false
 				}
 
-				id = notsPackageID(id)
-				pos := strings.LastIndexByte(id, '@')
-				if pos <= 0 || !notsPackageKeyValid(id[:pos]) || !notsPackageVersionValid(id[pos+1:]) {
-					throwFmt("%s: cannot infer tarball URL from package key %q", rel, name)
-				}
-
-				if registry == "" {
-					if policy == 0 || !policy.isSource() {
-						throwFmt("nots: T0_SETTINGS_PATH must name a source file to resolve registry tarballs")
-					}
-					defaults := notsObject(notsObject(pm.notsYAML(policy.relString())["pnpm"])["defaults"])
-					registry = strings.TrimRight(notsString(defaults["registry"]), "/") + "/"
-				}
-
-				name := id[:pos]
-				filename := path.Base(name) + "-" + id[pos+1:] + ".tgz"
-				pkg.Path = name + "/-/" + filename
-				pkg.URI = registry + strings.ReplaceAll(name, "/", "%2f") + "/-/" + filename
+				entry.requiresBuild = value == "true"
+			case bytes.HasPrefix(line, []byte("    hasAddons:")):
+				entry.hasAddons = true
 			}
 
-			integrity := entry.integrity.string()
-			notsValidateIntegrity(rel, integrity)
-			if !seen[pkg.Path] {
-				seen[pkg.Path] = true
-				pkg.URI += "#integrity=" + integrity
-				if !yield(pkg) {
-					return
-				}
-			}
+			continue
 		}
+
+		if !bytes.HasPrefix(line, []byte("  ")) || line[2] == ' ' || line[len(line)-1] != ':' {
+			return "", nil, false
+		}
+
+		name, ok := notsLockScalar(line[2 : len(line)-1])
+
+		if !ok {
+			return "", nil, false
+		}
+
+		entries = append(entries, notsLockEntry{name: name})
 	}
+
+	return version, entries, true
 }
 
-func notsPackageID(snapshot string) string {
-	id, _, _ := strings.Cut(snapshot, "(")
-	return id
-}
-
-func notsValidateIntegrity(rel, integrity string) {
-	algo, hash, found := strings.Cut(integrity, "-")
-	if !found || algo != "sha1" && algo != "sha512" || !notsBase64Valid(hash) {
-		throwFmt("%s: invalid integrity %q", rel, integrity)
-	}
-}
-
-var notsBase64Digits = func() [256]bool {
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	var digits [256]bool
-	for i := range len(alphabet) {
-		digits[alphabet[i]] = true
-	}
-	return digits
-}()
-
-// Match base64.b64decode's permissive mode without allocating decoded bytes.
-func notsBase64Valid(hash string) bool {
-	i := 0
-	for i < len(hash) && notsBase64Digits[hash[i]] {
-		i++
+func notsLockResolution(entry *notsLockEntry, flow []byte) bool {
+	if len(flow) < 2 || flow[0] != '{' || flow[len(flow)-1] != '}' {
+		return false
 	}
 
-	// Only the suffix starting at the first non-alphabet byte can affect padding.
-	position, padding := i%4, 0
-	for ; i < len(hash); i++ {
-		b := hash[i]
-		switch {
-		case notsBase64Digits[b]:
-			position = (position + 1) % 4
-			padding = 0
-		case b == '=':
-			padding++
-		case b >= 128:
+	for item := range bytes.SplitSeq(flow[1:len(flow)-1], []byte(",")) {
+		item = bytes.TrimSpace(item)
+
+		if len(item) == 0 {
+			continue
+		}
+
+		k, v, found := bytes.Cut(item, []byte(":"))
+
+		if !found {
+			return false
+		}
+
+		value, ok := notsLockScalar(bytes.TrimSpace(v))
+
+		if !ok || strings.ContainsAny(value, "{}[]") {
+			return false
+		}
+
+		switch string(bytes.TrimSpace(k)) {
+		case "integrity":
+			entry.integrity = value
+		case "tarball":
+			entry.tarball = value
+		case "type":
+			entry.typ = value
+		case "directory", "commit", "repo", "path":
+		default:
 			return false
 		}
 	}
-	return position == 0 || position >= 2 && position+padding >= 4
+
+	return true
 }
 
-const notsLegacyURLCacheSize = 1 << 12
-
-type notsLegacyURL struct {
-	key STR
-	pkg NotsPackage
-}
-
-func (pm *IncludeParserManager) notsLegacyTarball(rel string, tarball STR) NotsPackage {
-	if pm.notsLegacyURLs == nil {
-		pm.notsLegacyURLs = new([notsLegacyURLCacheSize]notsLegacyURL)
+func notsLockScalar(s []byte) (string, bool) {
+	if len(s) == 0 {
+		return "", true
 	}
 
-	cached := &pm.notsLegacyURLs[uint32(tarball)&(notsLegacyURLCacheSize-1)]
-	if cached.key != tarball {
-		// Cache successful parses by URL, so errors retain the current lockfile's path.
-		pkg := parseNotsLegacyTarball(rel, tarball.string())
-		*cached = notsLegacyURL{key: tarball, pkg: pkg}
-	}
-	return cached.pkg
-}
-
-func parseNotsLegacyTarball(rel, tarball string) NotsPackage {
-	tarball, _, _ = strings.Cut(tarball, "?")
-	if strings.HasPrefix(tarball, "file:") {
-		throwFmt("%s: tarball cannot point to a file: %s", rel, tarball)
-	}
-
-	absolute := strings.HasPrefix(tarball, "https://") || strings.HasPrefix(tarball, "http://")
-	if absolute && !strings.HasPrefix(tarball, "https://npm.yandex-team.ru/") && !strings.HasPrefix(tarball, "http://npm.yandex-team.ru/") {
-		throwFmt("%s: tarball can only point to npm.yandex-team.ru, got %s", rel, tarball)
-	}
-
-	u := throw2(url.Parse(tarball))
-	filename := path.Base(u.Path)
-	packageEnd := strings.LastIndex(u.Path, "/-/")
-	local := ""
-
-	if packageEnd >= 0 {
-		packagePath := u.Path[:packageEnd]
-		parts := strings.Split(strings.TrimRight(packagePath, "/"), "/")
-
-		local = parts[len(parts)-1]
-
-		if len(parts) > 1 && strings.HasPrefix(parts[len(parts)-2], "@") {
-			local = parts[len(parts)-2] + "/" + local
+	if s[0] == '\'' {
+		if len(s) < 2 || s[len(s)-1] != '\'' {
+			return "", false
 		}
 
-		local += "/-/" + filename
-	} else {
-		parts := strings.Split(u.Path, "/")
+		body := s[1 : len(s)-1]
 
-		local = strings.Join(parts[max(0, len(parts)-3):], "/")
+		if bytes.IndexByte(body, '\'') < 0 {
+			return string(body), true
+		}
+
+		if bytes.Contains(bytes.ReplaceAll(body, []byte("''"), nil), []byte("'")) {
+			return "", false
+		}
+
+		return string(bytes.ReplaceAll(body, []byte("''"), []byte("'"))), true
 	}
 
-	rawPath := u.EscapedPath()
-
-	if sep := strings.LastIndex(rawPath, "/-/"); sep >= 0 && strings.Contains(rawPath[sep+3:], "/") {
-		u.RawPath = rawPath[:sep+3] + path.Base(rawPath)
-		u.Path = throw2(url.PathUnescape(u.RawPath))
-
-		tarball = u.String()
+	if s[0] == '"' || s[0] == '|' || s[0] == '>' || s[0] == '&' || s[0] == '*' || s[0] == '!' || s[0] == '%' || s[0] == '@' || s[0] == '`' || bytes.Contains(s, []byte(" #")) {
+		return "", false
 	}
 
-	if !absolute {
-		tarball = "https://npm.yandex-team.ru/" + tarball
+	return string(s), true
+}
+
+func notsLockTopKey(line []byte) bool {
+	colon := bytes.IndexByte(line, ':')
+
+	if colon <= 0 || !isLockKeyByte(line[0]) || line[0] >= '0' && line[0] <= '9' {
+		return false
 	}
-	return NotsPackage{Path: local, URI: tarball}
+
+	for _, b := range line[1:colon] {
+		if !isLockKeyByte(b) && b != '-' && b != '.' {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isLockKeyByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }

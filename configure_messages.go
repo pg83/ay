@@ -20,7 +20,7 @@ var (
 	testSizeTimeouts     = map[string]int{"small": 60, "medium": 600, "large": 3600}
 	protoModelKeywords   = []string{"FILE", "OUTPUT_INCLUDES", "PROTODESC", "PROTODESC_NAME"}
 	usrvProtoKeywords    = []string{"FILE", "FILES", "IMPORTS", "OPTS_FILE", "ORIGINS", "OUTPUT_INCLUDES", "PROTODESC", "PROTODESC_NAME"}
-	libraryModuleTypes   = map[TOK]bool{tokLibrary: true, tokPy3Library: true, tokGoLibrary: true, tokProtoLibrary: true, tokYqlInternalizedLibrary: true}
+	libraryModuleTypes   = map[TOK]bool{tokLibrary: true, tokPy3Library: true, tokGoLibrary: true, tokProtoLibrary: true}
 	tsColors             = strings.NewReplacer("{COLORS.red}", tsRed, "{COLORS.green}", tsGreen, "{COLORS.yellow}", tsYell, "{COLORS.cyan}", tsCyan, "{COLORS.reset}", tsReset)
 )
 
@@ -229,18 +229,12 @@ func (e *EmitContext) declaredPeer(peer VFS) bool {
 	ctx, where := e.ctx, makeFileWhere(e.instance.Path.relString())
 
 	if !peerYaMakeExists(ctx.fs, peer) {
-		kind := ctx.missingDirectory(peer.rel())
-
-		if present, isDir := ctx.fs.existsID(srcRootRel, peer.rel()); present && !isDir {
-			kind = "non-directory "
-		}
-
-		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to " + kind + "[[imp]]$S/" + peer.relString() + "[[rst]]"})
+		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to " + ctx.missingDirectory(peer.rel()) + "[[imp]]$S/" + peer.relString() + "[[rst]]"})
 
 		return false
 	}
 
-	if ctx.dirDeclaration(peer, e.instance.Platform) == nil {
+	if ctx.moduleNameVFS(peer) == 0 {
 		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "No modules for [[alt1]]PEERDIR[[rst]] in [[imp]]$S/" + peer.relString() + "[[rst]]"})
 
 		return false
@@ -821,26 +815,26 @@ type pyJSONScanner struct {
 	pos int
 }
 
-func pyJSONErrorMessage(data []byte) string {
+func pyJSONDecodeError(data []byte) string {
 	p := &pyJSONScanner{s: []rune(string(data))}
 
 	if len(p.s) > 0 && p.s[0] == '\ufeff' {
-		return p.message("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
+		return p.repr("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
 	}
 
 	end, ok := p.value(p.ws(0))
 
 	switch {
 	case !ok:
-		return p.message(p.msg, p.pos)
+		return p.repr(p.msg, p.pos)
 	case p.ws(end) != len(p.s):
-		return p.message("Extra data", p.ws(end))
+		return p.repr("Extra data", p.ws(end))
 	}
 
 	return ""
 }
 
-func (p *pyJSONScanner) message(msg string, pos int) string {
+func (p *pyJSONScanner) repr(msg string, pos int) string {
 	line, col := 1, pos+1
 
 	for i, r := range p.s[:pos] {
@@ -849,7 +843,7 @@ func (p *pyJSONScanner) message(msg string, pos int) string {
 		}
 	}
 
-	return fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)
+	return "JSONDecodeError(" + pyRepr(fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)) + ")"
 }
 
 func (p *pyJSONScanner) fail(msg string, pos int) (int, bool) {
@@ -1362,6 +1356,18 @@ func contribCreditsMissing(modulePath string, args []string, env Environment) bo
 	}
 
 	return false
+}
+
+func aiReferenceMissing(fs *Tree, args []string) []string {
+	var missing []string
+
+	for _, arg := range args {
+		if present, _ := fs.exists(srcRootRel, path.Clean(arg)); strings.HasPrefix(arg, "/") || !present {
+			missing = append(missing, arg)
+		}
+	}
+
+	return missing
 }
 
 func clangWarningsErrors(args []ANY) []string {

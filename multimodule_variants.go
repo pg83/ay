@@ -3,7 +3,6 @@ package main
 import (
 	"maps"
 	"slices"
-	"strings"
 )
 
 var (
@@ -81,10 +80,6 @@ func multimoduleOwner(stmt *ModuleStmt) STR {
 		return strProtoSchema
 	}
 
-	if stmt.confName != 0 {
-		return stmt.confName
-	}
-
 	return stmt.Name.str()
 }
 
@@ -142,177 +137,6 @@ func applyMultimoduleVariantTags(v UnknownStmt, d *ModuleData) {
 	}
 }
 
-func (ctx *GenCtx) selectPythonProgramVariants(instance ModuleInstance, d *ModuleData, variants []confPeerVariant) uint16 {
-	owner := tokPy3Program.str()
-	shapes := multimoduleShapes[owner]
-	platform := instance.Platform
-
-	var selected uint16
-	var excluded []string
-	first := true
-
-	for _, variant := range variants {
-		shape, ok := shapes[variant.sub]
-
-		if !ok {
-			continue
-		}
-
-		if first {
-			first = false
-
-			// Tag directives take effect during the first configured variant's parse.
-			if instance.Kind != shape.kind {
-				instance.Kind, instance.Language = shape.kind, shape.language
-
-				return genSiblingModule(ctx, instance).ModuleVariants
-			}
-
-			excluded = strings.Fields(platform.ifEnv.string(envExcludeSubmodules))
-		}
-
-		if !configuredVariantEnabled(d, platform.conf.module(owner, variant.sub.string()), excluded) {
-			continue
-		}
-
-		selected |= 1 << shape.kind
-	}
-
-	return selected
-}
-
-func configuredVariantEnabled(d *ModuleData, module *confModule, excluded []string) bool {
-	tags := protoVariantTags{selected: d.excludeTags, only: d.onlyTags}
-	return tags.enabled(module, excluded)
-}
-
-func (c *Conf) variantInstance(instance ModuleInstance, owner STR, variant confPeerVariant, index int) (ModuleInstance, bool) {
-	if shape, ok := multimoduleShapes[owner][variant.sub]; ok {
-		instance.Kind, instance.Language, instance.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
-		instance.configuredVariant = 0
-		return instance, true
-	}
-	if owner != tokProtoLibrary.str() && owner != strProtoSchema {
-		return instance, false
-	}
-
-	// An extension of the configured native proto template uses the same
-	// source and archive machinery, with its own module bindings and identity.
-	native := c.module(owner, multimoduleSub(owner, KindLib, LangCPP, false).string())
-	module := c.module(owner, variant.sub.string())
-	if native != nil && native.parent != 0 && module.isStaticLibrary() {
-		for base := module; base != nil && base.parent != 0 && base.parent != base.name; base = c.module(base.parent, "") {
-			if base.parent == native.parent {
-				instance.Kind, instance.Language = KindLib, LangCPP
-				instance.configuredVariant = uint16(index + 1)
-				return instance, true
-			}
-		}
-	}
-
-	return instance, false
-}
-
-func (instance ModuleInstance) configuredSubmodule(owner STR) *confModule {
-	variant := instance.Platform.conf.peerVariants(owner)[instance.configuredVariant-1]
-	return instance.Platform.conf.module(owner, variant.sub.string())
-}
-
-type protoVariantTags struct {
-	selected map[STR]bool
-	only     bool
-}
-
-var defaultProtoTags protoVariantTags
-
-func (s *protoVariantTags) enabled(module *confModule, excluded []string) bool {
-	omitted, specified := s.selected[module.sub]
-	return !omitted && !slices.Contains(excluded, module.sub.string()) &&
-		(specified || !s.only && module.ownAttrs&moduleOmitIncludeTag == 0)
-}
-
-func (dir *DirEvaluation) storeProtoTags(data *ModuleData) {
-	dir.protoTags = &defaultProtoTags
-	if data.onlyTags || len(data.excludeTags) != 0 {
-		dir.protoTags = &protoVariantTags{selected: maps.Clone(data.excludeTags), only: data.onlyTags}
-	}
-}
-
-func (ctx *GenCtx) configuredProtoTags(instance ModuleInstance, declaration *ModuleStmt) *protoVariantTags {
-	dir := ctx.dirEntry(instance.Path, instance.Platform)
-	if dir.protoTags != nil {
-		return dir.protoTags
-	}
-
-	conf := instance.Platform.conf
-	owner := multimoduleOwner(declaration)
-	first := conf.peerVariants(owner)[0]
-	seed, ok := conf.variantInstance(instance, owner, first, 0)
-	if !ok {
-		return &defaultProtoTags
-	}
-
-	frame := ctx.pushFrame()
-	defer ctx.popFrame()
-	frame.entry = moduleEntry{instance: seed, dir: dir, declaration: declaration, declared: true, discovering: true}
-	env := buildIfEnvInto(&frame.ifEnv, seed)
-	data := collectModuleInto(ctx, seed, moduleStmts(ctx, instance.Path.relString()), env, func(Warn) {}, &frame.d, nil)
-	if dir.protoTags == nil {
-		dir.storeProtoTags(data)
-	}
-
-	return dir.protoTags
-}
-
-func (ctx *GenCtx) protoVariantEnabled(instance ModuleInstance, declaration *ModuleStmt, data *ModuleData) bool {
-	owner := multimoduleOwner(declaration)
-	conf := instance.Platform.conf
-	if len(conf.peerVariants(owner)) == 0 {
-		return true
-	}
-
-	module := conf.module(owner, multimoduleSub(owner, instance.Kind, instance.Language, false).string())
-	if instance.configuredVariant != 0 {
-		module = instance.configuredSubmodule(owner)
-	}
-	if module == nil || module.sub == 0 {
-		return false
-	}
-
-	tags := ctx.configuredProtoTags(instance, declaration)
-	if data != nil {
-		data.onlyTags = tags.only
-		clear(data.excludeTags)
-		if data.excludeTags == nil && len(tags.selected) != 0 {
-			data.excludeTags = make(map[STR]bool, len(tags.selected))
-		}
-		maps.Copy(data.excludeTags, tags.selected)
-	}
-	return tags.enabled(module, strings.Fields(instance.Platform.ifEnv.string(envExcludeSubmodules)))
-}
-
-func (ctx *GenCtx) protoDependencyInstances(instance ModuleInstance, declaration *ModuleStmt) []ModuleInstance {
-	owner := multimoduleOwner(declaration)
-	conf := instance.Platform.conf
-	variants := conf.peerVariants(owner)
-	if len(variants) == 0 {
-		return nil
-	}
-
-	tags := ctx.configuredProtoTags(instance, declaration)
-	excluded := strings.Fields(instance.Platform.ifEnv.string(envExcludeSubmodules))
-	var instances []ModuleInstance
-	for i, variant := range variants {
-		if !tags.enabled(conf.module(owner, variant.sub.string()), excluded) {
-			continue
-		}
-		if candidate, ok := conf.variantInstance(instance, owner, variant, i); ok {
-			instances = append(instances, candidate)
-		}
-	}
-	return instances
-}
-
 func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint16, demand ModuleDemand) []*ModuleEmitResult {
 	var results []*ModuleEmitResult
 	var instances []ModuleInstance
@@ -338,17 +162,6 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 			instance.YqlCurrent = current
 			instances = append(instances, instance)
 		}
-	}
-
-	if target.Declaration != nil && target.Declaration.Name == tokPy3Program {
-		if variants&(1<<KindLib) != 0 {
-			instance := ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration)
-
-			instance.Kind = KindLib
-			instances = append(instances, instance)
-		}
-
-		variants = 0
 	}
 
 	for _, language := range []Language{LangJava, LangPy, LangPy2, LangGo, LangDescProto, LangDocsProto, LangTS, LangRosBindings, LangPackage} {
@@ -378,8 +191,12 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 
 			ctx.emit.result(ref)
 		} else {
-			ctx.emitStartModuleResults(instance, result)
+			for _, ref := range ctx.moduleResultRefs(instance, result) {
+				ctx.emit.result(ref)
+			}
 		}
+
+		ctx.emitGlobalResults(result)
 
 		results = append(results, result)
 	}

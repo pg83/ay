@@ -70,38 +70,13 @@ func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 	srcRel := e.moduleSourceRel(src)
 	srcVFS := e.sourceForEmission(meta)
 	hdr, cpp := swigWrapOutputs(instance.Path.relString(), srcRel)
-	var hdrFlags, cppFlags actionOutputFlags
-
-	if command := instance.Platform.conf.program.commands["_SRC:swg"]; command != nil && command.cmd != "" {
-		cppFlags = outputUndeclared
-		source := [...]ANY{internAny(srcRel)}
-		locals := [...]confMacroBinding{nativeCommandLocal("SRC", source[:])}
-
-		e.visitConfiguredOutputs(command, locals[:], func(output VFS, declared macroFlags) {
-			switch output {
-			case hdr:
-				hdrFlags |= actionOutputModifiers(declared)
-			case cpp:
-				cppFlags = cppFlags&^outputUndeclared | actionOutputModifiers(declared)
-			}
-		})
-
-		// The jar variant also lists the interface in SRCS, but its command
-		// produces Java sources. Only a declared wrapper can enter the C++ queue.
-		if cppFlags&outputUndeclared != 0 {
-			return
-		}
-	}
-
 	swigRef, swigBin := e.tool(argContribToolsSwig)
 	swRef := ctx.emit.reserve()
 	include := d.cc.SwigInclude
 	python3 := d.tc.Python3
 
-	if cppFlags.queued() && cppFlags&outputNoAuto == 0 {
-		meta.Source = cpp.any()
-		e.enqueueSrc(meta)
-	}
+	meta.Source = cpp.any()
+	e.enqueueSrc(meta)
 
 	var hdrInfo, cppInfo *GeneratedFileInfo
 
@@ -148,7 +123,6 @@ func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 		OutputPath:    hdr,
 		ProducerRef:   swRef,
 		GeneratorRefs: na.refList(swigRef),
-		OutputFlags:   hdrFlags,
 		OnUse:         pending,
 	})
 
@@ -157,7 +131,6 @@ func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 		ProducerRef:     swRef,
 		ProducerMainOut: hdr,
 		GeneratorRefs:   na.refList(swigRef),
-		OutputFlags:     cppFlags,
 		OnUse:           pending,
 	})
 }

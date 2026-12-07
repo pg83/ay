@@ -63,32 +63,18 @@ func (e *EmitContext) emitFromArchive(stmt FromArchiveEntry) {
 	for i, out := range outputs {
 		e.scanner.inheritInducedIncludes(out, induced, nil)
 
-		var flags actionOutputFlags
-		if i >= len(stmt.OUTFiles) {
-			flags = outputNoAuto
-		}
-		info := e.register(GeneratedFileSpec{
+		e.register(GeneratedFileSpec{
 			OutputPath: out, ProducerRef: ref, OnUse: pending,
 			ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: parsed},
 			ProducerMainOut: outputs[0],
-			OutputFlags:     flags,
 		})
 
-		e.collectExtractionOutput(info)
-	}
-}
-
-func (e *EmitContext) collectExtractionOutput(info *GeneratedFileInfo) {
-	if info.OutputFlags&outputNoAuto != 0 {
-		return
-	}
-
-	out := info.OutputPath
-	rel := out.relString()
-
-	if !e.archiveInputExts.declared() && extIsArchiveMember(rel) && !e.producersOnly() {
-		e.collectObj(info.ProducerRef, out, SrcMeta{Prio: stmtPrioDefault})
-	} else if isNativeSourceExt(rel) || isCodegenProducingSrc(rel) {
-		e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault, Auto: true})
+		if i < len(stmt.OUTFiles) {
+			if extIsArchiveMember(out.relString()) && !e.producersOnly() {
+				e.collectObj(ref, out, SrcMeta{Prio: stmtPrioDefault})
+			} else if isNativeSourceExt(out.relString()) || isCodegenProducingSrc(out.relString()) {
+				e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault, Auto: true})
+			}
+		}
 	}
 }

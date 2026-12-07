@@ -40,8 +40,6 @@ var tokName = [...]STR{
 	tokUdfBase:                              internStr("UDF_BASE"),
 	tokYqlPythonUdf:                         internStr("YQL_PYTHON_UDF"),
 	tokYqlPython3Udf:                        internStr("YQL_PYTHON3_UDF"),
-	tokPrebuiltYqlPythonUdf:                 internStr("PREBUILT_YQL_PYTHON_UDF"),
-	tokPrebuiltYqlPython3Udf:                internStr("PREBUILT_YQL_PYTHON3_UDF"),
 	tokRegisterYqlPythonUdf:                 internStr("REGISTER_YQL_PYTHON_UDF"),
 	tokUdfNoProbe:                           internStr("UDF_NO_PROBE"),
 
@@ -143,8 +141,6 @@ var tokName = [...]STR{
 	tokYqlStableAbiVersion:         strYqlStableAbiVersion,
 	tokYqlCurrentAbiVersion:        internStr("YQL_CURRENT_ABI_VERSION"),
 	tokYqlPrebuiltProgram:          internStr("YQL_PREBUILT_PROGRAM"),
-	tokYqlInternalizedLibrary:      internStr("YQL_INTERNALIZED_LIBRARY"),
-	tokYqlInternalizedLibraryFat:   internStr("YQL_INTERNALIZED_LIBRARY_FAT"),
 	tokYqlLibrary:                  internStr("YQL_LIBRARY"),
 	tokUsrvGenProtoStructs:         internStr("USRV_GEN_PROTO_STRUCTS"),
 	tokUsrvGenGrpcServiceV2:        internStr("USRV_GEN_GRPC_SERVICE_V2"),
@@ -298,7 +294,6 @@ var tokName = [...]STR{
 	tokOwner:                                    internStr("OWNER"),
 	tokPackage:                                  kwPACKAGE,
 	tokPrebuiltProgram:                          internStr("PREBUILT_PROGRAM"),
-	tokNotsBundleRunner:                         internStr("NOTS_BUNDLE_RUNNER"),
 	tokPrimaryOutput:                            internStr("PRIMARY_OUTPUT"),
 	tokProgram:                                  kwPROGRAM,
 	tokProtocFatalWarnings:                      kwPROTOC_FATAL_WARNINGS,
@@ -382,7 +377,7 @@ var tokName = [...]STR{
 	tokDockerImage:                              kwDOCKER_IMAGE,
 	tokSdcUnion:                                 internStr("SDC_UNION"),
 	tokSdcInstall:                               internStr("SDC_INSTALL"),
-	tokYaToolsConfPlugin:                        internStr("_YA_TOOLS_CONF"),
+	tokYaToolsConf:                              internStr("YA_TOOLS_CONF"),
 	tokLinkerScript:                             internStr("LINKER_SCRIPT"),
 	tokSdcResourceInfo:                          internStr("SDC_RESOURCE_INFO"),
 	tokSdcSbResourceInfo:                        internStr("SDC_SB_RESOURCE_INFO"),
@@ -509,7 +504,6 @@ var tokName = [...]STR{
 	tokGlob:                           strGlob,
 	tokLateGlob:                       strLateGlob,
 	tokAddCustomExplicitLinterCheck:   internStr("_ADD_CUSTOM_EXPLICIT_LINTER_CHECK"),
-	tokAddCppLinterCheck:              internStr("_ADD_CPP_LINTER_CHECK"),
 	tokCompileNlg:                     internStr("COMPILE_NLG"),
 	tokAllGoTestSrcs:                  internStr("ALL_GO_TEST_SRCS"),
 }
@@ -799,7 +793,7 @@ const (
 	tokDockerImage
 	tokSdcUnion
 	tokSdcInstall
-	tokYaToolsConfPlugin
+	tokYaToolsConf
 	tokLinkerScript
 	tokSdcResourceInfo
 	tokSdcSbResourceInfo
@@ -1036,12 +1030,6 @@ const (
 	tokPartitionedRecurseForTests
 	tokPartitionedRecurseRootRelative
 	tokPyProgramPlugin
-	tokNotsBundleRunner
-	tokAddCppLinterCheck
-	tokPrebuiltYqlPythonUdf
-	tokPrebuiltYqlPython3Udf
-	tokYqlInternalizedLibrary
-	tokYqlInternalizedLibraryFat
 )
 
 type TOK uint16

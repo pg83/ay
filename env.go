@@ -101,8 +101,11 @@ func (s *EnvStore) settle(e ENV) {
 
 			ranges := s.textInputs[e]
 
-			// A joined value can start with a rooted path and contain several arguments.
-			Environment{s: s}.setStrID(e, internBytes(buf))
+			if text := bytesString(buf); vfsHasPrefix(text) {
+				Environment{s: s}.setVFS(e, intern(text))
+			} else {
+				Environment{s: s}.setStrID(e, internBytes(buf))
+			}
 
 			if ranges != nil {
 				s.textInputs[e] = ranges
@@ -164,7 +167,7 @@ func (e Environment) appendANYs(id ENV, args []ANY) {
 		if len(args) == 1 {
 			e.setFromANY(id, args[0])
 		} else {
-			e.setStrID(id, joinAnysSTR(args, " "))
+			e.setFromSTR(id, joinAnysSTR(args, " "))
 		}
 
 		return
@@ -551,28 +554,24 @@ func (e Environment) lookupENV(id ENV) (string, bool) {
 	return v.string(), true
 }
 
-func (e Environment) lookupValueENV(id ENV, trace bool) macroValues {
-	if trace && expansionMemo.tracing {
-		expansionMemo.note(e, id)
-	}
-
+func (e Environment) lookupValueENV(id ENV) (string, VFS, bool) {
 	if id == 0 {
-		return macroValues{}
+		return "", 0, false
 	}
 
 	k, v := e.s.lookup(id)
 
 	if k == envAbsent {
-		return macroValues{}
+		return "", 0, false
 	}
 
 	e.recordResourceUse(id)
 
 	if k == envVFS {
-		return macroValues{vfs: VFS(uint32(v)), one: true}
+		return "", VFS(uint32(v)), true
 	}
 
-	return macroValues{single: v.string(), one: true}
+	return v.string(), 0, true
 }
 
 func (e Environment) setDefaultSTR(id ENV, v STR) {

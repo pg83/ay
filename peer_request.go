@@ -7,12 +7,10 @@ import (
 )
 
 const (
-	peerRequested PeerRequest = 1 << iota
+	peerRequested PeerRequest = 1 << (36 + iota)
 	peerGo
 	peerOptional
 	peerExplicit
-	peerAllowNonLibrary
-	peerCheckStandaloneTag
 )
 
 func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
@@ -38,7 +36,6 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		peer.Language = Language(entry.resolved >> 1 & 15)
 		peer.Demand = ModuleDemand(entry.resolved & variantDemandMask >> variantDemandShift)
 		peer.YqlCurrent = entry.resolved&(1<<13) != 0
-		peer.configuredVariant = uint16(entry.resolved >> 16)
 
 		if entry.resolved&variantPIC != 0 {
 			peer.Platform = peer.Platform.pic()
@@ -53,14 +50,14 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		return nil
 	}
 
-	var dir *DirEvaluation
+	var declaration *ModuleStmt
 
 	entered := request
 
 	entered.Peer, entered.PeerFrom, entered.PeerTags = 0, 0, 0
 
 	exc := try(func() {
-		dir = ctx.declaredDirectory(entered)
+		declaration = ctx.declaredModule(entered)
 	})
 
 	if exc != nil {
@@ -86,14 +83,7 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		return result
 	}
 
-	if dir.rejectAsPeer && request.Peer&peerAllowNonLibrary == 0 {
-		result := &ModuleEmitResult{ModuleStmtName: dir.module.Name, incompatiblePeer: true}
-		ctx.memoPut(request, result)
-
-		return result
-	}
-
-	peer, result := ctx.resolvePeerInstance(request, dir.module)
+	peer, result := ctx.resolvePeerInstance(request, declaration)
 
 	if result == nil {
 		ctx.memoPut(request, nil)
@@ -106,17 +96,13 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 	return result
 }
 
-type PeerRequest uint8
+type PeerRequest uint64
 
 func makePeerRequest(d *ModuleData) PeerRequest {
 	r := peerRequested
 
 	if d.moduleStmt != nil && isGoModuleType(d.moduleStmt.Name) {
 		r |= peerGo
-	}
-
-	if d.confModule.has(moduleBundleNode | moduleProxyLibrary) {
-		r |= peerAllowNonLibrary
 	}
 
 	return r
@@ -189,12 +175,6 @@ func (ctx *GenCtx) resolvePeerInstance(request ModuleInstance, declaration *Modu
 
 	peer = ctx.finishPeerInstance(peer, rules, name)
 
-	// ymake checks tags on standalone providers only for explicit peers of
-	// tagged consumers. Multimodule selection checks tags separately.
-	if rules&peerCheckStandaloneTag != 0 {
-		return peer, genConfiguredModule(ctx, peer, request.PeerTags, false)
-	}
-
 	return peer, genModule(ctx, peer)
 }
 
@@ -235,17 +215,20 @@ func (ctx *GenCtx) selectPeerVariant(peer *ModuleInstance, request ModuleInstanc
 
 	tags := ctx.peerTagSet(request.PeerTags)
 
-	for i, variant := range peer.Platform.conf.peerVariants(owner) {
+	for _, variant := range peer.Platform.conf.peerVariants(owner) {
 		if !slices.Contains(tags, variant.tag) {
 			continue
 		}
 
-		candidate, ok := peer.Platform.conf.variantInstance(*peer, owner, variant, i)
+		shape, ok := shapes[variant.sub]
 
 		if !ok {
 			throwFmt("gen: %s: PEERDIR to %s selects %s of %s, which ay does not model", request.PeerFrom.relString(), peer.Path.relString(), variant.sub.string(), owner.string())
 		}
 
+		candidate := *peer
+
+		candidate.Kind, candidate.Language, candidate.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
 		candidate = ctx.finishPeerInstance(candidate, request.Peer, declaration.Name)
 
 		result := genModule(ctx, candidate)
@@ -280,16 +263,4 @@ func (ctx *GenCtx) peerTagSet(tags STR) []STR {
 	ctx.peerTagSets[tags] = set
 
 	return set
-}
-
-func (ctx *GenCtx) matchesPeerTag(tags STR, tag STR) bool {
-	if tags == 0 {
-		return true
-	}
-
-	if tag.isEmpty() {
-		tag = strEmptyTag
-	}
-
-	return slices.Contains(ctx.peerTagSet(tags), tag)
 }

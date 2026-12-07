@@ -1,18 +1,16 @@
 package main
 
 var (
-	cParser       = CIncludeDirectiveParser{}
-	cLikeParser   = CIncludeDirectiveParser{inducedBucket: parsedIncludesCpp}
-	cHeaderParser = CIncludeDirectiveParser{inducedBucket: parsedIncludesHeader}
-	goCgoParser   = GoCgoIncludeDirectiveParser{}
-	ragelParser   = RagelIncludeDirectiveParser{}
-	fbsParser     = FlatbuffersIncludeDirectiveParser{}
-	yasmParser    = YasmIncludeDirectiveParser{}
-	cythonParser  = CythonIncludeDirectiveParser{}
-	swigParser    = SwigIncludeDirectiveParser{}
-	scParser      = ScIncludeDirectiveParser{}
-	lexParser     = LexIncludeDirectiveParser{}
-	tsParser      = TSIncludeDirectiveParser{}
+	cParser      = CIncludeDirectiveParser{}
+	goCgoParser  = GoCgoIncludeDirectiveParser{}
+	ragelParser  = RagelIncludeDirectiveParser{}
+	fbsParser    = FlatbuffersIncludeDirectiveParser{}
+	yasmParser   = YasmIncludeDirectiveParser{}
+	cythonParser = CythonIncludeDirectiveParser{}
+	swigParser   = SwigIncludeDirectiveParser{}
+	scParser     = ScIncludeDirectiveParser{}
+	lexParser    = LexIncludeDirectiveParser{}
+	tsParser     = TSIncludeDirectiveParser{}
 )
 
 func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[IncludeDirectiveParser] {
@@ -25,12 +23,12 @@ func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[Includ
 		{".a", nil},
 		{".f", FortranIncludeDirectiveParser{}},
 		{".m", cParser},
-		{".C", cLikeParser},
+		{".C", cParser},
 		{".S", cParser},
-		{".c", cLikeParser},
+		{".c", cParser},
 		{".s", cParser},
-		{".H", cHeaderParser},
-		{".h", cHeaderParser},
+		{".H", cParser},
+		{".h", cParser},
 		{".go", goCgoParser},
 		{".ts", tsParser},
 		{".js", tsParser},
@@ -38,12 +36,12 @@ func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[Includ
 		{".jsx", tsParser},
 		{".g4", nil},
 		{".mm", cParser},
-		{".xh", cHeaderParser},
-		{".hh", cHeaderParser},
+		{".xh", cParser},
+		{".hh", cParser},
 		{".py", nil},
 		{".sh", nil},
 		{".rl", ragelParser},
-		{".cc", cLikeParser},
+		{".cc", cParser},
 		{".sc", scParser},
 		{".m4", nil},
 		{".cu", cParser},
@@ -65,20 +63,20 @@ func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[Includ
 		{".rl5", ragelParser},
 		{".pxi", cythonParser},
 		{".rl6", ragelParser},
-		{".inl", cHeaderParser},
+		{".inl", cParser},
 		{".gzt", proto},
 		{".asm", yasmParser},
 		{".lex", lexParser},
 		{".pxd", cythonParser},
-		{".cpp", cLikeParser},
+		{".cpp", cParser},
 		{".asp", lexParser},
-		{".cxx", cLikeParser},
-		{".hpp", cHeaderParser},
-		{".ipp", cHeaderParser},
-		{".hxx", cHeaderParser},
-		{".ixx", cHeaderParser},
+		{".cxx", cParser},
+		{".hpp", cParser},
+		{".ipp", cParser},
+		{".hxx", cParser},
+		{".ixx", cParser},
 		{".lpp", lexParser},
-		{".cuh", cHeaderParser},
+		{".cuh", cParser},
 		{".sfdl", cParser},
 		{".fml2", nil},
 		{".fml3", nil},
@@ -94,7 +92,7 @@ func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[Includ
 		{".fbs64", fbsParser},
 		{".gperf", lexParser},
 		{".pysrc", nil},
-		{".auxcpp", cLikeParser},
+		{".auxcpp", cParser},
 		{".pxd.pxi", cythonParser},
 		{".pyx.pxi", cythonParser},
 		{".cfgproto", CfgProtoIncludeDirectiveParser{proto: proto}},

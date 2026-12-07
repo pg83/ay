@@ -9,11 +9,8 @@ func (e *EmitContext) emitBundle(b BundleEntry) {
 	reg := e.codegen
 	dst := copyFileOutputVFS(instance.Path.relString(), b.Name)
 
-	if info := reg.lookup(dst); info != nil {
+	if reg.lookup(dst) != nil {
 		e.collectScriptOutput(dst)
-		if info.OwnerSerial != e.serial {
-			e.collectBundleInput(info, b.DeclSeq)
-		}
 
 		return
 	}
@@ -30,23 +27,11 @@ func (e *EmitContext) emitBundle(b BundleEntry) {
 		e.emitBundleNode(d.tc.Python3, src, dst, b.Suffix, srcRef, resolved, ref)
 	}
 
-	info := e.register(GeneratedFileSpec{
-		OutputPath:  dst,
-		ProducerRef: ref,
+	e.register(GeneratedFileSpec{
+		OutputPath:    dst,
+		ProducerRef:   ref,
+		GeneratorRefs: nil,
 	})
-	e.collectBundleInput(info, b.DeclSeq)
-}
-
-func (e *EmitContext) collectBundleInput(info *GeneratedFileInfo, seq int) {
-	if e.archiveAction || e.producersOnly() || info.ProducerRef == 0 {
-		return
-	}
-
-	// ymake checks the module's direct input extensions before applying noauto.
-	inputs, _ := e.instance.Platform.conf.moduleInputExts(e.d.confModule)
-	if inputs.accepts(info.OutputPath) {
-		e.collectObj(info.ProducerRef, info.OutputPath, SrcMeta{Prio: stmtPrioDefault, Seq: seq})
-	}
 }
 
 func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
@@ -57,18 +42,7 @@ func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
 		return 0, 0, false
 	}
 
-	dir := source(cleanDir(target))
-	declaration := ctx.dirDeclaration(dir, ctx.target)
-
-	if module := e.instance.Platform.conf.yqlFatModule(declaration); module != nil && !module.has(moduleIsFinalTarget) {
-		if dirError == "" {
-			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(ctx.whereModule.relString()), Error: "No suitable [[alt1]]TOOL[[rst]] module found in $S/" + target})
-		}
-
-		return 0, 0, false
-	}
-
-	bundleInstance := ctx.rootInstanceForDeclarationVFS(dir, demandNone, declaration)
+	bundleInstance := ctx.rootInstance(target, demandNone)
 
 	bundleInstance.Platform = e.instance.Platform
 

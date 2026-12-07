@@ -27,7 +27,7 @@ func (e *EmitContext) emitLuaCompile(stmt LuaCompileStmt) {
 		e.emitLJReserved(src, out, compiler, compilerRef, source(stmt.Runtime), stmt.Name, ref)
 	})
 
-	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, OnUse: pending, OutputFlags: outputGlobal})
+	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, OnUse: pending})
 
 	if !e.producersOnly() {
 		e.codegen.use(out)

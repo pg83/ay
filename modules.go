@@ -8,13 +8,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 )
 
 var (
+	confPluginDepsCache sync.Map
 	dontExpandVars      = [...]ENV{envARCADIA_BUILD_ROOT, envARCADIA_ROOT, envBINDIR, envCURDIR, envPythonBin, envTestCaseRoot, envTestOutRoot, envTestSourceRoot, envTestWorkRoot}
 	pbRuntimeBaseString = pbRuntimeBaseVFS.string()
-	strExpandsToSelf    [tokenExpandLazyKeepRoots + 1]BitSet
+	strExpandsToSelf    [tokenExpandRoots + 1]BitSet
 	tokenSubstBufs      [2][2][]byte
 	listPreSufScratch   []byte
 	trackedSubstBufs    [2][2][]byte
@@ -31,15 +33,19 @@ var dontExpandVarNames = func() (names [len(dontExpandVars)]string) {
 }()
 
 const (
-	stmtPrioDefault       = 2
-	stmtPrioSrcs          = 4
-	prioAddIncl           = 0
-	prioRuleAddIncl       = 2
-	prioOutputAddIncl     = 3
-	declSeqBlock          = 1 << 24
-	declSeqModuleEnd      = 1 << 40
-	declSeqText           = declSeqModuleEnd - 1
-	notRootedPath     VFS = 1<<32 - 1
+	event2cppPluginName     = "event2cpp"
+	event2cppToolPath       = "tools/event2cpp"
+	stmtPrioDefault         = 2
+	stmtPrioSrcs            = 4
+	prioAddIncl             = 0
+	prioRuleAddIncl         = 2
+	prioOutputAddIncl       = 3
+	yaffPluginPath          = "library/cpp/yaff/tools/protoc_plugin"
+	yabsConfRel             = "build/internal/conf/project_specific/yabs.conf"
+	declSeqBlock            = 1 << 24
+	declSeqModuleEnd        = 1 << 40
+	declSeqText             = declSeqModuleEnd - 1
+	notRootedPath       VFS = 1<<32 - 1
 )
 
 const (
@@ -50,8 +56,61 @@ const (
 	tokenExpandPathArguments
 	tokenExpandStatement
 	tokenExpandRoots
-	tokenExpandLazyKeepRoots
 )
+
+type CppProtoPlugin struct {
+	Name              string
+	ToolPath          string
+	OutputSuffixes    []string
+	Deps              []string
+	ExtraOutFlag      string
+	OutputsBeforeBase bool
+	ApplyToEvents     bool
+}
+
+func (p CppProtoPlugin) isYaff() bool {
+	return p.ToolPath == yaffPluginPath
+}
+
+func addCPPProtoPlugin(d *ModuleData, plugin CppProtoPlugin) {
+	d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
+
+	if !isGoModuleType(d.unit.Type) && !pythonProtoPeerContext(d) {
+		d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
+	}
+}
+
+func recalcProtoOutputs(d *ModuleData) {
+	d.grpcOutputsBeforeBase = d.grpc
+
+	for i := range d.cppProtoPlugins {
+		d.cppProtoPlugins[i].OutputsBeforeBase = true
+	}
+}
+
+func pythonProtoPeerContext(d *ModuleData) bool {
+	return isPythonProtoModule(d) || isPythonModuleType(d.unit.Type)
+}
+
+func protoCmdPeers(d *ModuleData) []ANY {
+	if pythonProtoPeerContext(d) {
+		return nil
+	}
+
+	front := make([]ANY, 0, len(d.cppProtoPlugins))
+
+	if d.grpc {
+		front = append(front, strContribLibsGrpc.any())
+	}
+
+	for _, plugin := range d.cppProtoPlugins {
+		for _, dep := range plugin.Deps {
+			front = append(front, internStr(dep).any())
+		}
+	}
+
+	return front
+}
 
 type TestMeta struct {
 	dockerImages    []string
@@ -95,7 +154,7 @@ type ModuleData struct {
 
 	styleChecks []StyleCheck
 
-	configuredActions []ConfiguredAction
+	usrvFiles []UsrvFile
 
 	yqlPrebuiltTool         bool
 	yqlUdfProbe             bool
@@ -104,9 +163,10 @@ type ModuleData struct {
 	yqlCurrent              bool
 	dynamicLink             bool
 	macroCalls              []UnknownStmt
-	yqlConfigEpilogue       STR
-	yqlPrebuiltInput        VFS
-	yqlPythonRegistrations  *yqlPythonRegistrations
+	yqlPrebuiltResource     string
+	yqlPrebuiltAliases      bool
+	yqlSourceSrcs           []ANY
+	yqlSourcePeers          []ANY
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt
@@ -138,6 +198,7 @@ type ModuleData struct {
 	cgoLdflags              []ANY
 	goLdflags               []ANY
 	goLinkFlags             []ANY
+	cgoCflags               []ANY
 	toolchainName           string
 	srcs                    []SrcMeta
 	pySrcs                  []ANY
@@ -148,16 +209,15 @@ type ModuleData struct {
 	resKeyBuf               []byte
 	pyBuildNoPYC            bool
 	pyBuildNoPY             bool
-	pyResfs                 PyResfsConfig
 	pyTopLevel              bool
 	pyYapycSuffix           string
 	noExtendedPySearch      bool
 	enumSrcs                []*GenerateEnumSerializationStmt
 	peerdirs                []ANY
 	explicitPeers           []ANY
-	peerPolicies            *ModulePeerPolicies
 	unitTestPeerExplicit    bool
 	resourcePeerDeferred    bool
+	protoCmdPeers           []ANY
 	joinSrcs                []*JoinSrcsStmt
 	addIncl                 []VFS
 	addInclP                []PrioVFS
@@ -210,6 +270,7 @@ type ModuleData struct {
 	fbsNamespaces           []ANY
 	flatcAddIncl            []VFS
 	flatcAddInclGlobal      []VFS
+	clangWarnings           []ANY
 	ldFlags                 []ANY
 	localLDFlags            LocalLinkerFlags
 	localLDFlagsReady       bool
@@ -236,7 +297,7 @@ type ModuleData struct {
 	usePython3              bool
 	pythonSourceCallback    bool
 	pythonSourceEntry       bool
-	pythonImportCheck       PythonImportCheckState
+	pythonSourceProgram     bool
 	useLightPy2cc           bool
 	useCommonGoogleAPIs     bool
 	moduleScopeCFlags       []ANY
@@ -250,12 +311,16 @@ type ModuleData struct {
 	optimizePyProtos        bool
 	ignoreCppProtoSelfPeers bool
 	needGoogleProtoPeerdirs bool
+	cppProtoPlugins         []CppProtoPlugin
 	pyProtoPlugins          []PyProtoPlugin
+	grpcOutputIndex         int
+	grpcOutputsBeforeBase   bool
 	excludeTags             map[STR]bool
 	onlyTags                bool
 	exportsScript           *ANY
 	linkerScripts           []ANY
 	ldPlugins               []ANY
+	arPlugin                *ANY
 	hasFbs                  bool
 	hasFbs64                bool
 	defaultVars             map[STR]STR
@@ -297,14 +362,15 @@ type ModuleData struct {
 	noStrip                 bool
 	strip                   bool
 	unit                    ModuleUnit
-	importMask              PythonImportMask
+	importMask              pythonImportMask
 	noCheckImports          []ANY
+	noCheckImportsDisabled  bool
 	pyRegister              []PyRegistration
 	ragel6Flags             []ANY
 	ragel6Builds            []Ragel6BuildStmt
 	resourceDeclStmts       []*DeclareResourceStmt
 	primaryOutput           string
-	inducedDeps             []TypedInclude
+	inducedDeps             ParsedIncludeSet
 	setVars                 SetVars
 	confModule              *confModule
 	consumerTags            STR
@@ -351,21 +417,19 @@ type CompileSpec struct {
 	Variant         STR
 	ObjSuf          STR
 	ForceCxx        bool
+	EnvAddIncl      []VFS
 	EnvCFlags       []ANY
 }
 
 type SrcMeta struct {
 	Resolved    ResolvedSource
 	Source      ANY
-	RosOptions  STR
 	Prio        int
 	Seq         int
 	Stmt        int
 	Global      bool
-	RosFlags    rosSourceFlags
+	RosZeroCopy bool
 	Auto        bool
-	ByExtension bool // SRC and its wrappers already select an extension command.
-	RosCommand  TOK
 	Compile     CompileSpec
 	CompileRef  NodeRef
 	PyMeta      uint32
@@ -422,24 +486,21 @@ type PyFbsSource struct {
 }
 
 type PySrcGroup struct {
-	Lint            bool
-	SourceRoot      bool
-	SelectiveInputs bool
-	HasTestSources  bool
-	DeclSeq         int
-	Fbs             []PyFbsSource
-	Srcs            []DeclaredSource
-	Scopes          []PyScope
-	ResourceOffset  int
-	Prio            int
-	PyiStart        int
-	PyiEnd          int
-	Statement       *UnknownStmt
+	Lint           bool
+	SourceRoot     bool
+	DeclSeq        int
+	Fbs            []PyFbsSource
+	Srcs           []DeclaredSource
+	Scopes         []PyScope
+	ResourceOffset int
+	Prio           int
+	PyiStart       int
+	PyiEnd         int
+	Statement      *UnknownStmt
 }
 
 type PyScope struct {
 	TopLevel   bool
-	TestModule bool
 	Namespace  *ANY
 	ModuleName *ANY
 }
@@ -808,7 +869,6 @@ func expandRunPythonStmt(stmt *RunPythonStmt, env Environment) *RunPythonStmt {
 	expanded.INFiles, expanded.INNoParse = expandInFiles(stmt.INFiles, stmt.INNoParse, env, false)
 	expanded.OUTFiles = expandStmtTokens(stmt.OUTFiles, env)
 	expanded.OUTNoAutoFiles = expandStmtTokens(stmt.OUTNoAutoFiles, env)
-	expanded.OUTGlobalFiles = expandStmtTokens(stmt.OUTGlobalFiles, env)
 	expanded.EnvPairs = expandStmtTokens(stmt.EnvPairs, env)
 	expanded.ToolPaths = expandStmtTokens(stmt.ToolPaths, env)
 	expanded.OutputIncludes = expandStmtTokens(stmt.OutputIncludes, env)
@@ -854,7 +914,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	initPythonImportMask(env, d)
 
 	entry := ctx.entryOf(d)
-	compileScope := entry != nil && entry.compileVariant != nil
 
 	d.discovering = entry != nil && entry.discovering
 
@@ -876,9 +935,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.finishResourcePeerPolicy()
-	if !compileScope {
-		d.peerPolicies = pm.modulePeerPolicies(env, modulePath)
-	}
 
 	if pd := unittestForPeer(d.moduleStmt); pd != 0 {
 		if pd == str4 {
@@ -938,7 +994,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	d.srcs = nativeSources
-	d.finishPythonImportMask(env, instance.Platform.ifEnv, onWarn)
+	finishPythonImportMask(env, d)
 
 	bindRunProgramCalls(d.runPrograms, env, &d.sourceEnv)
 
@@ -946,9 +1002,8 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.runJavaJdk = env.string(envJdkRealVersion)
 	}
 
-	testEnvError := d.test.expandValues(env)
-	if testEnvError != "" && (isUnitTestModule(d.moduleStmt.Name) || isPythonTestModule(d.moduleStmt.Name)) {
-		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: "Unexpected error while creating dart record ValueError('" + testEnvError + "'), field TEST-ENV"})
+	if message := d.test.expandValues(env); message != "" && (isUnitTestModule(d.moduleStmt.Name) || isPythonTestModule(d.moduleStmt.Name)) {
+		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: "Unexpected error while creating dart record ValueError('" + message + "'), field TEST-ENV"})
 	}
 
 	if !d.pythonLint.bound {
@@ -969,35 +1024,23 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.declSeq = last
 
-	d.finishPythonImportCheck(fs, env, testEnvError, onWarn)
 	finishPyRegisterCFlags(d)
 
 	d.test.canonizeSubPath = env.string(envCanonizeSubPath)
 	d.test.validateData = resourceValidationEnabled(env)
 
 	if len(d.cythonCpp) > 0 {
-		d.bindCythonCommands(ctx, instance, env, onWarn)
+		d.cythonOptions = internAnys(strings.Fields(env.string(envCythonOptions)))
 	}
 
-	if !compileScope {
-		d.collectPythonStyleChecks(fs, env)
-	}
+	d.collectPythonStyleChecks(env)
 
 	if d.nots != nil {
 		return d
 	}
 
-	if len(d.pySrcs) > 0 || len(d.swigC) > 0 || isPythonProtoModule(d) {
-		d.pyBuildNoPY = env.stringLen(envPybuildNoPy) > 0
-		d.pyBuildNoPYC = env.stringLen(envPybuildNoPyc) > 0
-
-		if !d.usePython2 {
-			d.bindPyResfs(env, instance.Platform.conf)
-		}
-
-		if !d.pyResfs.static && (len(d.pySrcs) > 0 || len(d.swigC) > 0) {
-			d.pyYapycSuffix = pySrcYapycSuffix(modulePath)
-		}
+	if len(d.pySrcs) > 0 || len(d.swigC) > 0 {
+		d.pyYapycSuffix = pySrcYapycSuffix(modulePath)
 	}
 
 	if d.docs != nil {
@@ -1078,6 +1121,10 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.bisonGenExt = env.str(envBisonGenExt)
 
+	if plugin := env.string(envArPlugin); plugin != "" {
+		d.arPlugin = ptr(internStr(plugin).any())
+	}
+
 	if env.bool(envPY3_PROTO) && instance.Language == LangPy {
 		d.usePython3 = true
 	}
@@ -1099,16 +1146,15 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		})
 	}
 
-	if !compileScope {
-		for _, a := range d.addIncl {
-			pm.indexAddincl(a)
-		}
-
-		for _, a := range d.addInclGlobal {
-			pm.indexAddincl(a)
-		}
+	for _, a := range d.addIncl {
+		pm.indexAddincl(a)
 	}
 
+	for _, a := range d.addInclGlobal {
+		pm.indexAddincl(a)
+	}
+
+	hasProto := false
 	hasPyGztProto := false
 
 	for i, meta := range d.srcs {
@@ -1121,12 +1167,16 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		}
 
 		switch srcExtClassOf(src) {
+		case srcExtProto:
+			hasProto = true
 		case srcExtFbs:
 			d.hasFbs = true
 		case srcExtFbs64:
 			d.hasFbs64 = true
 		}
 	}
+
+	hasProto = hasProto || hasGeneratedSourceClass(d, srcExtProto)
 
 	d.peerdirs = append(d.peerdirs, sourcePeers...)
 	d.optimizePyProtos = env.is(envOptimizePyProtosFlag, strYes)
@@ -1136,7 +1186,11 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.peerdirs = append(d.peerdirs, strKernelGazetteerProto.any())
 	}
 
-	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 {
+	if d.moduleStmt != nil && (d.moduleStmt.Name == tokProtoLibrary || hasProto) {
+		d.protoCmdPeers = protoCmdPeers(d)
+	}
+
+	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || len(d.pySrcs) > 0 {
 		ensureResourcePeer(modulePath, d)
 	}
 
@@ -1186,7 +1240,6 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 
 	for _, stmt := range d.runPython {
 		generated(stmt.OUTFiles, stmt.StdoutFile, stmt.StdoutNoAuto)
-		generated(stmt.OUTGlobalFiles, nil, false)
 	}
 
 	for _, stmt := range d.fromArchives {
@@ -1245,10 +1298,6 @@ func filterInvalidAddIncl(fs *Tree, d *ModuleData, modulePath string, onWarn fun
 	d.addInclGlobal = filterOwnAddIncl(fs, d.addInclGlobal, modulePath, onWarn)
 	d.cythonAddIncl = filterOwnAddIncl(fs, d.cythonAddIncl, modulePath, onWarn)
 	d.asmAddIncl = filterOwnAddIncl(fs, d.asmAddIncl, modulePath, onWarn)
-
-	if len(d.cythonAddIncl) > 1 {
-		d.cythonAddIncl = dedupInPlace(d.cythonAddIncl)
-	}
 
 	if len(d.cythonAddInclGlobal) == 0 && len(d.addInclUserGlobal) == 0 {
 		return
@@ -1475,17 +1524,6 @@ func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData)
 		return sub.string()
 	}
 
-	switch owner {
-	case tokTsTestFor.str():
-		return owner.string()
-	case tokTsPackage.str(), tokTsLibrary.str():
-		if language == LangTSPrepare {
-			return "TS_PREPARE_DEPS"
-		}
-
-		return "BUILD"
-	}
-
 	return d.unit.Tag.string()
 }
 
@@ -1523,47 +1561,14 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
-
-	if d.yqlConfigEpilogue != 0 {
-		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
-	}
-
-	entry := ctx.entryOf(d)
-	nativeProto := d.confModule != nil && d.confModule.owner == tokProtoLibrary.str() && language == LangCPP
-	if nativeProto || entry != nil && entry.compileVariant != nil {
-		if epilogue := platform.conf.moduleProperty(d.confModule, moduleEpilogue); epilogue != 0 {
-			expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: epilogue}, false, env, d, onWarn, platform)
-		}
-	}
-
-	if d.nots != nil {
-		if d.confModule != nil {
-			for range d.confModule.notsToolCalls {
-				d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
-			}
-		}
-
-		if d.nots.ConfiguredInputs {
-			d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Raw: strTsLibraryEpilogue}, env, onWarn, platform)
-		}
-	}
-
+	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
-
-	if d.nots != nil && d.nots.Kind == tokProtoLibrary {
-		d.grpc = env.bool(envGrpcEnabled)
-	}
-
 	d.pythonLint.bind(env)
 	d.finishResourcePeerPolicy()
 
 	if d.nots != nil {
 		report := func(msg string) {
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
-		}
-
-		if d.nots.ConfiguredInputs {
-			d.nots.BaseExcludes = strings.Fields(env.expand(env.string(envSetTsInputsBaseExcludes)))
 		}
 
 		d.nots.finish(env, report)
@@ -1573,10 +1578,6 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 	d.unit.HashTag = env.str(envMODULE_TAG)
 	d.pyNamespacePython2 = env.is(envPYTHON2, strYes)
 	d.moduleEnded = true
-
-	if entry != nil && entry.compileVariant != nil {
-		return
-	}
 
 	if t := d.unit.Type; d.moduleStmt != nil && (isLinkingModuleType(t) || isProgramModuleType(t)) &&
 		(len(d.srcs) == 0 && env.bool(envNeedAddFakeSrc) || env.bool(envFakeModule)) {
@@ -1663,28 +1664,15 @@ func multiStatement(name STR) bool {
 }
 
 func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, s Stmt, env Environment, onWarn func(Warn), platform *Platform) bool {
-	name := stmtMacroNameID(s)
-
-	if d.yqlConfigEpilogue != 0 && d.collectYqlAlias(ctx, modulePath, kind, language, s, env, onWarn, platform) {
-		return true
-	}
-
 	if v, ok := s.(*UnknownStmt); ok {
 		if policyDrops(d, v.macroName()) {
 			return false
 		}
-	} else if dropsMacro(d, modulePath, name, onWarn) {
+	} else if dropsMacro(d, modulePath, stmtMacroNameID(s), onWarn) {
 		return true
 	}
 
-	alias := platform.conf.moduleAlias(d.confModule, name)
-	if alias != name && cppProtoPluginDeclaration(name) {
-		d.deferGuard(platform, alias)
-
-		return false
-	}
-
-	statement := platform.conf.statementKey(alias)
+	statement := platform.conf.statementKey(platform.conf.moduleAlias(d.confModule, stmtMacroNameID(s)))
 
 	if statement.parse {
 		d.deferGuard(platform, statement.name)
@@ -1721,17 +1709,7 @@ func (d *ModuleData) bindBody(ctx *GenCtx, modulePath string, kind ModuleKind, l
 		if handledMacroTokens[v.Name] {
 			d.expandBodyAtParse(ctx, modulePath, kind, language, v.Raw, expandStmtTokens(v.Args, env), v.Line, env, onWarn, platform)
 		} else if name := platform.conf.moduleAlias(d.confModule, v.Raw); platform.conf.alias(name) != nil {
-			args := v.Args
-
-			// RESOURCE_FILES uses the written paths to size and name its resource objects.
-			// Arguments from a configured caller already preserve those roots.
-			if platform.conf.statementKey(name).name != kwRESOURCE_FILES {
-				args = expandStmtTokens(args, env)
-			} else if d.confMacroDepth == 0 {
-				args = expandRootDeferredTokens(args, env, tokenExpandLazy)
-			}
-
-			return d.flattenConfMacro(ctx, modulePath, kind, language, v, name, args, env, onWarn, platform)
+			return d.flattenConfMacro(ctx, modulePath, kind, language, v, name, expandStmtTokens(v.Args, env), env, onWarn, platform)
 		}
 	case *ResourceStmt:
 		d.expandBodyAtParse(ctx, modulePath, kind, language, kwRESOURCE, nil, v.Line, env, func(Warn) {}, platform)
@@ -1765,9 +1743,7 @@ func (d *ModuleData) flattenConfMacro(ctx *GenCtx, modulePath string, kind Modul
 			throwFmt("%s: %s: "+format, append([]any{macro.file, callee.string()}, a...)...)
 		})
 
-		// Plugin declarations update the module's variables as the wrapper expands.
-		if baseMacro(callee) || dirStatement(callee) || cppProtoPluginDeclaration(callee) ||
-			cppProtoPluginDeclaration(platform.conf.moduleAlias(d.confModule, callee)) {
+		if baseMacro(callee) || dirStatement(callee) {
 			markImplicitPeers(stmts)
 			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 
@@ -1790,54 +1766,35 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 	}
 
 	for _, call := range d.confModule.dirs {
+		if call.name == tokPyProgramPlugin.str() {
+			d.deferStmt(ctx, modulePath, kind, language, &UnknownStmt{Name: tokPyProgramPlugin, Raw: call.name}, env, onWarn, platform)
+
+			continue
+		}
+
 		text := call.args
 
 		if strHasDollar(text.any()) {
 			text = internStr(env.subst(text.string(), nil, nil))
 		}
 
-		args := platform.conf.state.macroArgs(text)
-		name := platform.conf.program.specializeCall(call.name, args)
-		if d.confModule.limits.ignored.has(name) {
-			continue
-		}
-		if name == kwSRCS || moduleBodyStatement(name) {
-			d.replayBodyDirCall(ctx, modulePath, kind, language, name, nil, args, env, onWarn, platform, true)
-		} else if platform.conf.program.expandBodies.has(uint32(name)) || platform.conf.program.sourceBodies.has(uint32(name)) {
-			if macro := platform.conf.alias(name); macro != nil {
-				d.replayBodyDirCall(ctx, modulePath, kind, language, name, macro, args, env, onWarn, platform, true)
-			}
-		}
+		d.bodyDirCall(ctx, modulePath, kind, language, call.name, call.macro, platform.conf.state.macroArgs(text), env, onWarn, platform)
 	}
 }
 
 func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, macro *ConfMacro, args []ANY, env Environment, onWarn func(Warn), platform *Platform) {
-	d.replayBodyDirCall(ctx, modulePath, kind, language, name, macro, args, env, onWarn, platform, false)
-}
-
-func (d *ModuleData) replayBodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, macro *ConfMacro, args []ANY, env Environment, onWarn func(Warn), platform *Platform, includeSources bool) {
 	if macro != nil {
-		program := platform.conf.program
 		platform.conf.macroCalls(macro, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args}, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if callee == strGhostPeerdir || d.confModule.limits.ignored.has(callee) {
 				return
 			}
 
-			if moduleBodyStatement(callee) || includeSources && callee == kwSRCS {
-				d.replayBodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform, includeSources)
-			} else if program.expandBodies.has(uint32(callee)) || includeSources && program.sourceBodies.has(uint32(callee)) {
-				if nested := platform.conf.alias(callee); nested != nil {
-					d.replayBodyDirCall(ctx, modulePath, kind, language, callee, nested, args, env, onWarn, platform, includeSources)
-				}
+			if dirStatement(callee) {
+				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
+			} else if nested := platform.conf.alias(callee); nested != nil && nested.dirs {
+				d.bodyDirCall(ctx, modulePath, kind, language, callee, nested, args, env, onWarn, platform)
 			}
 		})
-
-		return
-	}
-
-	if name == tokPyProgramPlugin.str() {
-		// The plugin reads the module variables after the makefile is parsed.
-		d.deferStmt(ctx, modulePath, kind, language, &UnknownStmt{Name: tokPyProgramPlugin, Raw: name, Args: args}, env, onWarn, platform)
 
 		return
 	}
@@ -1853,35 +1810,10 @@ func (d *ModuleData) replayBodyDirCall(ctx *GenCtx, modulePath string, kind Modu
 }
 
 func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
-	d.callConfMacroMode(ctx, modulePath, kind, language, call, env, onWarn, platform, nil)
-}
-
-func (d *ModuleData) callConfMacroMode(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, call UnknownStmt, env Environment, onWarn func(Warn), platform *Platform, actions *configuredActionCapture) {
-	if call.Name == tokSetAppendWithGlobal || call.Raw == strEscapeSpaces && d.nots != nil && d.nots.ConfiguredInputs {
-		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
-
-		return
-	}
-
-	if d.addRosCommand(platform.conf, modulePath, call, onWarn) {
-		return
-	}
-
-	name := platform.conf.moduleAlias(d.confModule, call.Raw)
-	if (name == strCuteDslKernelImpl || name == strGPUCodegenEnvironment) && d.collectGPUCodegen(ctx, modulePath, kind, language, name, call, env, onWarn, platform) {
-		return
-	}
-
-	if cppProtoPluginDeclaration(name) {
-		collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
-
-		return
-	}
-
-	if macro := platform.conf.alias(name); macro != nil {
+	if macro := platform.conf.alias(platform.conf.moduleAlias(d.confModule, call.Raw)); macro != nil {
 		platform.conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 			if !baseMacro(callee) && !dirStatement(callee) {
-				d.callConfMacroMode(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args, Line: call.Line}, env, onWarn, platform, actions)
+				d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args, Line: call.Line}, env, onWarn, platform)
 
 				return
 			}
@@ -1896,39 +1828,10 @@ func (d *ModuleData) callConfMacroMode(ctx *GenCtx, modulePath string, kind Modu
 			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 		})
 
-		call.Expanded = true
 		platform.conf.setGuard(env, macro, &d.setVars)
-	} else if name == strNotsToolConfigure && d.nots != nil {
-		d.configureNotsTool(ctx, modulePath, kind, language, env, onWarn, platform)
-
-		return
 	}
 
-	if actions != nil {
-		if baseMacro(name) || builtinStatement(name) || dirStatement(name) {
-			var scratch [1]Stmt
-			stmts := appendMacroCallStmts(scratch[:0], name, call.Args, call.Args, call.Line, func(format string, a ...any) {
-				throwFmt("%s: %s: "+format, append([]any{modulePath, name.string()}, a...)...)
-			})
-			markImplicitPeers(stmts)
-			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
-
-			return
-		}
-
-		if command := platform.conf.program.commands[name.string()]; command != nil && command.cmd != "" {
-			d.addConfiguredAction(name.string(), command, call.Args, actions.snapshot(env))
-			d.statementCommandDirs(ctx, modulePath, kind, language, &call, env, onWarn, platform)
-
-			return
-		}
-	}
-
-	if call.Name == tokGenerateImplib {
-		d.addImplib(platform.conf, call.Args)
-	} else {
-		applyUnknownStmt(ctx.fs, ctx.autoincludeIdx, modulePath, call, d, env, onWarn)
-	}
+	applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
 }
 
 func (d *ModuleData) expandBodyAtParse(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, macro STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) {
@@ -1979,7 +1882,7 @@ func parseTimeStmt(s Stmt) bool {
 
 	if v, ok := s.(*UnknownStmt); ok {
 		switch v.Name {
-		case tokSetAppendWithGlobal, tokClangWarnings, tokDeclareExternalHostResourcesBundleByJson, tokGlob, tokLateGlob, tokDeclareInDirs:
+		case tokSetAppendWithGlobal, tokDeclareExternalHostResourcesBundleByJson, tokGlob, tokLateGlob, tokDeclareInDirs:
 			return true
 		}
 	}
@@ -1987,21 +1890,17 @@ func parseTimeStmt(s Stmt) bool {
 	return false
 }
 
-func (d *ModuleData) deferModuleBody(platform *Platform, module *confModule, seen []STR, pythonStyles *[]ConfMacroCall) []STR {
+func (d *ModuleData) deferModuleGuards(platform *Platform, module *confModule, seen []STR) []STR {
 	if module == nil {
 		return seen
 	}
 
 	if parent := platform.conf.tables.module(module.parent, ""); parent != nil {
-		seen = d.deferModuleBody(platform, parent, seen, pythonStyles)
+		seen = d.deferModuleGuards(platform, parent, seen)
 	}
 
 	for _, call := range module.body {
 		seen = d.deferCallGuards(platform, call.name, seen)
-
-		if d.usePython2 && platform.conf.statementKey(call.name).name == strAddPyLinterCheck {
-			*pythonStyles = append(*pythonStyles, call)
-		}
 	}
 
 	return seen
@@ -2054,9 +1953,8 @@ func (d *ModuleData) statementCommandDirs(ctx *GenCtx, modulePath string, kind M
 
 func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	var seen [32]STR
-	var pythonStyles []ConfMacroCall
 
-	d.deferModuleBody(platform, d.confModule, seen[:0], &pythonStyles)
+	d.deferModuleGuards(platform, d.confModule, seen[:0])
 
 	slices.SortStableFunc(d.pending, func(a, b PendingStmt) int {
 		if a.key != b.key {
@@ -2099,19 +1997,7 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 	}
 
 	d.declSeq = declSeqModuleEnd | last
-
-	for _, call := range pythonStyles {
-		stmt := &UnknownStmt{Name: internTokMaybeSTR(call.name), Raw: call.name, Args: platform.conf.expandArgs(env, call.args)}
-
-		collectStmts(ctx, modulePath, kind, language, []Stmt{stmt}, env, d, onWarn, platform)
-	}
-
 	d.pending = d.pending[:0]
-
-	if d.yqlConfigEpilogue != 0 {
-		d.yqlEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
-	}
-
 	d.interpreting = false
 }
 
@@ -2223,6 +2109,12 @@ func stmtMacroName(s Stmt) string {
 		}
 
 		return "CFLAGS"
+	case *AllResourceFilesStmt:
+		if v.FromDirs {
+			return "ALL_RESOURCE_FILES_FROM_DIRS"
+		}
+
+		return "ALL_RESOURCE_FILES"
 	case *GenerateEnumSerializationStmt:
 		return v.Macro.string()
 	case *MacroGuardStmt:
@@ -2292,6 +2184,12 @@ func stmtMacroNameID(s Stmt) STR {
 		}
 
 		return kwCFLAGS
+	case *AllResourceFilesStmt:
+		if v.FromDirs {
+			return strAllResourceFilesFromDirs
+		}
+
+		return strAllResourceFiles
 	case *GenerateEnumSerializationStmt:
 		return v.Macro
 	case *MacroGuardStmt:
@@ -2350,32 +2248,12 @@ func stmtMacroNameID(s Stmt) STR {
 func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, stmts []Stmt, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	fs := ctx.fs
 	linters := d.lintersTop
-	callerFile := ctx.statementFile
 
 	d.lintersTop = false
-
-	defer func() { ctx.statementFile = callerFile }()
 
 	for _, s := range stmts {
 		if d.discarded {
 			return
-		}
-
-		file := stmtSourceFile(s)
-
-		if file == 0 {
-			file = callerFile
-		}
-
-		ctx.statementFile = file
-
-		// A parsed declaration opens a module only when its definition is active.
-		if decl, ok := s.(*ModuleStmt); ok {
-			name := multimoduleOwner(decl)
-
-			if !platform.conf.hasModule(name) {
-				s = &UnknownStmt{Name: internTokSTR(name), Raw: name, Args: decl.Args, Line: decl.Line}
-			}
 		}
 
 		if linters {
@@ -2387,33 +2265,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		}
 
 		if d.moduleStmt == nil && !d.moduleOpening && !allowedOutsideModule(s) {
-			if call, ok := s.(*UnknownStmt); ok && !call.Internal &&
-				platform.conf.module(call.Raw, "").has(moduleYqlFatArchive) {
-				s = astOne(astModules, ModuleStmt{
-					Name: tokYqlInternalizedLibraryFat, confName: call.Raw, Args: call.Args, Line: call.Line,
-				})
-			} else {
-				name := stmtMacroName(s)
-				row, col := ctx.statementEnd(modulePath, stmtLine(s), name)
+			name := stmtMacroName(s)
+			row, col := ctx.statementEnd(modulePath, stmtLine(s), name)
 
-				onWarn(Warn{
-					Kind: WarnSyntax, Message: fmt.Sprintf("%s: unexpected command %s outside of a module", modulePath, name),
-					Where: makeFileWhere(modulePath), Error: "unexpected command [[alt1]]" + name + "[[rst]] outside of a module", Row: row, Column: col,
-				})
+			onWarn(Warn{
+				Kind: WarnSyntax, Message: fmt.Sprintf("%s: unexpected command %s outside of a module", modulePath, name),
+				Where: makeFileWhere(modulePath), Error: "unexpected command [[alt1]]" + name + "[[rst]] outside of a module", Row: row, Column: col,
+			})
 
-				continue
-			}
-		}
-
-		if sources, ok := s.(*SrcsStmt); ok && !d.interpreting && d.confMacroDepth == 0 {
-			if entry := ctx.entryOf(d); entry != nil && (entry.compileVariant != nil || entry.instance.configuredVariant != 0) {
-				if alias := platform.conf.moduleAlias(d.confModule, kwSRCS); alias != kwSRCS {
-					expandConfMacro(ctx, modulePath, kind, language,
-						UnknownStmt{Raw: alias, Args: expandStmtTokens(sources.Sources, env), Line: sources.Line}, false, env, d, onWarn, platform)
-
-					continue
-				}
-			}
+			continue
 		}
 
 		if d.moduleStmt != nil && !d.moduleEnded && !d.interpreting && !parseTimeStmt(s) && (d.discovering || d.deferStmt(ctx, modulePath, kind, language, s, env, onWarn, platform)) {
@@ -2481,7 +2341,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if isNotsModule(v.Name) || v.Name == tokProtoLibrary && (language == LangTS || language == LangTSPrepare) {
-				d.nots = newNotsModule(v.Name, language, env, platform.conf)
+				d.nots = newNotsModule(v.Name, language, env)
 				d.nots.AutoProto = v.Name == tokProtoLibrary && !fs.isFilePathClean(modulePath+"/package.json")
 
 				if language != LangTSPrepare {
@@ -2505,27 +2365,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			owner := multimoduleOwner(v)
 
 			d.confModule = platform.conf.module(owner, moduleConfTag(owner, kind, language, d))
-			var configured *confModule
-			if entry := ctx.entryOf(d); entry != nil {
-				configured = entry.compileVariant
-				if entry.instance.configuredVariant != 0 {
-					configured = entry.instance.configuredSubmodule(owner)
-				}
-				if configured != nil {
-					d.confModule = configured
-					env.setStringID(envMODULE_TAG, configured.sub)
-				}
-			}
 
 			_, prjName := env.s.lookup(envREALPRJNAME)
 
 			platform.conf.initModule(env, d.confModule, &d.setVars)
 			d.syncPythonVersion(env)
-
-			var configuredTag STR
-			if configured != nil {
-				configuredTag = env.str(envMODULE_TAG)
-			}
 
 			if _, conf := env.s.lookup(envREALPRJNAME); conf == prjName {
 				if arg := moduleRealPrjNameArg(v); arg != 0 {
@@ -2550,14 +2394,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				bindDllModulePrefix(v, env)
 			}
 
-			if configured != nil {
-				env.setStringID(envModuleKind, configured.sub)
-			} else if v.confName != 0 {
-				env.setStringID(envModuleKind, v.confName)
-			} else {
-				env.setStringID(envModuleKind, v.Name.str())
-			}
-			setupYqlModule(d, v.Name, env, platform.conf)
+			env.setStringID(envModuleKind, v.Name.str())
+			setupYqlModule(d, v.Name, env)
 			setupUdfBaseModule(v, d, env)
 			setupPythonDllModule(v, env)
 
@@ -2571,6 +2409,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			d.moduleStmt = moduleStmtForKind(v, d.unit)
 
+			setupPythonImportMask(env, d)
 			setupSandboxPythonTask(v.Name, modulePath, kind, language, env, d)
 
 			if isPyProgramType(d.unit.Type) {
@@ -2690,42 +2529,48 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					env.setBool(envDescProto, true)
 				} else if language == LangDocsProto {
 					env.setString(envDocsProto, "yes")
-				} else if configured == nil {
+				} else {
 					env.setStringID(envMODULE_TAG, strCPPProto)
 					env.setStringID(envCPP_PROTO, strCPPProto)
 					env.setBool(envGEN_PROTO, true)
 				}
 			}
 
-			if v.Name == tokProtoLibrary && configured == nil {
+			if v.Name == tokProtoLibrary {
 				env.setStringID(envMODULE_TAG, protoModuleTag(language, v.Schema))
 			}
 
-			if configured != nil {
-				env.setStringID(envMODULE_TAG, configuredTag)
+			moduleLang := sbomComponentLang(d.moduleStmt.Name)
+
+			if d.moduleStmt.Name == tokProtoLibrary && env.bool(envPY3_PROTO) {
+				moduleLang = moduleLangTokenPy3
 			}
 
-			// Use the configured language for Python UDFs. A prebuilt wrapper
-			// can change it in the source fallback after the autoinclude.
-			if configured == nil && moduleAssignsLang(d.moduleStmt.Name) &&
-				(d.confModule == nil || !d.yqlPythonUdf && platform.conf.setsModuleLang(d.confModule)) {
-				moduleLang := sbomComponentLang(d.moduleStmt.Name)
+			if d.moduleStmt.Name == tokProtoLibrary && language == LangDescProto {
+				moduleLang = strEmpty
+			}
 
-				switch {
-				case d.usePython2:
-					moduleLang = moduleLangTokenPy2
-				case d.moduleStmt.Name == tokProtoLibrary && language == LangDescProto:
-					moduleLang = strEmpty
-				case d.yqlPythonUdf, d.moduleStmt.Name == tokProtoLibrary && env.bool(envPY3_PROTO):
-					moduleLang = moduleLangTokenPy3
-				}
+			if d.usePython2 {
+				moduleLang = moduleLangTokenPy2
+			}
 
+			if d.yqlPythonUdf && !d.usePython2 {
+				moduleLang = moduleLangTokenPy3
+			}
+
+			if moduleAssignsLang(d.moduleStmt.Name) && (d.confModule == nil || platform.conf.setsModuleLang(d.confModule)) {
 				env.setStringID(envMODULE_LANG, moduleLang)
 			}
 
 		case *SrcsStmt:
 			if d.moduleStmt != nil && isRustModule(d.moduleStmt.Name) {
 				applyRustMacro(UnknownStmt{Name: tokCrateSources, Args: expandStmtTokens(v.Sources, env)}, modulePath, env, d)
+
+				continue
+			}
+
+			if d.yqlPrebuiltAliases {
+				d.yqlSourceSrcs = append(d.yqlSourceSrcs, expandStmtTokens(v.Sources, env)...)
 
 				continue
 			}
@@ -2819,6 +2664,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 		case *PeerdirStmt:
+			if d.yqlPrebuiltAliases {
+				d.yqlSourcePeers = append(d.yqlSourcePeers, expandStmtTokens(v.Paths, env)...)
+
+				continue
+			}
+
 			addInclNext := false
 
 			var fromID STR
@@ -2866,11 +2717,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *SetStmt:
-			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && platform.protectsPeerOverride() {
-				ctx.warnPrivatePeerOverride(kwSET, modulePath, v.Line, onWarn)
-
-				continue
-			}
 
 			var valueID STR
 			var textInputs []SourceTextRange
@@ -2891,7 +2737,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.captureResourcePeerPolicy(v.NameEnv, env)
 
 			if v.NameEnv == envImportMaskVariable {
-				d.importMask.local = true
+				setPythonImportMask(valueID.string(), d)
+			}
+
+			if v.NameEnv == envSANITIZER_TYPE {
+				setupPythonImportMask(env, d)
 			}
 
 			if v.NameEnv == envPYTHON2 || v.NameEnv == envPYTHON3 {
@@ -2903,6 +2753,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			if v.NameEnv == envSwigLang {
 				d.unit.SwigLang = valueID
+			}
+
+			if v.NameEnv == envProtocTransitiveHeaders {
+				recalcProtoOutputs(d)
 			}
 
 			if v.NameEnv == envProtoNamespace {
@@ -2919,14 +2773,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		case *EndStmt:
 			if !d.processModuleEnd(fs, modulePath, v.Line, onWarn) {
 				continue
-			}
-
-			// The first configured submodule fixes the directory's variant set
-			// before its epilogue or any of the other variants can run.
-			if m := d.confModule; m != nil && m.order == 0 && (m.owner == tokProtoLibrary.str() || m.owner == strProtoSchema) {
-				if entry := ctx.entryOf(d); entry != nil && entry.dir.protoTags == nil {
-					entry.dir.storeProtoTags(d)
-				}
 			}
 
 			if d.discovering {
@@ -2997,24 +2843,17 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.scAddInclGlobal = append(d.scAddInclGlobal, expandConfigVFSPaths(v.ScGlobalPaths, env)...)
 			d.scAddInclExport = append(d.scAddInclExport, expandConfigVFSPaths(v.ScExportPaths, env)...)
 		case *CFlagsStmt:
-			if !v.Global && d.confMacroDepth == 0 && isGoModuleType(d.unit.Type) && platform.conf.moduleAlias(d.confModule, kwCFLAGS) == tokCgoCflags.str() {
-				call := UnknownStmt{Name: tokCgoCflags, Raw: tokCgoCflags.str(), Args: v.Flags, Line: v.Line}
-				collectStmts(ctx, modulePath, kind, language, []Stmt{&call}, env, d, onWarn, platform)
-
-				continue
-			}
-
 			d.checkFlagSyntax("USER_CFLAGS", v.Flags)
 
-			d.addCompilerFlags(ctx, platform.conf, env, modulePath, v, v.Flags, v.Global, compilerFlagsCommon, onWarn)
+			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon])
 		case *CXXFlagsStmt:
 			d.checkFlagSyntax("USER_CXXFLAGS", v.Flags)
 
-			d.addCompilerFlags(ctx, platform.conf, env, modulePath, v, v.Flags, false, compilerFlagsCxx, onWarn)
+			d.cxxFlagsGlobal, d.cxxFlags = appendCompilerFlags(v.Flags, env, "USER_CXXFLAGS", false, d.cxxFlagsGlobal, d.cxxFlags, &d.compilerFlagUses[compilerFlagsCxx])
 		case *CONLYFlagsStmt:
 			d.checkFlagSyntax("USER_CONLYFLAGS", v.Flags)
 
-			d.addCompilerFlags(ctx, platform.conf, env, modulePath, v, v.Flags, false, compilerFlagsCOnly, onWarn)
+			d.cOnlyFlagsGlobal, d.cOnlyFlags = appendCompilerFlags(v.Flags, env, "USER_CONLYFLAGS", false, d.cOnlyFlagsGlobal, d.cOnlyFlags, &d.compilerFlagUses[compilerFlagsCOnly])
 		case *LDFlagsStmt:
 
 			value := joinAnys(expandStmtTokens(v.Flags, env), " ")
@@ -3064,12 +2903,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			expandedEN.DeclSeq = d.nextDeclSeq()
 			d.enumSrcs = append(d.enumSrcs, expandedEN)
 		case *DefaultVarStmt:
-			if v.NameEnv == envPeerToPolicyOverride && d.confMacroDepth == 0 && platform.protectsPeerOverride() {
-				ctx.warnPrivatePeerOverride(kwDEFAULT, modulePath, v.Line, onWarn)
-
-				continue
-			}
-
 			value := expandSourceScalarVarRef(v.Value, env)
 			valueID := v.ValueID
 
@@ -3250,9 +3083,34 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				})
 			}
 		case *ResourceFilesStmt:
-			// Configured macro bodies also submit RESOURCE_FILES for each variant.
-			if !dropsMacro(d, modulePath, kwRESOURCE_FILES, onWarn) {
-				applyResourceFiles(fs, modulePath, expandResourceFileArgs(v.Args, env), v.Line, d)
+			applyResourceFiles(fs, modulePath, expandResourceFileArgs(v.Args, env), v.Line, d)
+		case *AllResourceFilesStmt:
+			if slices.ContainsFunc(v.Args, func(arg ANY) bool { return arg.string() == "*" || arg.string() == "?" }) {
+				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Wildcards in [[imp]]" + stmtMacroName(v) + "[[rst]] are not allowed"})
+			}
+
+			if isGoModuleType(d.unit.Type) {
+				entries := expandAllResourceFiles(d, nil, fs, modulePath, env, v)
+
+				applyGoResource(fs, modulePath, entries, d)
+
+				break
+			}
+
+			d.resourcePeerDeferred = true
+
+			before := len(d.resources)
+
+			d.resources = expandAllResourceFiles(d, d.resources, fs, modulePath, env, v)
+
+			seq := d.nextDeclSeq()
+
+			for i := before; i < len(d.resources); i++ {
+				d.resources[i].DeclSeq = seq
+			}
+
+			if len(d.resources) > before {
+				d.resources[len(d.resources)-1].EndsBatch = true
 			}
 
 		case *DeclareResourceStmt:
@@ -3332,28 +3190,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if v.Raw == strPeerPolicy {
-				appendPeerPolicyMacro(v.Args, env, &d.setVars, modulePath, onWarn)
-
-				continue
-			}
-
-			if platform.peerOverride != peerOverridePublic && len(v.Args) != 0 && v.Args[0].str() == strPeerToPolicyOverride &&
-				d.confMacroDepth == 0 && peerPolicySetter(v.Raw) && platform.protectsPeerOverride() {
-				ctx.warnPrivatePeerOverride(v.Raw, modulePath, v.Line, onWarn)
-
-				continue
-			}
-
-			if v.Name == tokSetAppendWithGlobal {
-				if !dropsMacro(d, modulePath, v.macroName(), onWarn) {
-					d.setAppendWithGlobal(ctx, platform.conf, env, modulePath, v, onWarn)
-					recordHandledMacro(v.Name, v.Args)
-				}
-
-				continue
-			}
-
 			if v.Raw == strRunJavaProgram {
 				raw := v.Args
 
@@ -3429,16 +3265,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				} else if v.Name == tokUseRecipe {
 					expanded.Args = []ANY{internStr(collectTestRecipe(v.Args, env)).any()}
 				} else if v.Name != tokEnv && v.Name != tokAddCustomExplicitLinterCheck && !(v.Name == tokSetAppend && len(v.Args) > 0 && v.Args[0].str() == strTestEnvValue) {
-					if v.Name == tokPySrcs && (d.usePython2 || platform.conf.program.commands[pyResfsPackMacro] != nil || platform.conf.program.commands[pyAssertRewriteMacro] != nil) ||
-						v.Name == tokTestSrcs && platform.conf.program.commands[pyAssertRewriteMacro] != nil {
+					if v.Name == tokPySrcs && d.usePython2 {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
 					} else if v.Name == tokCopyFile || v.Name == tokCopyFileWithContext {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
 					} else if v.Name == tokSetAppend && textAppend != nil {
-						expanded.Args = textAppend.args
+						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
 					} else if v.Name == tokSetAppend {
 						expanded.Args, _ = derefList(v.Args, env)
-					} else if v.Name != tokEnable && v.Name != tokDisable {
+					} else {
 						expanded.Args = expandStmtTokens(v.Args, env)
 					}
 				}
@@ -3453,32 +3288,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					applyLargeFiles(fs, ctx.scannerForPlatform(platform).codegen, modulePath, expanded, d, onWarn)
 					recordHandledMacro(expanded.Name, expanded.Args)
 				} else {
-					handled := true
-
-					if expanded.Name == tokCgoCflags && !policyDrops(d, expanded.Raw) {
-						d.collectCgoFlags(ctx, modulePath, kind, language, expanded, env, onWarn, platform)
-					} else if (expanded.Raw == strCuteDslKernelImpl || expanded.Raw == strGPUCodegenEnvironment) &&
-						d.collectGPUCodegen(ctx, modulePath, kind, language, expanded.Raw, expanded, env, onWarn, platform) {
-						handled = true
-					} else if expanded.Raw == strProcessUsrvFiles && d.collectUsrvActions(ctx, platform.conf, modulePath, expanded.Args, onWarn) {
-						handled = true
-					} else if expanded.Name == tokGenerateImplib {
-						d.addImplib(platform.conf, expanded.Args)
-					} else if !d.addRosCommand(platform.conf, modulePath, expanded, onWarn) {
-						handled = applyUnknownStmt(fs, ctx.autoincludeIdx, modulePath, expanded, d, env, onWarn)
-					}
-
-					if !handled {
+					if !applyUnknownStmt(fs, modulePath, expanded, d, env, onWarn) {
 						if v.Expanded {
 							collectStmts(ctx, modulePath, kind, language, v.Body, env, d, onWarn, platform)
 						} else {
-							if alias := platform.conf.moduleAlias(d.confModule, expanded.Raw); alias != expanded.Raw {
-								expanded.Raw = alias
-								expanded.Name = internTokMaybeSTR(alias)
-								handled = applyUnknownStmt(fs, ctx.autoincludeIdx, modulePath, expanded, d, env, onWarn)
-							}
-
-							expandConfMacro(ctx, modulePath, kind, language, expanded, handled, env, d, onWarn, platform)
+							expandConfMacro(ctx, modulePath, kind, language, expanded, false, env, d, onWarn, platform)
 						}
 					} else if d.moduleStmt != nil && !d.moduleEnded && !d.interpreting && !policyDrops(d, expanded.macroName()) {
 						d.expandBodyAtParse(ctx, modulePath, kind, language, expanded.Raw, expanded.Args, expanded.Line, env, onWarn, platform)
@@ -3496,10 +3310,13 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					}
 				}
 
-				switch expanded.Name {
-				case tokEnable, tokDisable, tokSetAppend, tokSetListPreSuf:
-					if len(expanded.Args) != 0 {
-						if st := expanded.Args[0].str(); st != 0 {
+				if expanded.Name == tokEnable || expanded.Name == tokDisable || expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf {
+					for i, arg := range expanded.Args {
+						if (expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf) && i > 0 {
+							break
+						}
+
+						if st := arg.str(); st != 0 {
 							platform.conf.set(env, internEnvSTR(st), &d.setVars)
 						}
 					}
@@ -3630,11 +3447,11 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 		return ModuleUnit{Type: name, Tag: unitTagPy3, CCTag: tagPy3, ObjSuf: tagPy3, ARPrefix: "libpy3", GlobalARTag: tagPy3Global, SbomLang: unitSbomCpp}
 	case tokPy23NativeLibrary:
 		return ModuleUnit{Type: name, Tag: unitTagPy3, HashTag: unitTagPy3Native, CCTag: tagPy3Native, ObjSuf: tagPy3, ARPrefix: "libpy3c", GlobalARTag: tagPy3NativeGlobal, SbomLang: unitSbomCpp}
-	case tokYqlPrebuiltTool, tokNotsBundleRunner:
+	case tokYqlPrebuiltTool:
 		return ModuleUnit{Type: tokPrebuiltProgram, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
-	case tokYqlPythonUdf, tokPrebuiltYqlPythonUdf:
+	case tokYqlPythonUdf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy2, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy2}
-	case tokYqlPython3Udf, tokPrebuiltYqlPython3Udf:
+	case tokYqlPython3Udf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy3, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy3}
 	case tokYqlUdf, tokYqlUdfContrib:
 		if kind != KindLib {
@@ -3819,7 +3636,7 @@ func warnUnmodelledMacro(onWarn func(Warn), modulePath string, name TOK) {
 	onWarn(Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q not modelled — implement its upstream semantics (see yatool/build/conf, yatool/build/ymake.core.conf); skipped", modulePath, name.string())})
 }
 
-func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
+func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
 	if applyRustMacro(v, modulePath, env, d) {
 		return true
 	}
@@ -3861,46 +3678,17 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		return true
 	}
 
-	if v.Raw == strAllResourceFiles || v.Raw == strAllResourceFilesFromDirs {
-		if slices.ContainsFunc(v.Args, func(arg ANY) bool { return arg.string() == "*" || arg.string() == "?" }) {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Wildcards in [[imp]]" + v.Raw.string() + "[[rst]] are not allowed"})
-		}
-
-		return false
-	}
-
-	if v.macroName() == strAddCheckPyImports {
-		d.pythonImportCheck = pythonImportRequested
-
-		return true
-	}
-
-	if v.macroName() == strAddPyLinterCheck && d.collectPython2Flake8(fs, v.Args, env) {
-		return true
-	}
-
 	if v.Name == tokData {
 		dataStatementErrors(fs, modulePath, v, onWarn)
 	}
 
-	if v.Raw == strAiReference {
-		applyAIReference(fs, modulePath, v, &d.test, env, onWarn)
-		return true
-	}
-
-	if applyTestMacro(v, &d.test, env) {
+	if applyTestMacro(v, d, env) {
 		return true
 	}
 
 	if d.nots != nil {
 		if forbid, ok := d.nots.Forbids[v.macroName()]; ok {
 			d.macroCalls = append(d.macroCalls, UnknownStmt{Name: tokInvalid, Raw: forbid, Args: v.Args, Line: v.Line})
-
-			return true
-		}
-
-		if v.macroName() == strTsRuntimeBinConfigure {
-			configureNotsRuntimeCopies(fs, modulePath, env, onWarn)
 
 			return true
 		}
@@ -3960,6 +3748,10 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			if contribCreditsMissing(modulePath, pluginArgLiterals(v.Args), env) {
 				msg = "License texts not found. See https://st.yandex-team.ru/DTCC-324"
 			}
+		case strAiReference:
+			for _, missing := range aiReferenceMissing(fs, pluginArgLiterals(v.Args)) {
+				report("AI_REFERENCE: " + missing + " does not exist in Arcadia")
+			}
 		}
 
 		if msg != "" {
@@ -4017,7 +3809,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokGlob, tokLateGlob:
 		applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
 	case tokAddCustomExplicitLinterCheck:
-		d.collectCustomStyle(fs, modulePath, v.Args, env)
+		d.collectCustomStyle(modulePath, v.Args, env)
 	case tokSdcDiagsSplitGeneratorV3:
 		applySdcDiagsSplitGeneratorV3(fs, modulePath, v, env, d, onWarn)
 	case tokSdcDiagsSplitGeneratorV4:
@@ -4036,8 +3828,8 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 			warnUnmodelledMacro(onWarn, modulePath, v.Name)
 		}
-	case tokRosDir, tokRosPartial, tokRosSrcs:
-		applyRosStmt(fs, modulePath, v, env, d, onWarn)
+	case tokRosDir, tokRosPartial, tokRosSrcs, tokRosMsgCmd, tokRosZeroCopyMsgCmd, tokRosSrvCmd:
+		applyRosStmt(modulePath, v, env, d, onWarn)
 	case tokTaskletReg, tokTaskletRegExt:
 		applyTaskletRegistration(v, d, env)
 	case tokSdcInstall:
@@ -4074,8 +3866,18 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		applyDeclareInDirs(fs, modulePath, v, env, onWarn)
 	case tokRestrictPath:
 		restrictPath(modulePath, expandStmtTokens(v.Args, env), onWarn)
-	case tokYaToolsConfPlugin:
-		d.addYaToolsConf(fs, modulePath, v, onWarn)
+	case tokYaToolsConf:
+		if len(v.Args) != 1 {
+			throwFmt("%s: YA_TOOLS_CONF expects one directory, got %d arguments", modulePath, len(v.Args))
+		}
+
+		report := func(msg string) {
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
+		}
+
+		for _, args := range yaToolsConfResourceFiles(fs, expandStmtTokenAny(v.Args[0], env).string(), report) {
+			applyResourceFiles(fs, modulePath, args, v.Line, d)
+		}
 	case tokSetResourceUriFromJson:
 		name := "SET_RESOURCE_URI_FROM_JSON"
 
@@ -4158,7 +3960,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokNoSplitDwarf:
 		d.splitDwarf = false
 	case tokStylePython, tokStyleRuff:
-		d.collectExplicitPythonStyle(fs, v, env)
+		d.collectExplicitPythonStyle(v, env)
 	case tokLlvmBc:
 		stmt := &LlvmBcStmt{ClangBCRoot: env.string(envCLANG_BC_ROOT), LLCTool: env.string(envLLVM_LLC_TOOL), DeclSeq: d.nextDeclSeq()}
 		i := 0
@@ -4284,10 +4086,25 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		for _, name := range goDirSources(fs, dir) {
 			d.srcs = append(d.srcs, SrcMeta{Source: source(dir + "/" + name).any(), Prio: stmtPrioDefault, Seq: d.nextDeclSeq()})
 		}
+	case tokStyleCpp:
+		if len(v.Args) != 0 && v.Args[0] != kwCONFIG_TYPE.any() {
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
+		} else {
+			d.collectCPPStyle(v, env)
+		}
+
+		env.setBool(envUseAllSrcs, true)
+		d.headers(fs, modulePath, []ANY{str4.any()}, onWarn)
+
+		if noLint := env.string(envNoLintValue); noLint != "none" && noLint != "none_internal" {
+			d.peerdirs = append(d.peerdirs, strBuildPlatformClangFormat.any())
+		}
 	case tokHeaders:
 		d.headers(fs, modulePath, v.Args, onWarn)
-	case tokAddCppLinterCheck:
-		d.collectCPPStyle(fs, autoincludes, modulePath, v.Args, env, onWarn)
+	case tokStyleCppUserSessions, tokStyleCppYt, tokStyleCppMaps:
+		d.collectCPPStyle(v, env)
+		env.setBool(envUseAllSrcs, true)
+		d.headers(fs, modulePath, []ANY{str4.any()}, onWarn)
 	case tokSetCustomClangTidy:
 		if len(v.Args) != 2 {
 			throwFmt("SET_CUSTOM_CLANG_TIDY expects a resource module and variable name")
@@ -4330,6 +4147,12 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		d.goLdflags = append(d.goLdflags, expandStmtTokens(v.Args, env)...)
 	case tokGoLinkFlags:
 		d.goLinkFlags = append(d.goLinkFlags, expandStmtTokens(v.Args, env)...)
+	case tokCgoCflags:
+
+		expanded := expandStmtTokens(v.Args, env)
+
+		d.cgoCflags = append(d.cgoCflags, expanded...)
+		d.cFlags = append(d.cFlags, expanded...)
 	case tokLicense:
 
 		d.hasLicense = true
@@ -4398,10 +4221,28 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		}
 
 		d.ragel6Builds = append(d.ragel6Builds, Ragel6BuildStmt{Src: args[0].string(), Options: args[1:], DeclSeq: d.nextDeclSeq()})
+	case tokGrpc:
+		if !d.grpc {
+			d.grpcOutputIndex = len(d.cppProtoPlugins)
+		}
+
+		d.grpc = true
+
+		if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
+			d.pyProtoPlugins = append(d.pyProtoPlugins, PyProtoPlugin{
+				Name: "grpc_py", ToolPath: argContribToolsProtocPluginsGrpcPython.string(),
+				OutputSuffixes: []string{"_pb2_grpc.py"},
+				Deps:           []ANY{strContribPythonGrpcio.any()},
+			})
+		}
+
+		if !isGoModuleType(d.unit.Type) && !pythonProtoPeerContext(d) {
+			d.peerdirs = append(d.peerdirs, strContribLibsGrpc.any())
+		}
 	case tokProtoToNamespace:
 		collectProtoToNamespace(fs, modulePath, v, d, env, onWarn)
 	case tokRegisterYqlPythonUdf:
-		registerYqlPythonUdf(modulePath, v, d, env, onWarn)
+		registerYqlPythonUdf(fs, modulePath, v, d, env, onWarn)
 	case tokClangWarnings:
 		args := expandStmtTokens(v.Args, env)
 
@@ -4409,8 +4250,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
 		}
 
-		env.appendANYs(envClangUserWarnings, args)
-		d.setVars.append(envClangUserWarnings.str(), args)
+		d.clangWarnings = append(d.clangWarnings, args...)
 	case tokFbsNamespace:
 		if len(v.Args) == 0 {
 			throwFmt("FBS_NAMESPACE expects a namespace and optional path")
@@ -4482,7 +4322,8 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		if len(v.Args) == 0 {
 			throwFmt("gen: PROTO_NAMESPACE expects at least 1 argument")
 		}
-		return false
+
+		d.protoNamespace = ptr(v.Args[len(v.Args)-1])
 	case tokUseSdcMeta:
 
 		d.setVars.set(strUSE_SDC_META, strYes)
@@ -4490,6 +4331,9 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 		d.setVars.set(str_GO_PACKAGE_VALUE, v.Args[0].str())
 		env.setStringID(envGoPackageOverride, v.Args[0].str())
+	case tokExportYmapsProto:
+		d.protoNamespace = ptr(mapsDocProtoNS.any())
+		d.protoAddInclGlobal = append(d.protoAddInclGlobal, mapsDocProto)
 	case tokYmapsSproto:
 		if env.bool(envGO_PROTO) {
 			break
@@ -4556,35 +4400,58 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		applyArchiveAsmStmt(v, d)
 	case tokLj21Archive:
 		applyLj21ArchiveStmt(v, d)
-	case tokEnable, tokDisable:
-		if len(v.Args) == 0 {
-			break
+	case tokEnable:
+
+		for _, aTok := range v.Args {
+			a := aTok.textSTR()
+			name := internEnvSTR(a)
+
+			env.setBool(name, true)
+			d.captureResourcePeerPolicy(name, env)
+
+			d.setVars.set(a, strYes)
+
+			switch a {
+			case strSanitizerType:
+				setupPythonImportMask(env, d)
+			case strMuslLite:
+				d.muslLite = true
+			case strPybuildNoPyc:
+				d.pyBuildNoPYC = true
+			case strPybuildNoPy:
+				d.pyBuildNoPY = true
+			case strPythonSqlite3:
+				d.pythonSQLite3 = true
+			case strUseLightPy2cc:
+				d.useLightPy2cc = true
+			}
 		}
+	case tokDisable:
 
-		// ymake's SetStatement uses the first argument as a literal variable name.
-		v.Args = v.Args[:1]
-		variable := v.Args[0].textSTR()
-		name := internEnvSTR(variable)
-		enabled := v.Name == tokEnable
-		value := strNo
+		for _, aTok := range v.Args {
+			a := aTok.textSTR()
+			name := internEnvSTR(a)
 
-		if enabled {
-			value = strYes
-		}
+			env.setBool(name, false)
+			d.captureResourcePeerPolicy(name, env)
 
-		env.setStrID(name, value)
-		d.captureResourcePeerPolicy(name, env)
-		d.setVars.set(variable, value)
+			if a == strSanitizerType {
+				setupPythonImportMask(env, d)
+			}
 
-		switch variable {
-		case strMuslLite:
-			d.muslLite = d.muslLite || enabled
-		case strPythonSqlite3:
-			d.pythonSQLite3 = enabled
-		case strUseLightPy2cc:
-			d.useLightPy2cc = enabled
-		case strNeedGoogleProtoPeerdirs:
-			d.needGoogleProtoPeerdirs = d.needGoogleProtoPeerdirs && enabled
+			d.setVars.set(a, strNo)
+
+			if a == strPythonSqlite3 {
+				d.pythonSQLite3 = false
+			}
+
+			if a == strUseLightPy2cc {
+				d.useLightPy2cc = false
+			}
+
+			if a == strNeedGoogleProtoPeerdirs {
+				d.needGoogleProtoPeerdirs = false
+			}
 		}
 	case tokExplicitOutputs:
 		d.unionExplicitOutputs = append(d.unionExplicitOutputs, expandSourceArguments(v.Args, env)...)
@@ -4606,7 +4473,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			}
 		}
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{
 			CFlags:          extras,
 			FlatOutput:      true,
 			PyRegisterLimit: len(d.pyRegister) + 1,
@@ -4619,7 +4486,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 
 		filename := v.Args[0]
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{FlatOutput: true, PyRegisterLimit: len(d.pyRegister) + 1}})
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{FlatOutput: true, PyRegisterLimit: len(d.pyRegister) + 1}})
 	case tokSrcCAvx, tokSrcCAvx2, tokSrcCAvx512, tokSrcCAmx, tokSrcCSse2, tokSrcCSse3, tokSrcCSsse3,
 		tokSrcCSse4, tokSrcCSse41, tokSrcCXop:
 
@@ -4632,7 +4499,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		filename := v.Args[0]
 		flags := concat(variant.CFlags, v.Args[1:])
 
-		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), ByExtension: true, Compile: CompileSpec{
+		d.srcs = append(d.srcs, SrcMeta{Source: filename, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Compile: CompileSpec{
 			CFlags:          flags,
 			FlatOutput:      true,
 			Variant:         variant.Suffix,
@@ -4758,11 +4625,14 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokStyleJSON, tokStyleYAML, tokStyleYQL:
 		d.collectStyleCheck(fs, modulePath, v, env)
 	case tokStyleDetekt:
-		if !styleChecksDisabled(env) {
-			d.addStyleResourcePeers(lookupStyleDefinition(fs, javaDetekt.name).resources)
+		noLint, _ := env.lookupENV(envNoLintValue)
+		tidy, _ := env.lookupENV(envTidy)
+
+		if noLint != "none" && noLint != "none_internal" && tidy != "yes" {
+			d.peerdirs = append(d.peerdirs, internStr(javaDetekt.resourcePeer).any())
 		}
 	case tokStyleYAMLConf:
-		d.collectYAMLStyleWithConfig(fs, modulePath, v, env)
+		d.collectYAMLStyleWithConfig(modulePath, v, env)
 	case tokCollectYAML:
 		files := collectStyleFiles(fs, modulePath, v)
 		texts := make([]string, len(files))
@@ -4772,6 +4642,8 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		}
 
 		env.setString(envYamlLintSrcs, strings.Join(texts, " "))
+	case tokUsrvBuild:
+		d.collectUsrvFiles(v.Args)
 	case tokUsrvAllSrcs:
 		for _, f := range usrvAllSources(fs, modulePath, anyStrs(v.Args)) {
 			d.srcs = append(d.srcs, SrcMeta{Source: internStr(f).any(), Prio: stmtPrioSrcs, Seq: d.nextDeclSeq()})
@@ -4792,10 +4664,6 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			}
 		}
 
-		if !d.usePython2 && env.is(envPy3TestBin, strNo) {
-			return true
-		}
-
 		if moduleRelative {
 			relative := make([]ANY, len(args))
 
@@ -4810,7 +4678,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			args = relative
 		}
 
-		d.test.testFiles = append(d.test.testFiles, expandStmtTokens(args, env)...)
+		d.test.testFiles = append(d.test.testFiles, args...)
 
 		before := len(d.pySrcGroups)
 
@@ -4830,10 +4698,10 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{DeclSeq: d.nextDeclSeq(), Statement: astOne(astUnknowns, stmt), ResourceOffset: len(d.resources), Prio: stmtPrioSrcs})
 	case tokAllPytestSrcs:
 
-		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokTestSrcs, Args: allPytestSrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokAllPySrcs:
 
-		applyUnknownStmt(fs, autoincludes, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
+		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: allPySrcArgs(fs, modulePath, v)}, d, env, onWarn)
 	case tokPyMain:
 		reportPythonVersion(modulePath, "PY_MAIN", env, onWarn)
 
@@ -4853,15 +4721,11 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 			return true
 		}
 
-		d.requestPythonProgramImportCheck(fs, env, pythonImportFromMain)
-
 		d.pyMain = ptr(internStr(arg).any())
 		d.pyMainDeclSeq = d.nextDeclSeq()
 	case tokPyProgramPlugin:
 		if !pyProgram(d, env) {
 			reportPythonPluginTypeError(modulePath, "_PY_PROGRAM", v.Args, onWarn)
-		} else {
-			d.requestPythonProgramImportCheck(fs, env, pythonImportFromProgram)
 		}
 	case tokRegisterSandboxImport:
 
@@ -4894,8 +4758,23 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		valueID := joinAnysSTR(v.Args, " ")
 
 		env.setANY(envImportMaskVariable, valueID.any())
-		d.importMask.local = true
+		setPythonImportMask(valueID.string(), d)
 		d.setVars.set(importMaskVariableSTR, valueID)
+	case tokCppProtoPlugin0, tokCppProtoPlugin, tokCppProtoPlugin2, tokCppEvProtoPlugin:
+		addCPPProtoPlugin(d, parseCPPProtoPlugin(v))
+	case tokTasklet:
+		if len(v.Args) != 0 {
+			throwFmt("TASKLET expects no arguments, got %d", len(v.Args))
+		}
+
+		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokCppProtoPlugin, Args: internAnys([]string{
+			"tasklet_cpp", "tasklet/v1/gen/cpp", ".tasklet.h",
+		})}, d, env, onWarn)
+
+		applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPyProtoPlugin2, Args: internAnys([]string{
+			"tasklet_py", "_tasklet.py", "_sbtask.py", "tasklet/v1/gen/python", "DEPS",
+			"tasklet/v1/domain/sandbox", "tasklet/v1/runtime", "sandbox/sdk2",
+		})}, d, env, onWarn)
 	case tokPyProtoPlugin, tokPyProtoPlugin2:
 		if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 			d.pyProtoPlugins = append(d.pyProtoPlugins, parsePyProtoPlugin(v))
@@ -4905,6 +4784,81 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		applyAliceProtoIncludes(fs, modulePath, v, d)
 	case tokCompileNlg:
 		applyCompileNlg(modulePath, v, d)
+	case tokGenerateTopology:
+		_, lists := goMacroLists(v.Args, "ROS_MESSAGE_HEADERS")
+
+		addCPPProtoPlugin(d, CppProtoPlugin{
+			Name:           "golaunch_generator",
+			ToolPath:       "sdg/sdc/ros/configuration/golaunch/topology/generator",
+			OutputSuffixes: []string{".topology.pb.h"},
+			Deps:           []string{"sdg/sdc/ros/configuration/golaunch/topology/common_deps"},
+			ExtraOutFlag:   joinAnys(lists["ROS_MESSAGE_HEADERS"], ","),
+		})
+	case tokAliceCapability:
+		addCPPProtoPlugin(d, CppProtoPlugin{
+			Name:           "alice_capability_cpp",
+			ToolPath:       "yandex_io/tools/capability_gen",
+			OutputSuffixes: []string{".cap.h"},
+			Deps:           confPluginDeps(fs, "build/internal/conf/project_specific/alice.conf", "ALICE_CAPABILITY"),
+		})
+	case tokApphost:
+		itemDispatcher := ""
+		itemDispatcherHeader := ""
+
+		for i := 0; i < len(v.Args); i++ {
+			switch v.Args[i] {
+			case kwITEM_DISPATCHER.any():
+				i++
+
+				if i < len(v.Args) {
+					itemDispatcher = v.Args[i].string()
+				}
+			case kwITEM_DISPATCHER_HEADER.any():
+				i++
+
+				if i < len(v.Args) {
+					itemDispatcherHeader = v.Args[i].string()
+				}
+			default:
+				throwFmt("gen: %s: APPHOST: unexpected argument %q", modulePath, v.Args[i].string())
+			}
+		}
+
+		addCPPProtoPlugin(d, CppProtoPlugin{
+			Name:           "cpp_plugin",
+			ToolPath:       "apphost/tools/stub_generator/cpp_plugin",
+			OutputSuffixes: []string{".apphost.h"},
+			Deps:           []string{"apphost/tools/stub_generator/cpp_includes"},
+			ExtraOutFlag:   "item_dispatcher=" + itemDispatcher + ",item_dispatcher_header=" + itemDispatcherHeader,
+		})
+	case tokCppEvlog:
+
+		addCPPProtoPlugin(d, CppProtoPlugin{
+			Name:     event2cppPluginName,
+			ToolPath: event2cppToolPath,
+			Deps:     []string{strLibraryCppEventlog.string()},
+		})
+	case tokYaff:
+		conf := confProtoPlugin(fs, yabsConfRel, "YAFF")
+		plugin := parseYAFF(v, conf.namespace)
+
+		plugin.Deps = conf.deps
+
+		if !isGoModuleType(d.unit.Type) {
+			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
+		}
+
+		d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
+	case tokYaffSchema:
+		plugin := parseYAFFSchema(v)
+
+		plugin.Deps = confPluginDeps(fs, yabsConfRel, "YAFF_SCHEMA")
+
+		if !isGoModuleType(d.unit.Type) {
+			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
+		}
+
+		d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
 	case tokPyRegister:
 		reportPythonVersion(modulePath, "PY_REGISTER", env, onWarn)
 
@@ -4979,11 +4933,17 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 				d.captureResourcePeerPolicy(envPassPeers, env)
 			}
 
+			if nameID == strSanitizerType {
+				setupPythonImportMask(env, d)
+			}
+
 			d.setVars.append(nameID, args)
 		}
 	case tokInducedDeps:
+
 		if len(v.Args) >= 2 {
-			kind := v.Args[0].str()
+			toHeader := v.Args[0] != strCpp2.any()
+			toCpp := v.Args[0] != strH.any()
 
 			for _, pTok := range v.Args[1:] {
 				if pTok.vfs() == 0 {
@@ -4992,12 +4952,24 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 					continue
 				}
 
-				d.inducedDeps = append(d.inducedDeps, TypedInclude{
-					Type:    kind,
-					Include: IncludeDirective{kind: includeQuoted, target: includeTarget(pTok)},
-				})
+				dir := IncludeDirective{kind: includeQuoted, target: includeTarget(pTok)}
+
+				if toHeader {
+					d.inducedDeps = appendParsedDirectives(d.inducedDeps, parsedIncludesHeader, dir)
+				}
+
+				if toCpp {
+					d.inducedDeps = appendParsedDirectives(d.inducedDeps, parsedIncludesCpp, dir)
+				}
 			}
 		}
+	case tokGenerateImplib:
+		implib := parseImplib(v.Args)
+
+		implib.DeclSeq = d.nextDeclSeq()
+
+		d.implibs = append(d.implibs, implib)
+		d.linkExcludeLibraries = append(d.linkExcludeLibraries, v.Args[0])
 	case tokLinkExcludeLibraries:
 		d.linkExcludeLibraries = append(d.linkExcludeLibraries, v.Args...)
 	case tokCudaSrcs:
@@ -5124,13 +5096,170 @@ func finishPyRegisterCFlags(d *ModuleData) {
 	}
 }
 
-func cppProtoPluginDeclaration(name STR) bool {
-	switch name {
-	case tokCppProtoPlugin0.str(), tokCppProtoPlugin.str(), tokCppProtoPlugin2.str(), tokCppEvProtoPlugin.str(), strAddCppProtoOut:
-		return true
+func parseCPPProtoPlugin(v UnknownStmt) CppProtoPlugin {
+	requiredArgs := 0
+	outputSuffixes := 0
+
+	switch v.Name {
+	case tokCppProtoPlugin0:
+		requiredArgs = 2
+	case tokCppProtoPlugin, tokCppEvProtoPlugin:
+		requiredArgs = 3
+		outputSuffixes = 1
+	case tokCppProtoPlugin2:
+		requiredArgs = 4
+		outputSuffixes = 2
 	}
 
-	return false
+	if len(v.Args) < requiredArgs {
+		throwFmt("gen: %s expects at least %d arguments, got %d", v.Name, requiredArgs, len(v.Args))
+	}
+
+	plugin := CppProtoPlugin{
+		Name:          v.Args[0].string(),
+		ToolPath:      v.Args[1].string(),
+		ApplyToEvents: v.Name == tokCppEvProtoPlugin,
+	}
+
+	tail := 2
+
+	if outputSuffixes > 0 {
+		plugin.OutputSuffixes = append(plugin.OutputSuffixes, anyStrs(v.Args[tail:tail+outputSuffixes])...)
+		tail += outputSuffixes
+	}
+
+	for tail < len(v.Args) {
+		switch v.Args[tail] {
+		case kwDEPS.any():
+			tail++
+
+			for tail < len(v.Args) && v.Args[tail] != kwEXTRA_OUT_FLAG.any() {
+				plugin.Deps = append(plugin.Deps, v.Args[tail].string())
+				tail++
+			}
+		case kwEXTRA_OUT_FLAG.any():
+			tail++
+
+			if tail >= len(v.Args) {
+				throwFmt("gen: %s EXTRA_OUT_FLAG expects exactly 1 argument", v.Name)
+			}
+
+			if plugin.ExtraOutFlag != "" {
+				throwFmt("gen: %s repeated EXTRA_OUT_FLAG", v.Name)
+			}
+
+			plugin.ExtraOutFlag = v.Args[tail].string()
+			tail++
+		default:
+			throwFmt("gen: %s got unexpected tail token %q; supported suffixes are DEPS and EXTRA_OUT_FLAG", v.Name, v.Args[tail].string())
+		}
+	}
+
+	return plugin
+}
+
+type YaffSections struct {
+	positional   []string
+	namespace    string
+	files        []string
+	experimental []string
+}
+
+func parseYAFFSections(v UnknownStmt) YaffSections {
+	var s YaffSections
+
+	section := STR(0)
+
+	for i := 0; i < len(v.Args); i++ {
+		a := v.Args[i]
+
+		switch a {
+		case kwNAMESPACE.any():
+			i++
+
+			if i >= len(v.Args) {
+				throwFmt("gen: %s NAMESPACE expects a value", v.Name)
+			}
+
+			s.namespace = v.Args[i].string()
+			markUserArg(v.Args[i])
+			section = STR(0)
+		case kwFILES.any():
+			section = kwFILES
+		case kwEXPERIMENTAL.any():
+			section = kwEXPERIMENTAL
+		default:
+			markUserArg(a)
+
+			switch section {
+			case kwFILES:
+				s.files = append(s.files, a.string())
+			case kwEXPERIMENTAL:
+				s.experimental = append(s.experimental, a.string())
+			default:
+				s.positional = append(s.positional, a.string())
+			}
+		}
+	}
+
+	return s
+}
+
+func yaffExtraOutFlag(lead string, s YaffSections) string {
+	groups := []string{
+		lead,
+		strings.Join(prefixEach("file=", s.files), ","),
+		strings.Join(prefixEach("experimental=", s.experimental), ","),
+	}
+
+	return strings.Join(groups, ",")
+}
+
+func parseYAFF(v UnknownStmt, defaultNamespace string) CppProtoPlugin {
+	s := parseYAFFSections(v)
+
+	if !slices.Contains(v.Args, kwNAMESPACE.any()) {
+		s.namespace = defaultNamespace
+	}
+
+	if len(s.positional) != 0 {
+		throwFmt("gen: YAFF got unexpected positional argument %q", s.positional[0])
+	}
+
+	return CppProtoPlugin{
+		Name:           "yaff",
+		ToolPath:       yaffPluginPath,
+		OutputSuffixes: []string{".yaff.h", ".yaff.cpp"},
+		ExtraOutFlag:   yaffExtraOutFlag("namespace="+s.namespace, s),
+	}
+}
+
+func parseYAFFSchema(v UnknownStmt) CppProtoPlugin {
+	s := parseYAFFSections(v)
+
+	if len(s.positional) < 1 {
+		throwFmt("gen: YAFF_SCHEMA expects SCHEMA_NAME, got %d positional args", len(s.positional))
+	}
+
+	schemaName := s.positional[0]
+	namespace := s.namespace
+
+	if len(s.positional) >= 2 {
+		namespace = s.positional[1]
+	}
+
+	if len(s.positional) > 2 {
+		throwFmt("gen: YAFF_SCHEMA got unexpected positional argument %q", s.positional[2])
+	}
+
+	lead := "tag=" + schemaName + ",namespace=" + namespace
+
+	return CppProtoPlugin{
+		Name:           "yaff_" + schemaName,
+		ToolPath:       yaffPluginPath,
+		OutputSuffixes: []string{"_" + schemaName + ".yaff.h", "_" + schemaName + ".yaff.cpp"},
+		ExtraOutFlag:   yaffExtraOutFlag(lead, s),
+	}
 }
 
 func moduleAssignsLang(name TOK) bool {
@@ -5143,7 +5272,7 @@ func moduleAssignsLang(name TOK) bool {
 }
 
 func pythonSourceModuleType(name TOK) STR {
-	if name == tokGoDll || name != tokSoProgram && isDllModuleType(name) {
+	if name == tokGoDll || isDllModuleType(name) {
 		return kwDLL
 	}
 
@@ -5254,6 +5383,7 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 	}
 
 	d.pythonSourceEntry = true
+	d.pythonSourceProgram = moduleType == "PROGRAM"
 
 	if env.is(envUSE_ARCADIA_PYTHON, strYes) {
 		mainPeer := "library/python/runtime_py3/main"
@@ -5275,6 +5405,10 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 		}
 	}
 
+	if d.pythonSourceProgram && !d.noCheckImportsDisabled && !env.bool(envCppAnalysisMode) {
+		*peers = append(*peers, strLibraryPythonTestingImportTest.any())
+	}
+
 	return true
 }
 
@@ -5289,7 +5423,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		return
 	}
 
-	d.requestPythonProgramImportCheck(fs, env, pythonImportFromSources)
 	reportPythonVersion(modulePath, "PY_SRCS", env, onWarn)
 
 	v.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
@@ -5336,10 +5469,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		a := v.Args[i]
 
 		switch a {
-		case strSelectiveInputs.any():
-			d.pySrcGroups[group].SelectiveInputs = true
-
-			continue
 		case kwGLOBAL.any():
 			continue
 		case kwTOP_LEVEL.any():
@@ -5605,25 +5734,14 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			pyModules = append(pyModules, scope.moduleNameSTR(modulePath, src))
 		}
 
-		if !d.usePython2 && scope.isPytestSource(modulePath, src) {
-			scope.TestModule = true
-			d.pySrcGroups[group].HasTestSources = true
-		}
-
-		decl := DeclaredSource{Token: srcID.any()}
-
 		if srcID == 0 {
 			d.pySrcs = append(d.pySrcs, internStr(src).any())
-			decl.Token = internAny(src)
-
-			if orig, _, _ := strings.Cut(literal, "="); orig != src && !extIsGztproto(orig) {
-				decl.Argument = internStr(orig)
-			}
+			d.pyGroupSrcs = append(d.pyGroupSrcs, DeclaredSource{Token: internAny(src)})
 		} else {
 			d.pySrcs = append(d.pySrcs, srcID.any())
+			d.pyGroupSrcs = append(d.pyGroupSrcs, DeclaredSource{Token: srcID.any()})
 		}
 
-		d.pyGroupSrcs = append(d.pyGroupSrcs, decl)
 		d.pyGroupScopes = append(d.pyGroupScopes, scope)
 	}
 
@@ -5968,6 +6086,13 @@ func isYqlUdfStaticModule(name TOK) bool {
 	return false
 }
 
+func yqlUdfImplicitPeers() []string {
+	return []string{
+		"yql/essentials/public/udf",
+		"yql/essentials/public/udf/support",
+	}
+}
+
 func isPyLibraryType(name TOK) bool {
 	switch name {
 	case tokPy23NativeLibrary, tokPy3Library, tokPy23Library, tokPy2Library,
@@ -6106,9 +6231,6 @@ func (phase TokenExpansion) policies(track *SourceTextTracker) (deref, render su
 
 	switch phase {
 	case tokenExpandLazy:
-		return deref, render
-	case tokenExpandLazyKeepRoots:
-		deref.literal, render.literal = rootVar, rootVar
 		return deref, render
 	case tokenExpandArguments:
 		deref.reserved, render.reserved = keepDeferredVar, keepDeferredVar
@@ -6255,10 +6377,6 @@ func expandSingleRef(text string, env Environment, phase TokenExpansion) ([]ANY,
 	}
 
 	switch phase {
-	case tokenExpandLazyKeepRoots:
-		if rootVar(name) {
-			return nil, false
-		}
 	case tokenExpandStatement:
 		if pathArgumentsReservedVar(name) {
 			return nil, false
@@ -6838,9 +6956,68 @@ func applyCompileNlg(modulePath string, v UnknownStmt, d *ModuleData) {
 	d.srcs = append(d.srcs, SrcMeta{Source: str("register.cpp"), Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Global: true})
 }
 
-func appendCompilerFlags(args []ANY, env Environment, name STR, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses, conf *Conf, module *confModule) ([]ANY, []ANY, []ANY) {
+type ConfPluginKey struct {
+	fs    *Tree
+	macro string
+}
+
+func confPluginDeps(fs *Tree, confRel, macro string) []string {
+	return confProtoPlugin(fs, confRel, macro).deps
+}
+
+type ConfProtoPlugin struct {
+	deps      []string
+	namespace string
+}
+
+func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
+	key := ConfPluginKey{fs: fs, macro: macro}
+
+	if v, ok := confPluginDepsCache.Load(key); ok {
+		return v.(ConfProtoPlugin)
+	}
+
+	var conf ConfProtoPlugin
+
+	if fs.isFile(srcRootRel, confRel) {
+		inMacro := false
+
+		for _, line := range strings.Split(string(concatChunks(fs.read(confRel))), "\n") {
+			line = strings.TrimSpace(line)
+
+			switch {
+			case strings.HasPrefix(line, "macro "+macro+"("):
+				inMacro = true
+
+				if _, value, ok := strings.Cut(line, `NAMESPACE="`); ok {
+					conf.namespace, _, _ = strings.Cut(value, `"`)
+				}
+			case inMacro && line == "}":
+				inMacro = false
+			case inMacro && strings.HasPrefix(line, "CPP_PROTO_PLUGIN"):
+				fields := strings.Fields(line[strings.IndexByte(line, '(')+1 : strings.LastIndexByte(line, ')')])
+
+				if i := slices.Index(fields, "DEPS"); i >= 0 {
+					for _, f := range fields[i+1:] {
+						if f == "EXTRA_OUT_FLAG" {
+							break
+						}
+
+						conf.deps = append(conf.deps, f)
+					}
+				}
+			}
+		}
+	}
+
+	confPluginDepsCache.Store(key, conf)
+
+	return conf
+}
+
+func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses) ([]ANY, []ANY) {
 	if slices.IndexFunc(args, func(arg ANY) bool { return !literalCompilerFlag(arg) }) < 0 {
-		return appendLiteralCompilerFlags(args, env, name, allGlobal, global, own, conf, module)
+		return appendLiteralCompilerFlags(args, env, name, allGlobal, global, own)
 	}
 
 	var values []string
@@ -6883,11 +7060,10 @@ func appendCompilerFlags(args []ANY, env Environment, name STR, allGlobal bool, 
 		}
 	}
 
-	body, origins := compilerFlagForwardingWithoutRoots(name.string()+" "+strings.Join(bound, " "), env, map[string][]ANY{"Flags": ids})
+	body, origins := compilerFlagForwardingWithoutRoots(name+" "+strings.Join(bound, " "), env, map[string][]ANY{"Flags": ids})
 	words := sourceWordSpans(body, func(r rune) bool { return r == ' ' })
 
 	var globalValues, ownValues []string
-	globalStart, globalUses := len(global), uses.Global
 
 	nextGlobal := false
 
@@ -6905,7 +7081,7 @@ func appendCompilerFlags(args []ANY, env Environment, name STR, allGlobal bool, 
 		if nextGlobal {
 			global = append(global, arg)
 			globalValues = append(globalValues, word)
-			globalUses = resourceKeyUnion(globalUses, compilerFlagWordResources(origins, span))
+			uses.Global = resourceKeyUnion(uses.Global, compilerFlagWordResources(origins, span))
 		} else {
 			own = append(own, arg)
 			ownValues = append(ownValues, word)
@@ -6916,19 +7092,14 @@ func appendCompilerFlags(args []ANY, env Environment, name STR, allGlobal bool, 
 	}
 
 	if len(ownValues) > 0 {
-		appendMacroEnv(env, name.string(), strings.Join(ownValues, " "))
+		appendMacroEnv(env, name, strings.Join(ownValues, " "))
 	}
 
 	if len(globalValues) > 0 {
-		if !conf.allowsGlobalVariable(module, name) {
-			return global[:globalStart], own, internAnys(globalValues)
-		}
-
-		uses.Global = globalUses
-		appendMacroEnv(env, name.string()+"_GLOBAL", strings.Join(globalValues, " "))
+		appendMacroEnv(env, name+"_GLOBAL", strings.Join(globalValues, " "))
 	}
 
-	return global, own, nil
+	return global, own
 }
 
 func compilerFlagRootValue(value string, env Environment) string {

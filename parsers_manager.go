@@ -1,7 +1,5 @@
 package main
 
-import "math/bits"
-
 const (
 	parsedIncludesLocal ParsedIncludeBucket = iota
 	parsedIncludesRagelNative
@@ -20,6 +18,12 @@ type ParsedIncludeBucket uint8
 type ParsedInclude = IncludeDirective
 
 type ParsedIncludeSet [parsedIncludeBucketCount][]IncludeDirective
+
+func appendParsedDirectives(set ParsedIncludeSet, bucket ParsedIncludeBucket, directives ...IncludeDirective) ParsedIncludeSet {
+	set[bucket] = append(set[bucket], directives...)
+
+	return set
+}
 
 func (set ParsedIncludeSet) bucket(bucket ParsedIncludeBucket) []IncludeDirective {
 	return set[bucket]
@@ -56,24 +60,19 @@ func (pm *IncludeParserManager) protoOutputIncludes(set ParsedIncludeSet) Parsed
 }
 
 type ParsedSource struct {
-	local     []IncludeDirective
-	extra     uint32
-	dir       STR
-	parser    IncludeParserKind
-	bucket    ParsedIncludeBucket
-	extraMask uint8
+	local  []IncludeDirective
+	extra  uint32
+	dir    STR
+	parser IncludeParserKind
+	bucket ParsedIncludeBucket
 }
 
 func (p ParsedSource) includes(cache *SharedParseCache) ParsedIncludeSet {
-	set := ParsedIncludeSet{parsedIncludesLocal: p.local}
-	extra := p.extra
-
-	for mask := p.extraMask; mask != 0; mask &= mask - 1 {
-		set[bits.TrailingZeros8(mask)] = cache.parsedExtras.s[extra]
-		extra++
+	if p.extra != 0 {
+		return cache.parsedExtras.s[p.extra-1]
 	}
 
-	return set
+	return ParsedIncludeSet{parsedIncludesLocal: p.local}
 }
 
 func (p ParsedSource) walkable(cache *SharedParseCache) []IncludeDirective {
@@ -81,29 +80,27 @@ func (p ParsedSource) walkable(cache *SharedParseCache) []IncludeDirective {
 		return p.local
 	}
 
-	bit := uint8(1 << p.bucket)
-	if p.extraMask&bit != 0 {
-		offset := uint32(bits.OnesCount8(p.extraMask & (bit - 1)))
-		return cache.parsedExtras.s[p.extra+offset]
+	if p.extra != 0 {
+		return cache.parsedExtras.s[p.extra-1][p.bucket]
 	}
 
 	return nil
 }
 
 type SharedParseCache struct {
-	directives        *BumpAllocator[IncludeDirective]
-	parsed            DenseMap[STR, ParsedSource]
-	parsedExtras      Vec[[]IncludeDirective] // only non-nil extra buckets, in bucket order
-	conf              *ConfState
-	confFiles         SparseMap[STR, *ConfFile]
-	sysinclYAMLs      SparseMap[STR, []SysIncl]
-	peerPolicies      SparseMap[STR, *PeerPolicies]
-	localPeerPolicies map[[2]STR]*ModulePeerPolicies
-	localPeerPatterns map[string]*PeerPolicyPattern
+	notsLocks    SparseMap[STR, *NotsLockfile]
+	directives   *BumpAllocator[IncludeDirective]
+	parsed       DenseMap[STR, ParsedSource]
+	parsedExtras Vec[ParsedIncludeSet]
+	conf         *ConfState
+	confFiles    SparseMap[STR, *ConfFile]
+	sysinclYAMLs SparseMap[STR, []SysIncl]
+	peerPolicies SparseMap[STR, *PeerPolicies]
 }
 
 func newSharedParseCache() *SharedParseCache {
 	return &SharedParseCache{
+		notsLocks:    newSparseMap[STR, *NotsLockfile](64),
 		confFiles:    newSparseMap[STR, *ConfFile](64),
 		sysinclYAMLs: newSparseMap[STR, []SysIncl](64),
 		peerPolicies: newSparseMap[STR, *PeerPolicies](4),
@@ -115,11 +112,9 @@ func newSharedParseCache() *SharedParseCache {
 type IncludeParserManager struct {
 	fs              *Tree
 	cache           *SharedParseCache
-	notsLegacyURLs  *[notsLegacyURLCacheSize]notsLegacyURL
 	scanConfigs     map[uint64]*ScanConfig
 	scanConfigCount uint32
 	addinclIndex    DenseMap[STR, []VFS]
-	addinclDirs     DenseMap[STR, []VFS]
 	addinclIndexed  BitSet
 	addinclArena    *BumpAllocator[VFS]
 	registry        IncludeDirectiveParserRegistry
@@ -208,16 +203,17 @@ func (pm *IncludeParserManager) sourceParsed(vfsPath VFS, ctxParser IncludeDirec
 		parsed.dir = internDirText(pathDir(rel))
 	}
 
-	parsed.extra = uint32(pm.cache.parsedExtras.len())
-	for i, entries := range out[1:] {
+	for _, entries := range out[1:] {
 		if entries != nil {
-			pm.cache.parsedExtras.pushBack(entries)
-			parsed.extraMask |= 1 << (i + 1)
-		}
-	}
+			pm.cache.parsedExtras.pushBack(out)
+			parsed.extra = uint32(pm.cache.parsedExtras.len())
 
-	if parsed.dir == 0 && parsed.extraMask != 0 {
-		parsed.dir = internDirText(pathDir(rel))
+			if parsed.dir == 0 {
+				parsed.dir = internDirText(pathDir(rel))
+			}
+
+			break
+		}
 	}
 
 	pm.cache.parsed.put(key, parsed)
@@ -240,32 +236,21 @@ func (pm *IncludeParserManager) indexAddincl(a VFS) {
 	root := a.rel()
 
 	if !root.cleanPath() {
-		// Keep the spelling used by the full-path index for noncanonical roots.
-		pm.fs.walkDirID(dirKey(base), func(rel string, _ STR, isDir bool) bool {
-			if isDir {
-				return true
-			}
-			pm.appendAddinclRoot(&pm.addinclIndex, internStr(rel[len(base)+1:]), a)
-			return false
-		})
-		return
+		root = dirKey(base)
 	}
 
-	// First-component matches narrow the source search without walking every
-	// descendant. A qualified include still needs an exact file lookup.
-	for _, entry := range pm.fs.listdir(root).names {
-		name := STR(entry >> 1)
-		if entry&1 == 0 {
-			pm.appendAddinclRoot(&pm.addinclIndex, name, a)
-		} else {
-			pm.appendAddinclRoot(&pm.addinclDirs, name, a)
+	pm.fs.walkDirID(root, func(rel string, _ STR, isDir bool) bool {
+		if isDir {
+			return true
 		}
-	}
-}
 
-func (pm *IncludeParserManager) appendAddinclRoot(index *DenseMap[STR, []VFS], name STR, root VFS) {
-	previous, _ := index.get(name)
-	index.put(name, arenaAppend(pm.addinclArena, previous, root))
+		t := internStr(rel[len(base)+1:])
+		cur, _ := pm.addinclIndex.get(t)
+
+		pm.addinclIndex.put(t, arenaAppend(pm.addinclArena, cur, a))
+
+		return false
+	})
 }
 
 func (pm *IncludeParserManager) resolveScanConfig(ownAddIncl, peerAddIncl, baseSearchPaths []VFS) *ScanConfig {
@@ -286,21 +271,12 @@ func (pm *IncludeParserManager) resolveScanConfig(ownAddIncl, peerAddIncl, baseS
 		baseSearchPaths: baseSearchPaths,
 	}
 
+	sc.ri = buildCfgResolveIndex(sc)
+
 	pm.scanConfigCount++
 	pm.scanConfigs[h] = sc
 
-	return sc
-}
-
-func (pm *IncludeParserManager) includeSearchIndex(sc *ScanConfig) *CfgResolveIndex {
-	if sc.ri != nil {
-		return sc.ri
-	}
-
-	// Local and root hits never consult ADDINCL. Index its directories only
-	// when a lookup reaches the configured search paths.
-	idx := buildCfgResolveIndex(sc)
-	if idx.indexable {
+	if sc.ri.indexable {
 		for _, p := range sc.ownAddIncl {
 			pm.indexAddincl(p)
 		}
@@ -310,6 +286,5 @@ func (pm *IncludeParserManager) includeSearchIndex(sc *ScanConfig) *CfgResolveIn
 		}
 	}
 
-	sc.ri = idx
-	return idx
+	return sc
 }

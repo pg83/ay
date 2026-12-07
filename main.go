@@ -24,7 +24,7 @@ var commands = []Command{
 			"unauthenticated fetch_from_sandbox.py; untar/copy outputs into the build dir.",
 	},
 	{
-		path: []string{"make"}, run: cmdMake, yaCompatible: true,
+		path: []string{"make"}, run: cmdMake,
 		help: "🔨 Generate the build graph for the given targets and write it as JSON.\n" +
 			"Mirrors ymake: --source-root, --sandboxing, -G, -j.",
 	},
@@ -134,8 +134,7 @@ func dispatch(argv []string) {
 }
 
 type GlobalFlags struct {
-	Verbose     bool
-	NoNewPgroup bool
+	Verbose bool
 }
 
 func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
@@ -158,8 +157,6 @@ func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
 			throwFmt("unknown --probe=%q (want map|callsite)", v)
 		case k == "verbose" || k == "v":
 			g.Verbose = true
-		case a == "--no-new-pgroup":
-			g.NoNewPgroup = true
 		case k == "no-report":
 		default:
 			throwFmt("unknown global flag %q", a)
@@ -170,11 +167,10 @@ func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
 }
 
 type Command struct {
-	path         []string
-	run          func(g GlobalFlags, args []string) int
-	help         string
-	hide         bool
-	yaCompatible bool
+	path []string
+	run  func(g GlobalFlags, args []string) int
+	help string
+	hide bool
 }
 
 func clHeader(s string) string {
@@ -258,13 +254,7 @@ func runCommand(argv []string, g GlobalFlags) int {
 	}
 
 	if best >= 0 {
-		command := commands[best]
-
-		if command.yaCompatible {
-			setupYaProcessGroup(g.NoNewPgroup)
-		}
-
-		return command.run(g, argv[bestLen:])
+		return commands[best].run(g, argv[bestLen:])
 	}
 
 	for _, c := range commands {

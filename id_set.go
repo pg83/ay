@@ -36,3 +36,35 @@ func (s *IdSet) add(v VFS) {
 
 	idSetCells.gen.s[id] = s.epoch
 }
+
+func (s *IdSet) spliceOne(v VFS, block []VFS, k int) int {
+	id := v.strID()
+
+	if idSetCells.gen.s[id] == s.epoch {
+		return k
+	}
+
+	idSetCells.gen.s[id] = s.epoch
+	block[k] = v
+
+	return k + 1
+}
+
+func (s *IdSet) spliceNew(win []VFS, block []VFS, k int) int {
+	gen := idSetCells.gen.s
+	epoch := s.epoch
+
+	for _, v := range win {
+		id := v.strID()
+
+		if gen[id] == epoch {
+			continue
+		}
+
+		gen[id] = epoch
+		block[k] = v
+		k++
+	}
+
+	return k
+}

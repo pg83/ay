@@ -1,30 +1,22 @@
 package main
 
 import (
-	"slices"
 	"unsafe"
 )
 
 const (
-	buildClosureBucket = iota
-	sourceClosureBucket
-	closureRoots
+	closureSourceBuckets = 8
+	closureBuckets       = 1 + closureSourceBuckets
 )
 
 func closureBucketIndex(v VFS) int {
-	if v.isBuild() {
-		return buildClosureBucket
+	x := uint32(v)
+
+	if x&1 != 0 {
+		return 0
 	}
 
-	return sourceClosureBucket
-}
-
-func sourceChunkEnd(v VFS) bool {
-	// End a chunk at every 64th path ID. A run keeps its boundaries when
-	// other inputs are inserted or removed before it.
-	const sourceChunkMask = (1<<6 - 1) << 1
-
-	return uint32(v)&sourceChunkMask == 0
+	return 1 + int((x>>1)&(closureSourceBuckets-1))
 }
 
 func bucketListHash(buckets [][]VFS) (uint64, uint64) {
@@ -63,20 +55,18 @@ type BucketListVal struct {
 }
 
 type BucketCache struct {
-	chunks         *BumpAllocator[[]VFS]
-	lists          *BumpAllocator[BucketList]
-	pool           *IndexedBumpAllocator[VFS]
-	intern         *bucketCells[BucketVal]
-	overflow       *bucketCells[BucketVal]
-	listIntern     *bucketCells[BucketListVal]
-	listOverflow   *bucketCells[BucketListVal]
-	h1Mismatches   int
-	overflowed     int
-	scratch        [closureRoots][]VFS
-	inheritedBuild []VFS
-	sourceChunks   [][]VFS
-	bucketEpoch    uint32
-	selfBuild      bool
+	chunks       *BumpAllocator[[]VFS]
+	lists        *BumpAllocator[BucketList]
+	pool         *IndexedBumpAllocator[VFS]
+	intern       *bucketCells[BucketVal]
+	overflow     *bucketCells[BucketVal]
+	listIntern   *bucketCells[BucketListVal]
+	listOverflow *bucketCells[BucketListVal]
+	h1Mismatches int
+	overflowed   int
+	scratch      [closureBuckets][]VFS
+	bucketEpoch  uint32
+	selfBucket   int
 }
 
 func newBucketCache() *BucketCache {
@@ -215,14 +205,11 @@ func (c *BucketCache) clearBucketEpochs() {
 }
 
 func (c *BucketCache) resetScratch(self VFS) {
-	c.inheritedBuild = nil
-	c.sourceChunks = c.sourceChunks[:0]
-
 	for r := range c.scratch {
 		c.scratch[r] = c.scratch[r][:0]
 	}
 
-	c.selfBuild = self.isBuild()
+	c.selfBucket = closureBucketIndex(self)
 	c.bucketEpoch++
 
 	if c.bucketEpoch == 0 {
@@ -243,55 +230,28 @@ func (c *BucketCache) spliceOne(seen *IdSet, v VFS) {
 	r := closureBucketIndex(v)
 
 	c.scratch[r] = append(c.scratch[r], v)
-
-	if r == sourceClosureBucket && sourceChunkEnd(v) {
-		c.finishSourceChunk(c.internBucket(c.scratch[r]))
-	}
-}
-
-func (c *BucketCache) finishSourceChunk(chunk []VFS) {
-	c.sourceChunks = append(c.sourceChunks, chunk)
-	c.scratch[sourceClosureBucket] = c.scratch[sourceClosureBucket][:0]
 }
 
 //go:noinline
-func spliceBucketDistinct(epoch uint16, dst, bucket []VFS) []VFS {
+func (c *BucketCache) spliceBucketSlow(seen *IdSet, bucket []VFS) {
 	gen := unsafe.SliceData(idSetCells.gen.s)
+	epoch := seen.epoch
+	r := closureBucketIndex(bucket[0])
+	dst := c.scratch[r]
 
-	// Share the loop overhead across entries, most of which are already visited.
-	const groupSize = 8
-	end := len(bucket) &^ (groupSize - 1)
-	data := unsafe.Pointer(unsafe.SliceData(bucket))
+	for _, v := range bucket {
+		id := v.strID()
+		cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
 
-	for i := 0; i < end; i += groupSize {
-		group := (*[groupSize]VFS)(unsafe.Add(data, uintptr(i)*unsafe.Sizeof(VFS(0))))
-		dst = spliceBucketVFS(gen, epoch, dst, group[0])
-		dst = spliceBucketVFS(gen, epoch, dst, group[1])
-		dst = spliceBucketVFS(gen, epoch, dst, group[2])
-		dst = spliceBucketVFS(gen, epoch, dst, group[3])
-		dst = spliceBucketVFS(gen, epoch, dst, group[4])
-		dst = spliceBucketVFS(gen, epoch, dst, group[5])
-		dst = spliceBucketVFS(gen, epoch, dst, group[6])
-		dst = spliceBucketVFS(gen, epoch, dst, group[7])
-	}
+		if *cell == epoch {
+			continue
+		}
 
-	for _, v := range bucket[end:] {
-		dst = spliceBucketVFS(gen, epoch, dst, v)
-	}
-
-	return dst
-}
-
-func spliceBucketVFS(gen *uint16, epoch uint16, dst []VFS, v VFS) []VFS {
-	id := v.strID()
-	cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
-
-	if *cell != epoch {
 		*cell = epoch
 		dst = append(dst, v)
 	}
 
-	return dst
+	c.scratch[r] = dst
 }
 
 func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
@@ -300,9 +260,8 @@ func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
 	}
 
 	r := closureBucketIndex(bucket[0])
-	dst := c.scratch[r]
 
-	if r == buildClosureBucket && len(dst) == 0 && !c.selfBuild {
+	if len(c.scratch[r]) == 0 && r != c.selfBucket {
 		gen := unsafe.SliceData(idSetCells.gen.s)
 		epoch := seen.epoch
 
@@ -313,46 +272,23 @@ func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
 			*cell = epoch
 		}
 
-		c.scratch[r] = append(dst, bucket...)
-		c.inheritedBuild = bucket
+		c.scratch[r] = append(c.scratch[r], bucket...)
 
 		return
 	}
 
-	merged := spliceBucketDistinct(seen.epoch, dst, bucket)
-
-	if len(merged) != len(dst) {
-		c.scratch[r] = merged
-
-		if r == sourceClosureBucket && sourceChunkEnd(merged[len(merged)-1]) {
-			if len(dst) != 0 || len(merged) != len(bucket) {
-				bucket = c.internBucket(merged)
-			}
-
-			c.finishSourceChunk(bucket)
-		}
-	}
+	c.spliceBucketSlow(seen, bucket)
 }
 
 func (c *BucketCache) storeScratch(self VFS) Closure {
-	buckets := c.chunks.alloc(closureRoots + len(c.sourceChunks))[:0]
-	dst := c.scratch[buildClosureBucket]
+	buckets := c.chunks.alloc(closureBuckets)[:0]
 
-	if len(dst) != 0 {
-		bucket := c.inheritedBuild
-		// Once a partition takes its first bucket, merging can only append
-		// entries. Reuse that bucket while its contents are still identical.
-		if len(bucket) != len(dst) {
-			bucket = c.internBucket(dst)
+	for r := 0; r < closureBuckets; r++ {
+		if len(c.scratch[r]) == 0 {
+			continue
 		}
 
-		buckets = append(buckets, bucket)
-	}
-
-	buckets = append(buckets, c.sourceChunks...)
-
-	if tail := c.scratch[sourceClosureBucket]; len(tail) != 0 {
-		buckets = append(buckets, c.internBucket(tail))
+		buckets = append(buckets, c.internBucket(c.scratch[r]))
 	}
 
 	list := c.internBucketList(buckets)
@@ -360,38 +296,16 @@ func (c *BucketCache) storeScratch(self VFS) Closure {
 	return Closure{self: self, buckets: list}
 }
 
-// prependClosureChild builds a source closure from one source child.
-func (c *BucketCache) prependClosureChild(self VFS, child Closure) (Closure, bool) {
-	buckets := child.bucketList()
-	sourceStart := 0
+func (c *BucketCache) storeBuckets(self VFS, rest []VFS) Closure {
+	c.resetScratch(self)
 
-	if len(buckets) > 0 && buckets[0][0].isBuild() {
-		sourceStart++
+	for _, v := range rest {
+		r := closureBucketIndex(v)
+
+		c.scratch[r] = append(c.scratch[r], v)
 	}
 
-	sourceBuckets := buckets[sourceStart:]
-
-	for _, bucket := range sourceBuckets {
-		if slices.Contains(bucket, self) {
-			return Closure{}, false
-		}
-	}
-
-	dst := append(c.scratch[sourceClosureBucket][:0], child.self)
-
-	if len(sourceBuckets) > 0 && !sourceChunkEnd(child.self) {
-		dst = append(dst, sourceBuckets[0]...)
-		sourceBuckets = sourceBuckets[1:]
-	}
-
-	c.scratch[sourceClosureBucket] = dst
-
-	out := c.chunks.alloc(sourceStart + 1 + len(sourceBuckets))[:0]
-	out = append(out, buckets[:sourceStart]...)
-	out = append(out, c.internBucket(dst))
-	out = append(out, sourceBuckets...)
-
-	return Closure{self: self, buckets: c.internBucketList(out)}, true
+	return c.storeScratch(self)
 }
 
 type bucketCells[V any] struct {

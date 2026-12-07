@@ -1,14 +1,6 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
-
-var (
-	envPchFlags       = internEnv("_PCH_FLAGS")
-	envPchFlagsGlobal = internEnv("_PCH_FLAGS_GLOBAL")
-)
+var pchKV = KV{P: pkPC, PC: pcRed}
 
 type PchFileStmt struct {
 	Header  ANY
@@ -17,114 +9,78 @@ type PchFileStmt struct {
 }
 
 type pchCommand struct {
-	emit    *EmitContext
-	command structuredCommand
-	locals  []confMacroBinding
-	out     VFS
-	ref     NodeRef
-	scoped  ScopedCommand
-}
-
-func (e *EmitContext) configuredPch(stmt PchFileStmt) (structuredCommand, []confMacroBinding) {
-	conf := e.instance.Platform.conf
-	name := tokGenPchFile.str()
-	macro, command := conf.alias(name), conf.program.commands[name.string()]
-
-	if macro == nil || command == nil || command.cmd == "" {
-		throwFmt("GEN_PCH_FILE: missing configured command")
-	}
-
-	binding := conf.state.bind(macro, []ANY{stmt.Header, stmt.Output})
-
-	if binding.failure != "" {
-		throwFmt("GEN_PCH_FILE: %s", binding.failure)
-	}
-
-	return conf.state.structuredCommand(command), binding.locals
+	emit   *EmitContext
+	header VFS
+	out    VFS
+	tool   VFS
+	ref    NodeRef
+	scoped ScopedCommand
 }
 
 func (e *EmitContext) emitPchFile(stmt PchFileStmt) {
-	command, locals := e.configuredPch(stmt)
+	na := e.ctx.na
 	out := copyFileOutputVFS(e.instance.Path.relString(), stmt.Output.string())
 	header := e.moduleSourceVFS(stmt.Header)
+	toolRef, tool := e.tool(argSdgTier0ToolsMakePchWrapper)
 	ref := e.ctx.emit.reserve()
-	pch := &pchCommand{emit: e, command: command, locals: locals, out: out, ref: ref}
-	node := pch.node(nil)
+	pch := &pchCommand{emit: e, header: header, out: out, tool: tool, ref: ref}
 
 	e.frame.pending++
 
 	pending := e.pendingEmit(func() {
-		if scope := e.ctx.visitScoped(&pch.scoped); scope != nil && scope != e.scope {
-			node = pch.node(scope)
-			pch.updateTools(node.ForeignDepRefs)
+		llvmRoot := e.pchLLVMRoot()
+		resources := na.strs.alloc(3)[:0]
+
+		resources = append(resources, strYMakePython3Name)
+
+		for _, resource := range e.peers.ResourceGlobals {
+			if resource.Value.string() == llvmRoot.string() {
+				resources = append(resources, resource.Name)
+
+				break
+			}
 		}
 
-		e.emitReservedNode(node, ref)
+		if e.instance.Platform.UsesSDKRoot {
+			resources = append(resources, strResourcePatternOSSDKRoot)
+		}
+
+		na.strs.commit(len(resources))
+
+		inputs := na.inputList(na.vfsList(tool), na.vfsList(header))
+
+		e.emitReservedNode(NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: pch.cmds(e.ctx.visitScoped(&pch.scoped)),
+			Env: envVarsVCS, Inputs: inputs, Outputs: na.vfsList(out),
+			DepRefs: na.refList(toolRef), Resources: resources, KV: &pchKV}, input: InputSpec{roots: inputs[1:]},
+		}, ref)
+
 		pch.scoped.rendered = pch
 	})
 
-	e.register(GeneratedFileSpec{OutputPath: out, PrimaryInput: header, ProducerRef: ref, GeneratorRefs: node.ForeignDepRefs, OnUse: pending, Scoped: &pch.scoped})
+	e.register(GeneratedFileSpec{OutputPath: out, PrimaryInput: header, ProducerRef: ref, GeneratorRefs: na.refList(toolRef), OnUse: pending, Scoped: &pch.scoped})
 }
 
-func (p *pchCommand) bindings(scope *CommandScope) commandBindings {
+func (p *pchCommand) cmds(scope *CommandScope) []Cmd {
 	e := p.emit
+	na, d := e.ctx.na, e.d
 	blocks := compilerCommandBlocks(e.pchCCBlocks(scope), true)
-	locals := slices.Grow(slices.Clone(p.locals), 5)
-	includeDirs := make([]ANY, 0, len(blocks.includes))
 
-	for _, arg := range blocks.includes {
-		includeDirs = append(includeDirs, internAny(strings.TrimPrefix(arg.string(), "-I")))
-	}
-
-	var llvmRoot []ANY
+	var head []ANY
 
 	if root := e.pchLLVMRoot(); root != strEmpty.any() {
-		llvmRoot = []ANY{root}
+		head = na.anyList(p.tool.any(), root, p.header.any(), p.out.any(), bldRootDirVFS.any(), srcRootDirVFS.any())
+	} else {
+		head = na.anyList(p.tool.any(), p.header.any(), p.out.any(), bldRootDirVFS.any(), srcRootDirVFS.any())
 	}
 
-	vars := []confMacroBinding{
-		nativeCommandLocal("LLVM_TOOLS_ROOT", llvmRoot),
-		nativeCommandLocal("C_FLAGS_PLATFORM", e.instance.Platform.CCHead),
-		nativeCommandLocal("EXTRA_C_FLAGS", blocks.extraCFlags),
-		nativeCommandLocal("_C__INCLUDE", includeDirs),
-		nativeCommandLocal("CXXFLAGS", slices.Concat(blocks.flags[len(e.d.cc.ClangWarnings):], blocks.cxxTail)),
-	}
+	args := na.chunkList(head,
+		e.instance.Platform.CCHead, blocks.includes, blocks.flags[len(d.cc.ClangWarnings):], blocks.cxxTail, builtinMacroDateTime, macroPrefixMapFlags)
 
-	return commandBindings{
-		env: Environment{s: &e.frame.ifEnv}, conf: e.instance.Platform.conf,
-		locals: append(locals, vars...), moduleVars: vars,
-	}
-}
-
-func (p *pchCommand) node(scope *CommandScope) NodeSpec {
-	e, na := p.emit, p.emit.ctx.na
-	command := e.bindNativeCommand(p.command, p.bindings(scope), KV{})
-	env := command.commandEnv(na, envVarsVCS)
-	cmd := Cmd{CmdArgs: na.chunkList(command.args), Env: env, Cwd: command.cwd}
-	roots := na.rootInputList(na.vfsList(command.inputs...))
-	inputs := appendInputChunks(na, roots, na.inputList(na.vfsList(command.tools...)))
-
-	return NodeSpec{Node: Node{Platform: e.instance.Platform, Cmds: na.cmdList(cmd),
-		Env: env, Inputs: inputs, Outputs: na.vfsList(p.out), ForeignDepRefs: na.refList(command.toolRefs...),
-		Resources: na.strs.list(command.resources...), KV: &command.kv, Extra: nodeExtraKVExts(command.extra),
-	}, input: InputSpec{roots: roots},
-	}
-}
-
-func (p *pchCommand) updateTools(tools []NodeRef) {
-	if info := p.emit.codegen.lookup(p.out); info != nil && info.ProducerRef == p.ref {
-		info.GeneratorRefs = tools
-	}
+	return na.cmdList(Cmd{Resources: blocks.resources, CmdArgs: args, Env: envVarsVCS})
 }
 
 func (p *pchCommand) rebindScope(scope *CommandScope) {
-	e := p.emit
-	node := p.node(scope)
-	e.resolveNodeCodegenDeps(&node)
-	node.Ref = p.ref
-	*e.ctx.emit.nodes.s[p.ref] = node.Node
-
-	p.updateTools(node.ForeignDepRefs)
+	p.emit.ctx.emit.nodes.s[p.ref].Cmds = p.cmds(scope)
 }
 
 func (e *EmitContext) pchCCBlocks(scope *CommandScope) *CcModuleArgBlocks {
@@ -144,16 +100,21 @@ func (e *EmitContext) pchCCBlocks(scope *CommandScope) *CcModuleArgBlocks {
 }
 
 func (e *EmitContext) pchLLVMRoot() ANY {
-	env := Environment{s: &e.frame.ifEnv}
 	name := strLlvmToolsRoot
 
 	if value, ok := e.d.setVars.get(name), e.d.setVars.has(name); ok {
-		return internAny(env.expand(value.string()))
+		return internStr(resolveResourceGlobalRef(value.string(), e.peers.ResourceGlobals)).any()
 	}
 
-	if value := env.string(envLlvmToolsRoot); value != "" {
-		return internAny(env.expand(value))
+	if value := (Environment{s: &e.frame.ifEnv}).string(envLlvmToolsRoot); value != "" {
+		return internStr(resolveResourceGlobalRef(value, e.peers.ResourceGlobals)).any()
 	}
 
-	return internAny(env.string(internEnvSTR(strClang20ResourceGlobal)))
+	for _, resource := range e.peers.ResourceGlobals {
+		if resource.GlobalVar == strClang20ResourceGlobal {
+			return resource.Value.any()
+		}
+	}
+
+	return strEmpty.any()
 }

@@ -16,6 +16,7 @@ func (e *EmitContext) confSelfPeerInstances() []ModuleInstance {
 		return nil
 	}
 
+	shapes := multimoduleShapes[d.confModule.owner]
 	ignored := strings.Fields(Environment{s: &e.frame.ifEnv}.string(envIgnorePeerdirSelf))
 	variants := instance.Platform.conf.peerVariants(d.confModule.owner)
 
@@ -28,12 +29,15 @@ func (e *EmitContext) confSelfPeerInstances() []ModuleInstance {
 			continue
 		}
 
-		self, ok := instance.Platform.conf.variantInstance(instance, d.confModule.owner, variants[at], at)
+		shape, ok := shapes[sub]
 
 		if !ok {
 			throwFmt("gen: %s: .PEERDIRSELF names %s of %s, which ay does not model", instance.Path.relString(), sub.string(), d.confModule.owner.string())
 		}
 
+		self := instance
+
+		self.Kind, self.Language, self.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
 		out = append(out, self)
 	}
 

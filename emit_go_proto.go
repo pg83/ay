@@ -183,8 +183,11 @@ func (e *EmitContext) emitGoProtoSource(meta SrcMeta) {
 	protoRel := e.goProtoRel(meta.Source)
 	base := strings.TrimSuffix(path.Base(protoRel.string()), ".proto")
 	outs := []VFS{build(dir, "/", base, ".pb.go")}
-	env := Environment{s: &e.frame.ifEnv}
-	goOpts := env.expand(env.string(envGoProtoGenPlugins))
+	goOpts := ""
+
+	if d.grpc {
+		goOpts = "plugins=grpc"
+	}
 
 	for _, opt := range d.goProtoOpts {
 		if opt.plugin != "" {

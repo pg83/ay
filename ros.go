@@ -12,13 +12,42 @@ var rosCppDeps = []string{
 	"sdg/sdc/bros/traits/yamakes/roscpp_traits",
 }
 
-var (
-	envRosSplitGeneration = internEnv("_ROS_SPLIT_GENERATION")
-	envRosDir             = internEnv("_ROS_DIR")
-)
+var rosCppIncludes = internStrs([]string{
+	"sdg/sdc/core/rtb/inplace_vector.h",
+	"sdg/sdc/core/rtb/optional.h",
+	"sdg/sdc/core/rtb/optional_io.h",
+	"sdg/sdc/ros/misc/message_serialization_dictionary/registrator.h",
+	"sdg/sdc/bros/serialization/include/ros/serialization.h",
+	"sdg/sdc/bros/serialization/include/ros/serialization_streams.h",
+	"sdg/sdc/bros/serialization/include/ros/serializer.h",
+	"sdg/sdc/bros/traits/include/ros/builtin_message_traits.h",
+	"sdg/sdc/bros/traits/include/ros/message_operations.h",
+	"sdg/sdc/bros/time/include/ros/duration.h",
+	"sdg/sdc/bros/time/include/ros/time.h",
+})
+
+var rosZeroCopyIncludes = internStrs([]string{
+	"sdg/sdc/core/rtb/inplace_str.h",
+	"sdg/sdc/ros/proto/rosmsg/common_msgs/Duration_ros_converter.h",
+	"sdg/sdc/ros/proto/rosmsg/common_msgs/Duration_zero_copy.h",
+	"sdg/sdc/ros/proto/rosmsg/common_msgs/Time_ros_converter.h",
+	"sdg/sdc/ros/proto/rosmsg/common_msgs/Time_zero_copy.h",
+})
+
+var rosBindingsIncludes = internStrs([]string{
+	"sdg/sdc/ros/misc/python_utils/numpy_wrapper.h",
+	"sdg/sdc/ros/misc/ros_msg_generator/py_cpp/bindings_support_lib/export.h",
+	"sdg/sdc/ros/misc/ros_msg_generator/py_cpp/bindings_support_lib/export_arrays.h",
+	"sdg/sdc/ros/misc/ros_msg_generator/py_cpp/bindings_support_lib/export_enum.h",
+})
+
+var argRosGenerator = internArg(rosGenerator)
+
+const rosGenerator = "sdg/sdc/ros/misc/ros_msg_generator/yamakes/generator"
 
 type RosModule struct {
 	Package  string
+	Dir      STR
 	Partial  string
 	Language Language
 }
@@ -48,7 +77,7 @@ func setupRosModule(stmt *ModuleStmt, module string, language Language, env Envi
 	}
 
 	d.multimodule = stmt.Name
-	d.ros = &RosModule{Package: pkg, Language: language}
+	d.ros = &RosModule{Package: pkg, Dir: d.pathID, Language: language}
 	d.moduleVariants = 1<<LangCPP | 1<<LangRosBindings | 1<<LangPy | 1<<LangGo
 
 	switch language {
@@ -80,93 +109,52 @@ func setupRosModule(stmt *ModuleStmt, module string, language Language, env Envi
 	}
 }
 
-type rosSourceFlags uint8
+type rosFile struct {
+	index int
+	zero  bool
+	msg   bool
+}
 
-const (
-	rosZeroCopy rosSourceFlags = 1 << iota
-	rosIncludeConverter
-	rosServiceSource
-	rosSplitOutput
-	rosPluginSource
-)
+func parseRosSrcs(args []string, zero bool, report func(string)) ([]rosFile, []string, bool) {
+	var files []rosFile
 
-func (plugin *rosPlugin) parseSources(args []ANY, file func(ANY, bool, rosSourceFlags), report func(string)) ([]string, bool) {
 	var partials []string
-	var flags rosSourceFlags
 
 	for i := 0; i < len(args); i++ {
-		arg := args[i].string()
-
-		switch {
-		case arg == "PARTIAL":
+		switch file := args[i]; {
+		case file == "PARTIAL":
 			i++
 
 			if i >= len(args) {
 				report("Expected library name after PARTIAL")
 
-				return nil, false
+				return nil, nil, false
 			}
 
-			partials = append(partials, args[i].string())
-			continue
-		case arg == "ZERO_COPY":
-			flags |= rosZeroCopy
-			continue
-		case arg != "" && args[i].textSTR() == plugin.converter:
-			flags |= rosIncludeConverter
-			continue
+			partials = append(partials, args[i])
+		case file == "ZERO_COPY":
+			zero = true
+		case strings.HasSuffix(file, ".msg"):
+			files = append(files, rosFile{index: i, zero: zero, msg: true})
+			zero = false
+		case !strings.HasSuffix(file, ".srv"):
+			report("Unsupported ROS file: " + file)
+		case zero:
+			report("ZERO_COPY for .srv file is not allowed")
+		default:
+			files = append(files, rosFile{index: i})
 		}
-
-		msg := strings.HasSuffix(arg, ".msg")
-
-		if !msg {
-			if !plugin.services || !strings.HasSuffix(arg, ".srv") {
-				report("Unsupported ROS file: " + arg)
-				continue
-			}
-			if check := plugin.serviceChecks[flags]; check.Message != "" {
-				report(check.Message)
-				if check.Stop {
-					return nil, false
-				}
-				continue
-			}
-		}
-		if flags == rosIncludeConverter {
-			report(plugin.converterNeedsZeroCopy)
-			return nil, false
-		}
-		if !msg {
-			flags |= rosServiceSource
-		}
-
-		file(args[i], msg, flags)
-		flags = 0
 	}
 
-	if flags&rosIncludeConverter != 0 {
-		report(plugin.converterNeedsSource)
-
-		return nil, false
-	}
-
-	return partials, true
+	return files, partials, true
 }
 
-func rosSplitGeneration(env Environment) bool {
-	return env.expandVariableView(env.string(envRosSplitGeneration)) == "yes"
-}
-
-func applyRosStmt(fs *Tree, module string, stmt UnknownStmt, env Environment, d *ModuleData, onWarn func(Warn)) {
+func applyRosStmt(module string, stmt UnknownStmt, env Environment, d *ModuleData, onWarn func(Warn)) {
 	if d.ros == nil && stmt.Name != tokRosSrcs {
 		return
 	}
 
-	args := stmt.Args
-
-	report := func(msg string) {
-		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(module), Error: msg})
-	}
+	args := anyStrs(stmt.Args)
 
 	switch stmt.Name {
 	case tokRosDir:
@@ -180,93 +168,48 @@ func applyRosStmt(fs *Tree, module string, stmt UnknownStmt, env Environment, d 
 			dir = internStr(path.Clean(dir.string()))
 		}
 
-		env.setStrID(envRosDir, dir)
-		d.setVars.set(envRosDir.str(), dir)
+		d.ros.Dir = dir
 		d.addInclGlobal = append(d.addInclGlobal, dir.build(), build(path.Dir(dir.string())))
-		pkgDir := internV(d.ros.Package, ":", dir.string()).string()
-		d.rosInclude = append(d.rosInclude, source(pkgDir), source(pkgDir, "/msg"))
 
-		if configuredRosPlugin(fs).services {
-			d.rosInclude = append(d.rosInclude, source(pkgDir, "/srv"))
+		for _, suffix := range []string{"", "/msg", "/srv"} {
+			d.rosInclude = append(d.rosInclude, source(d.ros.Package, ":", dir.string(), suffix))
 		}
 	case tokRosPartial:
 		if len(args) != 1 {
 			throwFmt("ROS_PARTIAL expects one name")
 		}
 
-		d.ros.Partial = args[0].string()
-	case tokRosSrcs:
-		plugin := configuredRosPlugin(fs)
+		d.ros.Partial = args[0]
+	default:
+		files, partials, ok := parseRosSrcs(args, stmt.Name == tokRosZeroCopyMsgCmd, func(msg string) {
+			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(module), Error: msg})
+		})
 
-		if !plugin.registered {
-			warnUnmodelledMacro(onWarn, module, stmt.Name)
-
+		if !ok || d.ros == nil {
 			return
 		}
 
 		var msgs, srvs []string
 
-		split := d.ros != nil && plugin.splitEnabled(env)
+		for _, f := range files {
+			file := args[f.index]
+			name := strings.TrimSuffix(path.Base(file), path.Ext(file))
 
-		partials, complete := plugin.parseSources(args, func(src ANY, msg bool, flags rosSourceFlags) {
-			if d.ros == nil {
-				return
+			if f.msg {
+				msgs = append(msgs, name)
+			} else {
+				srvs = append(srvs, name)
 			}
 
-			if d.ros.Language == LangPy || d.ros.Language == LangRosBindings {
-				name := path.Base(src.string())
-
-				if msg {
-					msgs = append(msgs, strings.TrimSuffix(name, ".msg"))
-				} else {
-					srvs = append(srvs, strings.TrimSuffix(name, ".srv"))
-				}
+			if d.ros.Language == LangPy || (f.msg || d.ros.Language != LangRosBindings) && (f.msg || d.ros.Language != LangGo) {
+				d.srcs = append(d.srcs, SrcMeta{Source: stmt.Args[f.index].textSTR().any(), Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), RosZeroCopy: f.zero})
 			}
+		}
 
-			if split {
-				flags |= rosSplitOutput
-			}
-
-			if len(plugin.plan(d.ros.Language, flags).calls) != 0 {
-				d.srcs = append(d.srcs, SrcMeta{Source: src, Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), RosFlags: flags | rosPluginSource})
-			}
-		}, report)
-
-		if complete && d.ros != nil {
-			finishRosSources(d, env, msgs, srvs, partials, plugin.services)
+		if stmt.Name == tokRosSrcs {
+			finishRosSources(module, d, env, msgs, srvs, partials)
 		}
 	}
-}
-
-func (d *ModuleData) addRosCommand(conf *Conf, module string, stmt UnknownStmt, onWarn func(Warn)) bool {
-	switch stmt.Name {
-	case tokRosMsgCmd, tokRosZeroCopyMsgCmd, tokRosSrvCmd:
-	default:
-		return false
-	}
-	recordHandledMacro(stmt.Name, stmt.Args)
-	if d.ros == nil {
-		return true
-	}
-
-	report := func(msg string) {
-		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(module), Error: msg})
-	}
-	if conf.alias(stmt.Name.str()) == nil {
-		report(stmt.Name.string() + " is not configured")
-		return true
-	}
-	if len(stmt.Args) == 0 {
-		report(stmt.Name.string() + " requires a source")
-		return true
-	}
-
-	var options STR
-	if len(stmt.Args) > 1 {
-		options = joinAnysSTR(stmt.Args[1:], "\x00")
-	}
-	d.srcs = append(d.srcs, SrcMeta{Source: stmt.Args[0], Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), RosCommand: stmt.Name, RosOptions: options})
-	return true
 }
 
 func resolveRosInclude(fs *Tree, includes []VFS, name string) VFS {
@@ -299,7 +242,7 @@ func resolveRosInclude(fs *Tree, includes []VFS, name string) VFS {
 	return 0
 }
 
-func finishRosSources(d *ModuleData, env Environment, msgs, srvs, partials []string, services bool) {
+func finishRosSources(module string, d *ModuleData, env Environment, msgs, srvs, partials []string) {
 	namespace := d.ros.Partial
 
 	if namespace == "" {
@@ -310,10 +253,6 @@ func finishRosSources(d *ModuleData, env Environment, msgs, srvs, partials []str
 		var pys []ANY
 
 		for _, kind := range []string{"msg", "srv"} {
-			if kind == "srv" && !services {
-				continue
-			}
-
 			out := internStr(kind + "/__init__.py").any()
 			args := []string{}
 			names := srvs

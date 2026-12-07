@@ -23,10 +23,6 @@ const (
 )
 
 func color(name, s string) string {
-	if name == "" {
-		return s
-	}
-
 	c, ok := ansiCols[name]
 
 	assert(ok, "color: unknown name")

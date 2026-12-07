@@ -102,7 +102,7 @@ var wordBytes = func() [256]uint8 {
 }()
 
 var stmtKindNames = [...][]string{
-	stmtKindProgram:                   {"PROGRAM", "LIBRARY", "CUDA_DEVICE_LINK_LIBRARY", "DOCS", "DOCS_LIBRARY", "CRATE", "CRATE_PROC_MACRO", "RUST_BUILD_SCRIPT", "RUST_RUNTIME", "TS_PACKAGE", "TS_LIBRARY", "TS_NEXT", "TS_VITE", "TS_RSPACK", "TS_TSC", "TS_TEST_FOR", "TS_TEST_JEST_FOR", "TS_TEST_VITEST_FOR", "PY23_NATIVE_LIBRARY", "PY3_LIBRARY", "PY23_LIBRARY", "PY2_LIBRARY", "SANDBOX_TASK", "SANDBOX_PY3_TASK", "SANDBOX_PY23_TASK", "SANDBOX_PY23_3_TASK", "PY3_PROGRAM_BIN", "PY2_PROGRAM", "PY3_PROGRAM", "PY3TEST", "PY3TEST_BIN", "PY2TEST", "PY23_TEST", "PY2MODULE", "PY3MODULE", "PY_ANY_MODULE", "YQL_PREBUILT_TOOL", "YQL_UDF", "YQL_PYTHON_UDF", "YQL_PYTHON3_UDF", "PREBUILT_YQL_PYTHON_UDF", "PREBUILT_YQL_PYTHON3_UDF", "YQL_UDF_YDB", "YQL_UDF_CONTRIB", "YQL_UDF_TEST", "YQL_UDF_MINITEST", "YQL_LIBRARY", "YQL_PREBUILT_PROGRAM", "YQL_INTERNALIZED_LIBRARY", "YQL_INTERNALIZED_LIBRARY_FAT", "PROTO_LIBRARY", "ROS_LIBRARY", "MLAUNCH_LIBRARY", "MLAUNCH_COMPONENT", "MLAUNCH_PIPELINE", "SDC_DIAGS_LIBRARY", "GOLAUNCH_PROGRAM", "GOLAUNCH_COMPOSITE", "PROTO_DESCRIPTIONS", "PROTO_REGISTRY", "DLL", "DLL_TOOL", "SO_PROGRAM", "DYNAMIC_LIBRARY", "UDF_BASE", "PACKAGE", "UNION", "SDC_UNION", "CI_GROUP", "RESOURCES_LIBRARY", "GEN_LIBRARY", "PREBUILT_PROGRAM", "NOTS_BUNDLE_RUNNER", "FBS_LIBRARY", "GO_LIBRARY", "GO_PROGRAM", "GO_TEST", "GO_DLL", "EXECTEST", "UNITTEST_FOR", "UNITTEST", "UNITTEST_WITH_CUSTOM_ENTRY_POINT", "YT_UNITTEST", "GTEST", "G_BENCHMARK", "Y_BENCHMARK", "FUZZ", "BOOSTTEST", "BOOSTTEST_WITH_MAIN", "JAVA_LIBRARY", "JAVA_LIBRARY_SPLIT", "JAVA_LIBRARY_NON_SPLIT", "JAVA_PROGRAM", "JAVA_CONTRIB", "JAVA_CONTRIB_PROXY", "JAVA_CONTRIB_PROGRAM", "JAVA_CONTRIB_ANNOTATION_PROCESSOR", "JAVA_ANNOTATION_PROCESSOR", "JAVA_TEST_LIBRARY", "JUNIT5", "JUNIT6", "JTEST", "JTEST_FOR", "EXTERNAL_JAVA_LIBRARY", "JAR_LIBRARY", "DLL_JAVA"},
+	stmtKindProgram:                   {"PROGRAM", "LIBRARY", "CUDA_DEVICE_LINK_LIBRARY", "DOCS", "DOCS_LIBRARY", "CRATE", "CRATE_PROC_MACRO", "RUST_BUILD_SCRIPT", "RUST_RUNTIME", "TS_PACKAGE", "TS_LIBRARY", "TS_NEXT", "TS_VITE", "TS_RSPACK", "TS_TSC", "TS_TEST_FOR", "TS_TEST_JEST_FOR", "TS_TEST_VITEST_FOR", "PY23_NATIVE_LIBRARY", "PY3_LIBRARY", "PY23_LIBRARY", "PY2_LIBRARY", "SANDBOX_TASK", "SANDBOX_PY3_TASK", "SANDBOX_PY23_TASK", "SANDBOX_PY23_3_TASK", "PY3_PROGRAM_BIN", "PY2_PROGRAM", "PY3_PROGRAM", "PY3TEST", "PY3TEST_BIN", "PY2TEST", "PY23_TEST", "PY2MODULE", "PY3MODULE", "PY_ANY_MODULE", "YQL_PREBUILT_TOOL", "YQL_UDF", "YQL_PYTHON_UDF", "YQL_PYTHON3_UDF", "YQL_UDF_YDB", "YQL_UDF_CONTRIB", "YQL_UDF_TEST", "YQL_UDF_MINITEST", "YQL_LIBRARY", "YQL_PREBUILT_PROGRAM", "PROTO_LIBRARY", "ROS_LIBRARY", "MLAUNCH_LIBRARY", "MLAUNCH_COMPONENT", "MLAUNCH_PIPELINE", "SDC_DIAGS_LIBRARY", "GOLAUNCH_PROGRAM", "GOLAUNCH_COMPOSITE", "PROTO_DESCRIPTIONS", "PROTO_REGISTRY", "DLL", "DLL_TOOL", "SO_PROGRAM", "DYNAMIC_LIBRARY", "UDF_BASE", "PACKAGE", "UNION", "SDC_UNION", "CI_GROUP", "RESOURCES_LIBRARY", "GEN_LIBRARY", "PREBUILT_PROGRAM", "FBS_LIBRARY", "GO_LIBRARY", "GO_PROGRAM", "GO_TEST", "GO_DLL", "EXECTEST", "UNITTEST_FOR", "UNITTEST", "UNITTEST_WITH_CUSTOM_ENTRY_POINT", "YT_UNITTEST", "GTEST", "G_BENCHMARK", "Y_BENCHMARK", "FUZZ", "BOOSTTEST", "BOOSTTEST_WITH_MAIN", "JAVA_LIBRARY", "JAVA_LIBRARY_SPLIT", "JAVA_LIBRARY_NON_SPLIT", "JAVA_PROGRAM", "JAVA_CONTRIB", "JAVA_CONTRIB_PROXY", "JAVA_CONTRIB_PROGRAM", "JAVA_CONTRIB_ANNOTATION_PROCESSOR", "JAVA_ANNOTATION_PROCESSOR", "JAVA_TEST_LIBRARY", "JUNIT5", "JUNIT6", "JTEST", "JTEST_FOR", "EXTERNAL_JAVA_LIBRARY", "JAR_LIBRARY", "DLL_JAVA"},
 	stmtKindProtoSchema:               {"PROTO_SCHEMA"},
 	stmtKindDeclareExternalResource:   {"DECLARE_EXTERNAL_RESOURCE", "DECLARE_EXTERNAL_HOST_RESOURCES_BUNDLE", "DECLARE_EXTERNAL_HOST_RESOURCES_BUNDLE_BY_JSON", "DECLARE_EXTERNAL_RESOURCE_BY_JSON", "DECLARE_EXTERNAL_HOST_RESOURCES_PACK"},
 	stmtKindPeerdir:                   {"PEERDIR"},
@@ -120,22 +120,24 @@ var stmtKindNames = [...][]string{
 	stmtKindGenerateEnumSerialization: {"GENERATE_ENUM_SERIALIZATION"},
 	stmtKindAliceGenerateNoexceptEnumSerialization: {"ALICE_GENERATE_NOEXCEPT_ENUM_SERIALIZATION"},
 	stmtKindGenerateEnumSerializationWithHeader:    {"GENERATE_ENUM_SERIALIZATION_WITH_HEADER"},
-	stmtKindDefault:            {"DEFAULT"},
-	stmtKindConfigureFile:      {"CONFIGURE_FILE"},
-	stmtKindCreateBuildinfoFor: {"CREATE_BUILDINFO_FOR"},
-	stmtKindRunAntlr4Cpp:       {"RUN_ANTLR4_CPP"},
-	stmtKindRunAntlr4CppSplit:  {"RUN_ANTLR4_CPP_SPLIT"},
-	stmtKindRunAntlr4Python2:   {"RUN_ANTLR4_PYTHON2", "RUN_ANTLR4_PYTHON3"},
-	stmtKindRunAntlr:           {"RUN_ANTLR", "RUN_ANTLR4"},
-	stmtKindRunProgram:         {"RUN_PROGRAM", "RUN_PY3_PROGRAM"},
-	stmtKindRunPython3:         {"RUN_PYTHON3"},
-	stmtKindRunLua:             {"RUN_LUA"},
-	stmtKindSplitCodegen:       {"SPLIT_CODEGEN"},
-	stmtKindBaseCodegen:        {"BASE_CODEGEN"},
-	stmtKindStructCodegen:      {"STRUCT_CODEGEN"},
-	stmtKindFromSandbox:        {"FROM_SANDBOX"},
-	stmtKindResource:           {"RESOURCE"},
-	stmtKindResourceFiles:      {"RESOURCE_FILES"},
+	stmtKindDefault:                  {"DEFAULT"},
+	stmtKindConfigureFile:            {"CONFIGURE_FILE"},
+	stmtKindCreateBuildinfoFor:       {"CREATE_BUILDINFO_FOR"},
+	stmtKindRunAntlr4Cpp:             {"RUN_ANTLR4_CPP"},
+	stmtKindRunAntlr4CppSplit:        {"RUN_ANTLR4_CPP_SPLIT"},
+	stmtKindRunAntlr4Python2:         {"RUN_ANTLR4_PYTHON2", "RUN_ANTLR4_PYTHON3"},
+	stmtKindRunAntlr:                 {"RUN_ANTLR", "RUN_ANTLR4"},
+	stmtKindRunProgram:               {"RUN_PROGRAM", "RUN_PY3_PROGRAM"},
+	stmtKindRunPython3:               {"RUN_PYTHON3"},
+	stmtKindRunLua:                   {"RUN_LUA"},
+	stmtKindSplitCodegen:             {"SPLIT_CODEGEN"},
+	stmtKindBaseCodegen:              {"BASE_CODEGEN"},
+	stmtKindStructCodegen:            {"STRUCT_CODEGEN"},
+	stmtKindFromSandbox:              {"FROM_SANDBOX"},
+	stmtKindResource:                 {"RESOURCE"},
+	stmtKindResourceFiles:            {"RESOURCE_FILES"},
+	stmtKindAllResourceFiles:         {"ALL_RESOURCE_FILES"},
+	stmtKindAllResourceFilesFromDirs: {"ALL_RESOURCE_FILES_FROM_DIRS"},
 }
 
 var stmtKinds = func() []uint8 {
@@ -248,6 +250,8 @@ const (
 	stmtKindFromSandbox
 	stmtKindResource
 	stmtKindResourceFiles
+	stmtKindAllResourceFiles
+	stmtKindAllResourceFilesFromDirs
 )
 
 func strKeySet(words ...string) BitSet {
@@ -271,12 +275,11 @@ type Stmt interface {
 }
 
 type ModuleStmt struct {
-	Name     TOK
-	Schema   bool
-	confName STR
-	Args     []ANY
-	Line     int
-	Prefix   string
+	Name   TOK
+	Schema bool
+	Args   []ANY
+	Line   int
+	Prefix string
 }
 
 type MacroGuardStmt struct {
@@ -354,7 +357,6 @@ type UnknownStmt struct {
 	LexicalArgs []ANY
 	Body        []Stmt
 	Line        int
-	file        STR
 	Internal    bool
 	Expanded    bool
 }
@@ -399,20 +401,17 @@ type AddInclStmt struct {
 type CFlagsStmt struct {
 	Flags  []ANY
 	Line   int
-	file   STR
 	Global bool
 }
 
 type CXXFlagsStmt struct {
 	Flags []ANY
-	Line  int32
-	file  STR
+	Line  int
 }
 
 type CONLYFlagsStmt struct {
 	Flags []ANY
-	Line  int32
-	file  STR
+	Line  int
 }
 
 type LDFlagsStmt struct {
@@ -514,7 +513,6 @@ type RunPythonStmt struct {
 	INNoParse      int
 	OUTFiles       []ANY
 	OUTNoAutoFiles []ANY
-	OUTGlobalFiles []ANY
 	StdoutFile     *ANY
 	StdoutNoAuto   bool
 	EnvPairs       []ANY
@@ -581,6 +579,12 @@ type ResourceStmt struct {
 type ResourceFilesStmt struct {
 	Args []ANY
 	Line int
+}
+
+type AllResourceFilesStmt struct {
+	Args     []ANY
+	FromDirs bool
+	Line     int
 }
 
 type CondKind uint8
@@ -1336,32 +1340,22 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 	}
 
 	args := p.parseMacroArgsLexical(nameTok, capture)
-	start := len(p.stmtScratch)
 
 	p.stmtScratch = appendMacroCallStmts(p.stmtScratch, nameTok.id, args, lexical, nameTok.line, func(format string, a ...any) {
 		p.lex.throwParse(nameTok.line, nameTok.col, format, a...)
 	})
 
-	if len(p.stmtScratch) == start {
+	if nameTok.lead != '_' {
 		return
 	}
 
-	// Static includes flatten their statements into the including file's list.
-	switch stmt := p.stmtScratch[len(p.stmtScratch)-1].(type) {
-	case *UnknownStmt:
-		stmt.file, stmt.Internal = p.nameID, nameTok.lead == '_'
-	case *CFlagsStmt:
-		stmt.file = p.nameID
-	case *CXXFlagsStmt:
-		stmt.file = p.nameID
-	case *CONLYFlagsStmt:
-		stmt.file = p.nameID
+	if u, ok := p.stmtScratch[len(p.stmtScratch)-1].(*UnknownStmt); ok {
+		u.Internal = true
 	}
 }
 
 func capturesLexicalArgs(nameID STR) bool {
-	return nameID == strRunJavaProgram || nameID == kwSET || nameID == tokSetAppend.str() ||
-		nameID == tokNoCheckImports.str() || nameID == kwKOTLINC_FLAGS
+	return nameID == strRunJavaProgram || nameID == kwSET || nameID == tokSetAppend.str() || nameID == tokNoCheckImports.str()
 }
 
 func appendMacroCallStmts(out []Stmt, nameID STR, args, lexical []ANY, line int, fail func(format string, a ...any)) []Stmt {
@@ -1584,9 +1578,9 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 	case stmtKindCflags:
 		return astOne(astCFlags, CFlagsStmt{Flags: args, Line: line, Global: name == "GLOBAL_CFLAGS"})
 	case stmtKindCxxflags:
-		return astOne(astCXXFlags, CXXFlagsStmt{Flags: args, Line: int32(line)})
+		return astOne(astCXXFlags, CXXFlagsStmt{Flags: args, Line: line})
 	case stmtKindConlyflags:
-		return &CONLYFlagsStmt{Flags: args, Line: int32(line)}
+		return &CONLYFlagsStmt{Flags: args, Line: line}
 	case stmtKindLdflags:
 		return &LDFlagsStmt{Flags: append([]ANY(nil), args...), Line: line}
 	case stmtKindSrcdir:
@@ -1682,13 +1676,17 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 			fail("RUN_PYTHON3 expects at least 1 argument (script path)")
 		}
 
-		return parseRunPython(args, line, false)
+		return parseRunPython(args, line)
 	case stmtKindRunLua:
 		if len(args) == 0 {
 			fail("RUN_LUA expects at least 1 argument (script path)")
 		}
 
-		return parseRunPython(args, line, true)
+		stmt := parseRunPython(args, line)
+
+		stmt.Lua = true
+
+		return stmt
 	case stmtKindSplitCodegen:
 		if len(args) < 2 {
 			fail("SPLIT_CODEGEN expects at least 2 arguments (tool prefix), got %d", len(args))
@@ -1718,11 +1716,15 @@ func buildStmtForID(nameID STR, args []ANY, line int, fail func(format string, a
 		return &ResourceStmt{Args: args, Line: line}
 	case stmtKindResourceFiles:
 		return &ResourceFilesStmt{Args: astArgs.list(args...), Line: line}
-	default:
-		if nameID == strAllResourceFiles && len(args) == 0 {
+	case stmtKindAllResourceFiles:
+		if len(args) == 0 {
 			fail("ALL_RESOURCE_FILES expects at least 1 argument (the extension)")
 		}
 
+		return &AllResourceFilesStmt{Args: astArgs.list(args...), Line: line}
+	case stmtKindAllResourceFilesFromDirs:
+		return &AllResourceFilesStmt{Args: astArgs.list(args...), FromDirs: true, Line: line}
+	default:
 		if assertion := varNameAssertion(nameID); assertion != "" && len(args) == 0 {
 			fail("%s", assertion)
 		}
@@ -1989,8 +1991,8 @@ func parseRunProgram(args []ANY, line int) *RunProgramStmt {
 	return stmt
 }
 
-func parseRunPython(args []ANY, line int, lua bool) *RunPythonStmt {
-	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line, Lua: lua}
+func parseRunPython(args []ANY, line int) *RunPythonStmt {
+	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line}
 	i := 1
 	currentSection := kwARGS.any()
 
@@ -1999,7 +2001,7 @@ func parseRunPython(args []ANY, line int, lua bool) *RunPythonStmt {
 	for i < len(args) {
 		tok := args[i]
 
-		if runProgramKeywords.has(uint32(tok.str())) || !lua && tok == kwOUT_GLOBAL.any() {
+		if runProgramKeywords.has(uint32(tok.str())) {
 			currentSection = tok
 			i++
 
@@ -2017,8 +2019,6 @@ func parseRunPython(args []ANY, line int, lua bool) *RunPythonStmt {
 			stmt.OUTFiles = append(stmt.OUTFiles, tok)
 		case kwOUT_NOAUTO.any():
 			stmt.OUTNoAutoFiles = append(stmt.OUTNoAutoFiles, tok)
-		case kwOUT_GLOBAL.any():
-			stmt.OUTGlobalFiles = append(stmt.OUTGlobalFiles, tok)
 		case kwSTDOUT.any(), kwSTDOUT_NOAUTO.any():
 			if stmt.StdoutFile == nil {
 				stmt.StdoutFile = &tok
@@ -2115,93 +2115,176 @@ func parseStructCodegen(prefix ANY, line int) *BaseCodegenStmt {
 	}
 }
 
-func splitAddInclPaths(args []ANY) *AddInclStmt {
-	var globalPaths, oneLevelPaths, ownPaths, userGlobalPaths, allPaths []ANY
-	var cythonPaths, cythonGlobalPaths, asmPaths []ANY
-	var protoPaths, protoGlobalPaths, protoAllPaths []ANY
-	var flatcPaths, flatcGlobalPaths, swigPaths, swigGlobalPaths []ANY
-	var scPaths, scGlobalPaths, scExportPaths []ANY
+func scAddInclArgument(args []ANY, start int) (path, scope ANY, end int, ok bool) {
+	sc := false
 
-	var scope, language ANY
-	expectLanguage := false
+	for i := start; i < len(args); i++ {
+		switch args[i] {
+		case kwGLOBAL.any(), kwONE_LEVEL.any():
+			scope = args[i]
+		case kwLOCAL.any():
+		case kwFOR.any():
+			if i+1 >= len(args) || args[i+1] != strSc.any() {
+				return 0, 0, start, false
+			}
 
-	for _, arg := range args {
-		switch {
-		case arg == kwFOR.any():
-			expectLanguage = true
+			sc = true
+			i++
+		default:
+			if sc {
+				return args[i], scope, i, true
+			}
 
-			continue
-		case expectLanguage:
-			language, expectLanguage = arg, false
-
-			continue
-		case arg == kwGLOBAL.any() || arg == kwONE_LEVEL.any():
-			scope = arg
-
-			continue
-		case arg == kwLOCAL.any():
-			// LOCAL leaves any pending scope unchanged.
-			continue
+			return 0, 0, start, false
 		}
+	}
 
-		global := scope == kwGLOBAL.any()
+	return 0, 0, start, false
+}
 
-		switch language {
-		case 0, strC6.any():
-			allPaths = append(allPaths, arg)
+func splitAddInclPaths(args []ANY) *AddInclStmt {
+	var globalPaths, oneLevelPaths, ownPaths, cythonPaths, cythonGlobalPaths, asmPaths, protoPaths, protoGlobalPaths, protoAllPaths, flatcPaths, flatcGlobalPaths, swigPaths, swigGlobalPaths, scPaths, scGlobalPaths, scExportPaths, userGlobalPaths, allPaths []ANY
+
+	for i := 0; i < len(args); i++ {
+		if path, scope, end, ok := scAddInclArgument(args, i); ok {
+			scPaths = append(scPaths, path)
 
 			switch scope {
 			case kwGLOBAL.any():
-				globalPaths = append(globalPaths, arg)
-				userGlobalPaths = append(userGlobalPaths, arg)
+				scGlobalPaths = append(scGlobalPaths, path)
+				scExportPaths = append(scExportPaths, path)
 			case kwONE_LEVEL.any():
-				oneLevelPaths = append(oneLevelPaths, arg)
-				userGlobalPaths = append(userGlobalPaths, arg)
-				ownPaths = append(ownPaths, arg)
-			default:
-				ownPaths = append(ownPaths, arg)
-			}
-		case strCython.any():
-			cythonPaths = append(cythonPaths, arg)
-
-			if global {
-				cythonGlobalPaths = append(cythonGlobalPaths, arg)
-			}
-		case strAsm.any():
-			asmPaths = append(asmPaths, arg)
-		case strProto2.any():
-			protoAllPaths = append(protoAllPaths, arg)
-
-			if global {
-				protoGlobalPaths = append(protoGlobalPaths, arg)
-			} else {
-				protoPaths = append(protoPaths, arg)
-			}
-		case strFlatc.any():
-			flatcPaths = append(flatcPaths, arg)
-
-			if global {
-				flatcGlobalPaths = append(flatcGlobalPaths, arg)
-			}
-		case strSwig.any():
-			swigPaths = append(swigPaths, arg)
-
-			if global {
-				swigGlobalPaths = append(swigGlobalPaths, arg)
-			}
-		case strSc.any():
-			scPaths = append(scPaths, arg)
-
-			if global {
-				scGlobalPaths = append(scGlobalPaths, arg)
+				scExportPaths = append(scExportPaths, path)
 			}
 
-			if global || scope == kwONE_LEVEL.any() {
-				scExportPaths = append(scExportPaths, arg)
-			}
+			i = end
+
+			continue
 		}
 
-		scope, language = 0, 0
+		if args[i] == kwONE_LEVEL.any() {
+			i++
+
+			if i < len(args) {
+				oneLevelPaths = append(oneLevelPaths, args[i])
+				ownPaths = append(ownPaths, args[i])
+				userGlobalPaths = append(userGlobalPaths, args[i])
+				allPaths = append(allPaths, args[i])
+			}
+
+			continue
+		}
+
+		if args[i] == kwFOR.any() {
+			if i+2 < len(args) && args[i+1] == strProto2.any() {
+				protoPaths = append(protoPaths, args[i+2])
+				protoAllPaths = append(protoAllPaths, args[i+2])
+				i += 2
+
+				continue
+			}
+
+			if i+2 < len(args) && args[i+1] == strFlatc.any() {
+				flatcPaths = append(flatcPaths, args[i+2])
+				i += 2
+
+				continue
+			}
+
+			if i+2 < len(args) && args[i+1] == strCython.any() {
+				cythonPaths = append(cythonPaths, args[i+2])
+				i += 2
+
+				continue
+			}
+
+			if i+2 < len(args) && args[i+1] == strAsm.any() {
+				asmPaths = append(asmPaths, args[i+2])
+				i += 2
+
+				continue
+			}
+
+			if i+2 < len(args) && args[i+1] == strSwig.any() {
+				swigPaths = append(swigPaths, args[i+2])
+				i += 2
+
+				continue
+			}
+
+			if i+1 < len(args) && args[i+1] == strC6.any() {
+				i++
+
+				continue
+			}
+
+			i += 2
+
+			continue
+		}
+
+		if args[i] == kwGLOBAL.any() {
+			i++
+
+			if i < len(args) && args[i] == kwFOR.any() {
+				if i+2 < len(args) && args[i+1] == strFlatc.any() {
+					flatcPaths = append(flatcPaths, args[i+2])
+					flatcGlobalPaths = append(flatcGlobalPaths, args[i+2])
+					i += 2
+
+					continue
+				}
+
+				if i+2 < len(args) && args[i+1] == strCython.any() {
+					cythonPaths = append(cythonPaths, args[i+2])
+					cythonGlobalPaths = append(cythonGlobalPaths, args[i+2])
+					i += 2
+
+					continue
+				}
+
+				if i+2 < len(args) && args[i+1] == strAsm.any() {
+					asmPaths = append(asmPaths, args[i+2])
+					i += 2
+
+					continue
+				}
+
+				if i+2 < len(args) && args[i+1] == strProto2.any() {
+					protoGlobalPaths = append(protoGlobalPaths, args[i+2])
+					protoAllPaths = append(protoAllPaths, args[i+2])
+					i += 2
+
+					continue
+				}
+
+				if i+2 < len(args) && args[i+1] == strSwig.any() {
+					swigPaths = append(swigPaths, args[i+2])
+					swigGlobalPaths = append(swigGlobalPaths, args[i+2])
+					i += 2
+
+					continue
+				}
+
+				if i+1 < len(args) && args[i+1] != strC6.any() {
+					i += 2
+
+					continue
+				}
+
+				i++
+				i++
+			}
+
+			if i < len(args) {
+				globalPaths = append(globalPaths, args[i])
+				userGlobalPaths = append(userGlobalPaths, args[i])
+				allPaths = append(allPaths, args[i])
+			}
+		} else {
+			ownPaths = append(ownPaths, args[i])
+			allPaths = append(allPaths, args[i])
+		}
 	}
 
 	return &AddInclStmt{
@@ -2883,6 +2966,9 @@ func (*ResourceStmt) stmtMarker() {
 }
 
 func (*ResourceFilesStmt) stmtMarker() {
+}
+
+func (*AllResourceFilesStmt) stmtMarker() {
 }
 
 func (*MissingIncludeStmt) stmtMarker() {

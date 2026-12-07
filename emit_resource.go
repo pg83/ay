@@ -194,7 +194,7 @@ func (e *EmitContext) resourceSourceMeta(items []ResourceItem, output VFS) SrcMe
 	return SrcMeta{Source: output.any(), Global: true}
 }
 
-func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS, flags actionOutputFlags, payload []ANY, resources []STR, inputs, buildFrom InputChunks, textInputs []VFS, deps []NodeRef) NodeRef {
+func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS, payload []ANY, resources []STR, inputs, buildFrom InputChunks, textInputs []VFS, deps []NodeRef) NodeRef {
 	if info := e.codegen.lookup(outputObj); info != nil && info.ResourceObjcopy && info.OwnerModule == e.instance.Path && info.OwnerSerial != e.frame.serial {
 		return info.ProducerRef
 	}
@@ -212,7 +212,7 @@ func (e *EmitContext) buildObjcopyNode(oc *ObjcopyEmitCtx, kv *KV, outputObj VFS
 
 	ref := e.emitNode(node)
 
-	e.register(GeneratedFileSpec{OutputPath: outputObj, ProducerRef: ref, ResourceObjcopy: true, OutputFlags: flags})
+	e.register(GeneratedFileSpec{OutputPath: outputObj, ProducerRef: ref, ResourceObjcopy: true})
 
 	return ref
 }
@@ -579,14 +579,10 @@ func (e *EmitContext) packObjcopyResourceChunk(chunk []ResourceItem, p ResourceP
 
 	outputObj := build(dir, sep, "objcopy_", hash, ".o")
 	deps := oc.deps
-	flags := e.configuredOutputFlags("RUN_PYTHON3", "OUT_GLOBAL", outputObj, outputGlobal)
-	ref := e.buildObjcopyNode(oc, &pyObjcopyKV, outputObj, flags, payload, resourceUses, inputs, buildFrom, e.resourceTextInputs(chunk), deps)
+	ref := e.buildObjcopyNode(oc, &pyObjcopyKV, outputObj, payload, resourceUses, inputs, buildFrom, e.resourceTextInputs(chunk), deps)
 	meta := e.resourceSourceMeta(chunk, outputObj)
 
-	if flags.queued() {
-		meta.Global = flags&outputGlobal != 0
-		e.collectObj(ref, outputObj, meta)
-	}
+	e.collectObj(ref, outputObj, meta)
 
 	return ref, outputObj
 }
@@ -878,30 +874,29 @@ func (e *EmitContext) emitResourceFile(entries []ResourceEntry, moduleTag STR) (
 	return refs, outs
 }
 
-func (e *EmitContext) emitsPythonResources() bool {
-	d := e.d
-
-	return !e.producersOnly() && (!isProgramModuleType(d.moduleStmt.Name) || d.unit.Tag != 0 || len(e.resources) > 0 || d.pythonSourceCallback)
-}
-
 func (e *EmitContext) emitPySourceGroup(gi int) {
 	group := e.d.pySrcGroups[gi]
-	first := len(e.pySrcsReg)
-	hasProto, rewriteProto := e.collectPySrcGroup(gi, group)
 
-	if !e.emitsPythonResources() || e.d.unit.Tag == unitTagPy3Bin {
+	e.collectPySrcGroup(gi, group)
+
+	if e.producersOnly() {
 		return
 	}
 
-	sources := e.pySrcsReg[first:]
-	packed := e.emitPyResfsSources(sources, group)
+	if isProgramModuleType(e.d.moduleStmt.Name) && e.d.unit.Tag == 0 && len(e.resources) == 0 && !e.d.pythonSourceCallback {
+		return
+	}
 
-	e.emitPySrcGroupObjcopy(sources, group, packed)
+	if e.d.unit.Tag == unitTagPy3Bin {
+		return
+	}
+
+	e.emitPySrcGroupObjcopy(gi, group)
 
 	e.emitResourceFile(e.d.pyPyiResources[group.PyiStart:group.PyiEnd], e.d.unit.HashTag)
 
-	if hasProto || !e.d.pyResfs.static && len(e.d.pySrcs) > 0 {
-		e.emitPyProtoGroupResources(gi, first, rewriteProto)
+	if len(e.d.pySrcs) > 0 {
+		e.emitPyProtoGroupResources(gi)
 	}
 }
 
@@ -911,22 +906,4 @@ func (e *EmitContext) resourceSource(token string, resolved ResolvedSource) VFS 
 	}
 
 	return resolved.withGenerated(e.codegen, token, e.d.srcDirs)
-}
-
-func (e *EmitContext) resourceSourceLastTry(token string) VFS {
-	resolved := resolveSource(e.ctx, e.instance, token, e.d.srcDirs)
-	input := e.resourceSource(token, resolved)
-	if resolved.Existing || e.codegen.lookup(input) != nil {
-		return input
-	}
-
-	if resolved.Fixed {
-		token = ymakeVFS(resolved.Path)
-	}
-	module := e.instance.Path.relString()
-	unresolved := "$U/" + token
-	e.ctx.onWarn(Warn{Kind: WarnUnknownLocation, Message: "File location still unknown: " + unresolved})
-	e.ctx.onWarn(Warn{Kind: WarnUnknownLocation, Message: unresolved + ": resolve this input file in current source dir $S/" + module + ". Be ready for build problems."})
-	// Resource node input checks report the missing source using this path.
-	return sourceJoinClean(module, token)
 }

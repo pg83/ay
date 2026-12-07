@@ -16,7 +16,6 @@ type NodeArenas struct {
 	exts          *BumpAllocator[KVExt]
 	geninfos      *BumpAllocator[GeneratedFileInfo]
 	moduleInputs  *BumpAllocator[ModuleInputInfo]
-	moduleGlobals *BumpAllocator[ModuleGlobalInfo]
 	genRares      *BumpAllocator[GeneratedFileRare]
 	extras        *BumpAllocator[NodeExtra]
 	reqs          *BumpAllocator[Requirements]
@@ -44,7 +43,6 @@ func (na *NodeArenas) resetWindows() {
 	na.exts.open = false
 	na.geninfos.open = false
 	na.moduleInputs.open = false
-	na.moduleGlobals.open = false
 	na.genRares.open = false
 	na.extras.open = false
 	na.reqs.open = false
@@ -72,7 +70,6 @@ func (na *NodeArenas) markStrict() {
 	na.exts.markStrict()
 	na.geninfos.markStrict()
 	na.moduleInputs.markStrict()
-	na.moduleGlobals.markStrict()
 	na.genRares.markStrict()
 	na.extras.markStrict()
 	na.reqs.markStrict()
@@ -99,7 +96,6 @@ func newNodeArenas() *NodeArenas {
 		exts:          newBumpAllocator[KVExt](),
 		geninfos:      newBumpAllocator[GeneratedFileInfo](),
 		moduleInputs:  newBumpAllocator[ModuleInputInfo](),
-		moduleGlobals: newBumpAllocator[ModuleGlobalInfo](),
 		genRares:      newBumpAllocator[GeneratedFileRare](),
 		extras:        newBumpAllocator[NodeExtra](),
 		reqs:          newBumpAllocator[Requirements](),

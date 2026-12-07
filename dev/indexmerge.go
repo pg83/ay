@@ -3,35 +3,31 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"sort"
-	"strings"
 	"sync"
 )
 
 const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
-  combines .indexed archives (dev/index.go). Shared paths must agree on kind,
-  mode and size and are taken from the first input. Empty file placeholders
-  yield to non-empty files. Recorded symlinks resolve against the union if
-  their targets are present, otherwise retaining any stored contents.
+  the union of .indexed archives (dev/index.go): a path present in several
+  inputs must agree on kind, mode and size and is taken from the first one;
+  an empty file is a slice placeholder and yields to a non-empty one
 `
 
 const (
-	header               = 64
-	entrySize            = 32
-	kindFile             = 1
-	kindDir              = 2
-	kindUnresolvedLink   = 3
-	modeSymlink          = 1 << 16
-	modeLinkText         = 1 << 17
-	align                = 4096
-	maxLinkDepth         = 40
-	magic                = "AYIDX\x00\x00\x01"
-	magicUnresolvedLinks = "AYIDX\x00\x00\x02"
+	header      = 64
+	entrySize   = 32
+	kindFile    = 1
+	kindDir     = 2
+	modeSymlink = 1 << 16
+	align       = 4096
 )
+
+var magic = []byte("AYIDX\x00\x00\x01")
 
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "indexmerge: "+format+"\n", args...)
@@ -55,7 +51,6 @@ type input struct {
 	path      string
 	file      *os.File
 	entries   []entry
-	links     map[int]string
 	dataOff   int64
 	canonical map[uint64]int
 	merged    map[uint64]*dir
@@ -81,9 +76,7 @@ func (in *input) load() {
 		return
 	}
 
-	switch string(head[:len(magic)]) {
-	case magic, magicUnresolvedLinks:
-	default:
+	if !bytes.Equal(head[:len(magic)], magic) {
 		in.err = fmt.Errorf("%s: not an indexed archive", in.path)
 
 		return
@@ -116,38 +109,11 @@ func (in *input) load() {
 	for i := range in.entries {
 		e := raw[i*entrySize:]
 		off, size := binary.LittleEndian.Uint32(e), binary.LittleEndian.Uint32(e[4:])
-		mode := binary.LittleEndian.Uint32(e[12:])
-
-		if mode&modeLinkText != 0 {
-			end := int(off) + int(size)
-
-			if end+4 > len(names) {
-				in.err = fmt.Errorf("%s: corrupt link text", in.path)
-
-				return
-			}
-
-			length := int(binary.LittleEndian.Uint32(names[end:]))
-			end += 4
-
-			if length > len(names)-end {
-				in.err = fmt.Errorf("%s: corrupt link text", in.path)
-
-				return
-			}
-
-			if in.links == nil {
-				in.links = map[int]string{}
-			}
-
-			in.links[i] = string(names[end : end+length])
-			mode &^= modeLinkText
-		}
 
 		in.entries[i] = entry{
 			name: string(names[off : off+size]),
 			kind: binary.LittleEndian.Uint32(e[8:]),
-			mode: mode,
+			mode: binary.LittleEndian.Uint32(e[12:]),
 			a:    binary.LittleEndian.Uint64(e[16:]),
 			b:    binary.LittleEndian.Uint64(e[24:]),
 		}
@@ -175,7 +141,6 @@ type child struct {
 	dir  *dir
 	file *ref
 	mode uint32
-	link uint32
 }
 
 type dir struct {
@@ -192,24 +157,13 @@ func newDir(mode uint32) *dir {
 type alias struct {
 	parent *dir
 	name   string
-	path   string
 	target uint64
 	mode   uint32
-	link   uint32
-}
-
-type recordedLink struct {
-	parent        *dir
-	name          string
-	link          uint32
-	conflictInput string
 }
 
 type merger struct {
-	inputs   []*input
-	refs     map[[3]uint64]*ref
-	links    []string
-	recorded map[string]*recordedLink
+	inputs []*input
+	refs   map[[3]uint64]*ref
 }
 
 func (m *merger) fileRef(in int, off, size uint64) *ref {
@@ -226,28 +180,6 @@ func (m *merger) fileRef(in int, off, size uint64) *ref {
 	return r
 }
 
-func (m *merger) recordLink(in *input, k int, parent *dir, name, at string) uint32 {
-	text, hasText := in.links[k]
-
-	if previous := m.recorded[at]; previous != nil {
-		if hasText && m.links[previous.link-1] != text {
-			die("%s: %s disagrees with an earlier input", in.path, at)
-		}
-
-		return previous.link
-	}
-
-	if !hasText {
-		return 0
-	}
-
-	m.links = append(m.links, text)
-	link := uint32(len(m.links))
-	m.recorded[at] = &recordedLink{parent: parent, name: name, link: link}
-
-	return link
-}
-
 func (m *merger) walk(i int, in *input, index int, into *dir, where string, aliases *[]alias) {
 	e := in.entries[index]
 
@@ -257,165 +189,41 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 
 	for k := int(e.a); k < int(e.a+e.b); k++ {
 		c := in.entries[k]
-		var at string
-		var link uint32
-
-		if c.mode&modeSymlink != 0 {
-			at = where + "/" + c.name
-			link = m.recordLink(in, k, into, c.name, at)
-		}
-
-		have, ok := into.children[c.name]
-
-		if c.kind == kindUnresolvedLink {
-			if !ok || have.file == nil && have.dir == nil && have.link == 0 {
-				into.children[c.name] = child{mode: c.mode, link: link}
-			} else if have.mode&modeSymlink != 0 && have.link == 0 && link != 0 {
-				have.link = link
-				into.children[c.name] = have
-			}
-
-			continue
-		}
-
-		if ok && have.file == nil && have.dir == nil {
-			delete(into.children, c.name)
-			have, ok = child{}, false
-		}
+		at := where + "/" + c.name
 
 		if c.kind != kindDir {
+			have, ok := into.children[c.name]
+
 			switch {
 			case !ok || have.file != nil && have.file.size == 0 && c.b > 0:
-				if link == 0 && have.mode == c.mode {
-					link = have.link
-				}
-
-				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode, link: link}
+				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode}
 			case have.file == nil:
-				die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
+				die("%s: %s disagrees with an earlier input", in.path, at)
 			case c.b == 0 || have.file.size == c.b && have.mode == c.mode:
-				if have.mode == c.mode && have.link == 0 && link != 0 {
-					have.link = link
-					into.children[c.name] = have
-				}
 			default:
-				die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
+				die("%s: %s disagrees with an earlier input", in.path, at)
 			}
 
 			continue
 		}
 
 		if c.b > 0 && in.canonical[c.a] != k {
-			*aliases = append(*aliases, alias{parent: into, name: c.name, path: at, target: c.a, mode: c.mode, link: link})
+			*aliases = append(*aliases, alias{parent: into, name: c.name, target: c.a, mode: c.mode})
 
 			continue
 		}
+
+		have, ok := into.children[c.name]
 
 		switch {
 		case !ok:
-			have = child{dir: newDir(c.mode), mode: c.mode, link: link}
+			have = child{dir: newDir(c.mode), mode: c.mode}
 			into.children[c.name] = have
 		case have.dir == nil || have.mode != c.mode:
-			die("%s: %s/%s disagrees with an earlier input", in.path, where, c.name)
-		case have.link == 0 && link != 0:
-			have.link = link
-			into.children[c.name] = have
+			die("%s: %s disagrees with an earlier input", in.path, at)
 		}
 
-		m.walk(i, in, k, have.dir, where+"/"+c.name, aliases)
-	}
-}
-
-// Match index.go's tree.lookup by expanding link text before processing the
-// remaining components, including .. and a trailing slash.
-func (m *merger) lookup(root *dir, pending string) child {
-	stack := []child{{dir: root, mode: root.mode}}
-	depth := 0
-
-	for pending != "" {
-		d := stack[len(stack)-1].dir
-
-		if d == nil {
-			return child{}
-		}
-
-		part, rest, more := strings.Cut(pending, "/")
-
-		if more && rest == "" {
-			rest = "."
-		}
-
-		switch part {
-		case "", ".":
-		case "..":
-			if len(stack) == 1 {
-				return child{}
-			}
-
-			stack = stack[:len(stack)-1]
-		default:
-			c, ok := d.children[part]
-
-			if !ok {
-				return child{}
-			}
-
-			if c.mode&modeSymlink != 0 {
-				depth++
-
-				if depth > maxLinkDepth {
-					return child{}
-				}
-			}
-
-			if c.link != 0 {
-				text := m.links[c.link-1]
-
-				if text == "" || text[0] == '/' {
-					return child{}
-				}
-
-				pending = text
-
-				if rest != "" {
-					pending = text + "/" + rest
-				}
-
-				continue
-			}
-
-			if c.dir != nil && c.mode&modeSymlink != 0 {
-				// Legacy aliases retain their children. Their target's parent
-				// is unknown when the original link path was discarded.
-				stack = stack[:0]
-			}
-
-			stack = append(stack, c)
-		}
-
-		pending = rest
-	}
-
-	return stack[len(stack)-1]
-}
-
-func (m *merger) resolveLinks(root *dir) {
-	// Consult the merged namespace even for links that already have contents.
-	// A stored target may still be needed when --root-marker cropped its path.
-	for at, link := range m.recorded {
-		c := link.parent.children[link.name]
-
-		if c.link != link.link {
-			continue
-		}
-
-		target := m.lookup(root, at[1:])
-
-		if target.dir != nil || target.file != nil {
-			link.parent.children[link.name] = child{dir: target.dir, file: target.file, mode: target.mode | modeSymlink, link: c.link}
-		} else if link.conflictInput != "" {
-			die("%s: %s disagrees with an earlier input", link.conflictInput, at)
-		}
+		m.walk(i, in, k, have.dir, at, aliases)
 	}
 }
 
@@ -492,7 +300,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	m := &merger{refs: map[[3]uint64]*ref{}, recorded: map[string]*recordedLink{}}
+	m := &merger{refs: map[[3]uint64]*ref{}}
 
 	var wg sync.WaitGroup
 
@@ -536,34 +344,16 @@ func main() {
 			have, ok := a.parent.children[a.name]
 
 			if !ok {
-				a.parent.children[a.name] = child{dir: target, mode: a.mode, link: a.link}
+				a.parent.children[a.name] = child{dir: target, mode: a.mode}
 
 				continue
 			}
 
-			if have.dir == nil || have.mode != a.mode {
+			if have.dir != target || have.mode != a.mode {
 				die("%s: link %s disagrees with an earlier input", in.path, a.name)
-			}
-
-			if have.link == 0 && a.link != 0 {
-				have.link = a.link
-				a.parent.children[a.name] = have
-			}
-
-			if have.dir != target {
-				// A directory alias may have a different stored range in
-				// each slice. Its text must resolve in the union for those
-				// ranges to describe a single shared path.
-				if a.link == 0 || have.link != a.link {
-					die("%s: link %s disagrees with an earlier input", in.path, a.name)
-				}
-
-				m.recorded[a.path].conflictInput = in.path
 			}
 		}
 	}
-
-	m.resolveLinks(root)
 
 	order := layout(root)
 
@@ -612,7 +402,6 @@ func main() {
 	}
 
 	var names []byte
-	version := magic
 
 	entries := make([]byte, 0, len(order)*entrySize)
 
@@ -620,32 +409,18 @@ func main() {
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(names)))
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(s.name)))
 		names = append(names, s.name...)
-		mode := s.c.mode
 
-		if s.c.link != 0 {
-			text := m.links[s.c.link-1]
-			mode |= modeLinkText
-			names = binary.LittleEndian.AppendUint32(names, uint32(len(text)))
-			names = append(names, text...)
+		if s.c.dir != nil {
+			entries = binary.LittleEndian.AppendUint32(entries, kindDir)
+			entries = binary.LittleEndian.AppendUint32(entries, s.c.mode)
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.first))
+			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.count))
+		} else {
+			entries = binary.LittleEndian.AppendUint32(entries, kindFile)
+			entries = binary.LittleEndian.AppendUint32(entries, s.c.mode)
+			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.outOff)
+			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.size)
 		}
-
-		var kind uint32
-		var a, b uint64
-
-		switch {
-		case s.c.dir != nil:
-			kind, a, b = kindDir, uint64(s.c.dir.first), uint64(s.c.dir.count)
-		case s.c.file != nil:
-			kind, a, b = kindFile, s.c.file.outOff, s.c.file.size
-		default:
-			version = magicUnresolvedLinks
-			kind = kindUnresolvedLink
-		}
-
-		entries = binary.LittleEndian.AppendUint32(entries, kind)
-		entries = binary.LittleEndian.AppendUint32(entries, mode)
-		entries = binary.LittleEndian.AppendUint64(entries, a)
-		entries = binary.LittleEndian.AppendUint64(entries, b)
 	}
 
 	namesOff := uint64(header + len(entries))
@@ -653,7 +428,7 @@ func main() {
 
 	head := make([]byte, header)
 
-	copy(head, version)
+	copy(head, magic)
 	binary.LittleEndian.PutUint64(head[8:], uint64(len(order)))
 	binary.LittleEndian.PutUint64(head[16:], namesOff)
 	binary.LittleEndian.PutUint64(head[24:], uint64(len(names)))

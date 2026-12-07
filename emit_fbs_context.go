@@ -36,7 +36,7 @@ func (e *EmitContext) fbsNativeContext(in ModuleCCInputs) fbsNativeContext {
 		cFlags:             d.cFlags,
 		cxxFlags:           d.cxxFlags,
 		cOnlyFlags:         d.cOnlyFlags,
-		clangWarnings:      d.cc.ClangWarnings,
+		clangWarnings:      d.clangWarnings,
 		moduleScopeCFlags:  d.moduleScopeCFlags,
 		perSourceCFlags:    in.PerSourceCFlags,
 		noOptimize:         d.cc.NoOptimize,
@@ -103,7 +103,7 @@ func (e *EmitContext) bindFbsNativeSource(src, out VFS, in ModuleCCInputs, reser
 				command.PerSourceCFlags = local.perSourceCFlags
 			}
 
-			e.composeCCNodeAt(src, out, command, ctx.host, info.ProducerRef, e)
+			e.composeCCNodeAt(src, out, command, ctx.host, info.ProducerRef)
 		})
 	}
 

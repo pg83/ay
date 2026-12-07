@@ -30,18 +30,11 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 	tokIncludeTags: {},
 	tokOnlyTags:    {},
 
-	tokDeclareInDirs:     {},
-	tokCopy:              {},
-	tokLargeFiles:        {},
-	tokYaToolsConfPlugin: {},
+	tokDeclareInDirs: {},
+	tokCopy:          {},
+	tokLargeFiles:    {},
 
 	tokArchiveAsm: {},
-
-	// These macros validate their arguments against the configured signature.
-	tokGenerateImplib: {},
-	tokRosMsgCmd:      {}, tokRosZeroCopyMsgCmd: {}, tokRosSrvCmd: {},
-	// ROS_SRCS validates inputs using the active plugin's keywords.
-	tokRosSrcs: {},
 
 	tokTaskletReg:    {},
 	tokTaskletRegExt: {},
@@ -54,15 +47,14 @@ var macrosAcceptingUserFlags = map[TOK]struct{}{
 	tokProvides: {},
 	tokVersion:  {},
 
-	tokSetAppend:           {},
-	tokSetAppendWithGlobal: {},
-	tokAsmPreinclude:       {},
-	tokSetListPreSuf:       {},
-	tokPrepareInducedDeps:  {},
-	tokGoSkipTests:         {},
-	tokFlexFlags:           {},
-	tokSkipTest:            {},
-	tokNoBuildIf:           {}, tokBuildOnlyIf: {},
+	tokSetAppend:          {},
+	tokAsmPreinclude:      {},
+	tokSetListPreSuf:      {},
+	tokPrepareInducedDeps: {},
+	tokGoSkipTests:        {},
+	tokFlexFlags:          {},
+	tokSkipTest:           {},
+	tokNoBuildIf:          {}, tokBuildOnlyIf: {},
 }
 
 var serviceArgOK BitSet

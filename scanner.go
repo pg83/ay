@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	closureAllocHint  = 1 << 13
 	resolveNoRank     = int(^uint(0) >> 1)
 	searchTierHotMask = 1<<15 - 1
 )
@@ -29,7 +30,6 @@ const (
 	includeTypeScript
 	includeMacro
 	includeGoImport
-	includeCommandInduced
 )
 
 const (
@@ -63,7 +63,7 @@ func includeTarget(s ANY) ANY {
 }
 
 func (d IncludeDirective) quotedLike() bool {
-	return d.kind == includeQuoted || d.kind == includeCommandInduced || d.cythonProbe()
+	return d.kind == includeQuoted || d.cythonProbe()
 }
 
 func cythonRequiredImport(d IncludeDirective) IncludeDirective {
@@ -84,6 +84,7 @@ type IncludeScanner struct {
 	sysincl        *SysinclCtx
 	parsers        *IncludeParserManager
 	buckets        *BucketCache
+	closureScratch []VFS
 	searchTierFlat *IntMap[VFS]
 	searchTierSeen BitSet
 	searchTierHot  [searchTierHotMask + 1]searchTierHotEntry
@@ -124,7 +125,7 @@ func (d IncludeDiagnostic) warn() Warn {
 		Kind:        WarnMissingInclude,
 		includer:    d.Includer,
 		target:      d.Directive.target,
-		quoted:      d.Directive.kind == includeQuoted || d.Directive.kind == includeCommandInduced || d.Directive.kind == includeMacro,
+		quoted:      d.Directive.kind == includeQuoted || d.Directive.kind == includeMacro,
 		ts:          d.Directive.kind == includeTypeScript,
 		includeText: message,
 	}
@@ -163,14 +164,10 @@ func (s *IncludeScanner) putClosure(v VFS, cl Closure) {
 }
 
 func (s *IncludeScanner) cachedChildren(v VFS) ([]VFS, bool) {
-	return s.codegen.files.cachedPaths(v)
+	return s.codegen.files.DenseMap2.get1(v)
 }
 
 func (s *IncludeScanner) putChildren(v VFS, children []VFS, diagnostics []IncludeDiagnostic) ScannedChildren {
-	// TYMake::SortAllEdges orders resolved sibling file edges by target
-	// name before JSON visitation. Parsed directives retain their order.
-	slices.SortFunc(children, vfsCompare)
-
 	entry := ScannedChildren{Paths: children}
 
 	if len(diagnostics) > 0 {
@@ -214,7 +211,7 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	}
 
 	appendDirective := func(d IncludeDirective) {
-		if d.kind != includeQuoted && d.kind != includeSystem && d.kind != includeCommandInduced {
+		if d.kind != includeQuoted && d.kind != includeSystem {
 			return
 		}
 
@@ -244,10 +241,8 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	if bucket != parsedIncludesLocal {
 		for _, ref := range info.GeneratorRefs {
 			if tool, _ := s.moduleByRef.get(ref); tool != nil {
-				for _, include := range tool.InducedDeps {
-					if usesCppInducedType(bucket, include.Type) {
-						appendPath(include.Include.target.vfs())
-					}
+				for _, directive := range tool.InducedDeps.bucket(bucket) {
+					appendDirective(directive)
 				}
 			}
 		}
@@ -255,7 +250,6 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 
 	if len(paths) != len(entry.Paths) {
 		entry.Paths = s.childArena.list(paths...)
-		slices.SortFunc(entry.Paths, vfsCompare)
 		entry.Deferred = true
 		s.codegen.files.put1(file, entry)
 	}
@@ -264,6 +258,12 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	dedupers.put(seen)
 
 	return entry
+}
+
+func (s *IncludeScanner) hasOwnDiagnostics(v VFS) bool {
+	entry, _ := s.codegen.files.get1(v)
+
+	return entry.Diagnostics != nil
 }
 
 func (s *IncludeScanner) reportDiagnostics(diagnostics *IncludeDiagnostics) {
@@ -313,6 +313,7 @@ func newIncludeScannerWith(parsers *IncludeParserManager, sysincl *SysinclCtx, o
 		onWarn:  onWarn,
 
 		buckets:        buckets,
+		closureScratch: make([]VFS, closureAllocHint),
 		childArena:     newBumpAllocator[VFS](),
 		searchTierFlat: newIntMap[VFS](1 << 16),
 	}
@@ -343,6 +344,7 @@ type ScanContext struct {
 	scInclude           []VFS
 	flatcInclude        []VFS
 	goAsmIncl           []VFS
+	cythonSys           []VFS
 	protoOutRoot        VFS
 	dontResolveIncludes bool
 }
@@ -368,7 +370,7 @@ func (ctx *ScanContext) modulePaths(domain ScanDomain) (own, peer []VFS) {
 	case scanDomainAsm:
 		return ctx.asmAddIncl, nil
 	case scanDomainCython:
-		return ctx.cythonAddIncl, ctx.cythonPeerIncl
+		return dedup(ctx.cythonAddIncl, ctx.cythonSys), ctx.cythonPeerIncl
 	case scanDomainProto:
 		return ctx.parsers.protoScanOwnPaths(ctx.protoOutRoot, ctx.protoInclude), nil
 	case scanDomainAux:
@@ -559,12 +561,14 @@ func (s *IncludeScanner) parsedIncludes(vfsPath VFS, ctxParser IncludeDirectiveP
 
 		set := info.parsedIncludes()
 
-		if cpp, ok := parser.(CIncludeDirectiveParser); ok {
-			inducedBucket = cpp.inducedBucket
+		if _, ok := parser.(CIncludeDirectiveParser); ok {
+			inducedBucket = parsedIncludesCpp
 
-			if inducedBucket != parsedIncludesLocal {
-				compileExtra = set.bucket(inducedBucket)
+			if isHeaderSource(vfsPath.relString()) {
+				inducedBucket = parsedIncludesHeader
 			}
+
+			compileExtra = set.bucket(inducedBucket)
 		}
 
 		return set.bucket(parsedIncludesLocal), compileExtra, info, inducedBucket
@@ -589,15 +593,14 @@ func (s *IncludeScanner) parsedBucketForInput(vfsPath VFS, sourceBucket ParsedIn
 
 func (sc *ScanCtx) appendResolvedChildren(out []VFS, vfsPath VFS, previous ScannedChildren) []VFS {
 	s := sc.scanner
-	activate := vfsPath.isBuild() && !sc.initialOnly && !sc.readOnly
 
-	if activate {
+	if vfsPath.isBuild() && !sc.initialOnly {
 		s.codegen.use(vfsPath)
 	}
 
 	own, compileExtra, info, inducedBucket := s.parsedIncludes(vfsPath, sc.parser)
 
-	if activate {
+	if vfsPath.isBuild() && !sc.initialOnly {
 		previous, _ = s.codegen.files.get1(vfsPath)
 	}
 
@@ -703,11 +706,8 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 			continue
 		}
 
-		for _, include := range tool.InducedDeps {
-			if usesCppInducedType(bucket, include.Type) {
-				// INDUCED_DEPS on a tool is resolved when the module is collected.
-				out = append(out, include.Include.target.vfs())
-			}
+		for _, entry := range tool.InducedDeps.bucket(bucket) {
+			out = sc.resolve(out, vfsPath, incDir, entry)
 		}
 	}
 
@@ -791,18 +791,19 @@ func (sc *ScanCtx) forEachResolvedChildID(abs VFS, fn func(VFS)) {
 	}
 }
 
-func (sc *ScanCtx) dfs(abs VFS) bool {
+func (sc *ScanCtx) dfs(abs VFS) {
 	s := sc.scanner
-
-	if s.dfsActive.has(uint32(abs)) {
-		return false
-	}
-
 	previousParser, previousConfig := sc.parser, sc.cfg
 
 	sc.setFileParser(abs)
 
 	defer func() { sc.parser, sc.cfg = previousParser, previousConfig }()
+
+	if s.dfsActive.has(uint32(abs)) {
+		sc.tjc.runSCC(sc, abs)
+
+		return
+	}
 
 	s.dfsActive.add(uint32(abs))
 
@@ -818,40 +819,14 @@ func (sc *ScanCtx) dfs(abs VFS) bool {
 			continue
 		}
 
-		if _, cached := sc.cachedWindow(ch); !cached && !sc.dfs(ch) {
-			// A back edge can reach an interior vertex before the rest of
-			// its loop is known. Restart from the original visit root.
-			return false
-		}
-	}
-
-	opaque := sc.opaqueInputs(abs)
-
-	if abs.isSource() && len(opaque) == 0 {
-		if len(children) == 0 {
-			s.putClosure(abs, Closure{self: abs, incomplete: incomplete, hasDiagnostics: hasDiagnostics})
-
-			return true
-		}
-
-		if len(children) == 1 && children[0].isSource() && children[0] != abs {
-			if child, ok := s.closure(children[0]); ok && child.self == children[0] {
-				if cl, shared := s.buckets.prependClosureChild(abs, child); shared {
-					cl.hasDiagnostics = hasDiagnostics || child.hasDiagnostics
-					cl.incomplete = incomplete || child.incomplete
-					s.putClosure(abs, cl)
-
-					return true
-				}
-			}
-		}
+		sc.ensureClosure(ch)
 	}
 
 	sc.tjc.closure.reset(vfsBound())
 	sc.tjc.closure.add(abs)
 	s.buckets.resetScratch(abs)
 
-	for _, input := range opaque {
+	for _, input := range sc.opaqueInputs(abs) {
 		s.buckets.spliceOne(&sc.tjc.closure, input)
 	}
 
@@ -869,7 +844,11 @@ func (sc *ScanCtx) dfs(abs VFS) bool {
 		hasDiagnostics = hasDiagnostics || cl.hasDiagnostics
 		incomplete = incomplete || cl.incomplete
 
-		sc.spliceClosure(cl)
+		s.buckets.spliceOne(&sc.tjc.closure, cl.self)
+
+		for _, bucket := range cl.bucketList() {
+			s.buckets.spliceBucket(&sc.tjc.closure, bucket)
+		}
 
 		if main := sc.opaqueMainOut(ch); main != 0 {
 			s.buckets.spliceOne(&sc.tjc.closure, main)
@@ -885,17 +864,6 @@ func (sc *ScanCtx) dfs(abs VFS) bool {
 	cl.hasDiagnostics = hasDiagnostics
 	cl.incomplete = incomplete
 	s.putClosure(abs, cl)
-
-	return true
-}
-
-func (sc *ScanCtx) spliceClosure(cl Closure) {
-	buckets, seen := sc.scanner.buckets, &sc.tjc.closure
-
-	buckets.spliceOne(seen, cl.self)
-	for _, bucket := range cl.bucketList() {
-		buckets.spliceBucket(seen, bucket)
-	}
 }
 
 func (sc *ScanCtx) opaqueMainOut(v VFS) VFS {
@@ -928,14 +896,18 @@ func (sc *ScanCtx) mainOut(v VFS) VFS {
 	return info.ProducerMainOut
 }
 
+func (sc *ScanCtx) ensureClosure(abs VFS) {
+	if _, ok := sc.cachedWindow(abs); !ok {
+		sc.dfs(abs)
+	}
+}
+
 func (sc *ScanCtx) closureOf(abs VFS) Closure {
 	s := sc.scanner
 	cl, ok := sc.cachedWindow(abs)
 
 	if !ok {
-		if !sc.dfs(abs) {
-			sc.tjc.runSCC(sc, abs)
-		}
+		sc.dfs(abs)
 
 		cl, _ = s.closure(abs)
 	}
@@ -943,10 +915,22 @@ func (sc *ScanCtx) closureOf(abs VFS) Closure {
 	return cl
 }
 
+func (sc *ScanCtx) windowSubsumed(ch VFS) bool {
+	return sc.tjc.closure.has(ch)
+}
+
+func (sc *ScanCtx) forEachChild(v VFS, fn func(VFS)) {
+	sc.forEachResolvedChildID(v, fn)
+}
+
 func (sc *ScanCtx) opaqueInputs(v VFS) []VFS {
-	inputs, _ := sc.scanner.codegen.opaqueIncludes.get(v)
+	inputs, _ := sc.scanner.codegen.textTemplates.get(v)
 
 	return inputs
+}
+
+func (sc *ScanCtx) hasOwnDiagnostics(v VFS) bool {
+	return sc.scanner.hasOwnDiagnostics(v)
 }
 
 func (sc *ScanCtx) cachedWindow(v VFS) (Closure, bool) {
@@ -963,11 +947,35 @@ func (sc *ScanCtx) cachedWindow(v VFS) (Closure, bool) {
 	return cl, ok && (!cl.incomplete || sc.initialOnly)
 }
 
-func (sc *ScanCtx) storeLoopClosure(members []VFS, cl Closure) {
+func (sc *ScanCtx) emitClosure(members []VFS, fill func(block []VFS) (int, bool)) {
 	s := sc.scanner
 
 	if !sc.readOnly {
 		s.codegen.shareInputLoop(members)
+	}
+
+	block := s.closureScratch
+	k, hasDiagnostics := fill(block)
+	cl := s.buckets.storeBuckets(block[0], block[1:k])
+
+	cl.hasDiagnostics = hasDiagnostics
+
+	if !sc.readOnly {
+		for _, u := range members {
+			entry, _ := s.codegen.files.get1(u)
+
+			cl.incomplete = cl.incomplete || entry.Deferred
+
+			for _, child := range entry.Paths {
+				if sc.tjc.scratch.onStackHas(child) {
+					continue
+				}
+
+				childClosure, _ := s.closure(child)
+
+				cl.incomplete = cl.incomplete || childClosure.incomplete
+			}
+		}
 	}
 
 	for _, u := range members {
@@ -1228,7 +1236,7 @@ func buildCfgResolveIndex(cfg *ScanConfig) *CfgResolveIndex {
 }
 
 func (sc *ScanCtx) cacheSearchTier(targetID STR, out VFS) VFS {
-	if sc.readOnly || sc.initialOnly && out == 0 {
+	if sc.initialOnly && out == 0 {
 		return out
 	}
 
@@ -1341,12 +1349,13 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 		canIndex = canRelFilter(first, target) && !strings.Contains(target, "/./") && !strings.Contains(target, "//")
 	}
 
-	if canIndex && len(sc.cfg.ownAddIncl)+len(sc.cfg.peerAddInclSet) > 0 {
-		idx := s.parsers.includeSearchIndex(sc.cfg)
+	if canIndex {
+		idx := sc.cfg.ri
 
 		if idx.indexable {
 			bestRank := resolveNoRank
-			var bestAddincl, bestSource VFS
+
+			var bestAddincl VFS
 
 			cands, _ := s.parsers.addinclIndex.get(targetID)
 
@@ -1354,23 +1363,6 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 				if rp := idx.rank.get(uint64(a)); rp != nil && int(*rp) < bestRank {
 					bestRank = int(*rp)
 					bestAddincl = a
-				}
-			}
-
-			if first, qualified := firstComponent(target); qualified && cleanTarget && bestRank > 0 {
-				dirs, _ := s.parsers.addinclDirs.get(interned(first))
-				for _, a := range dirs {
-					rank := idx.rank.get(uint64(a))
-					if rank == nil || int(*rank) >= bestRank {
-						continue
-					}
-					if rel := s.parsers.fs.resolveSourceUnderClean(a.rel(), targetID, true); rel != 0 {
-						bestRank = int(*rank)
-						bestSource = rel.source()
-						if bestRank == 0 {
-							break
-						}
-					}
 				}
 			}
 
@@ -1404,10 +1396,7 @@ func (sc *ScanCtx) resolveContextSearchTier(targetID STR) VFS {
 
 			if bestRank != resolveNoRank {
 				if bestIsSource {
-					out = bestSource
-					if out == 0 {
-						out = sourceJoined(bestAddincl.relString(), target)
-					}
+					out = sourceJoined(bestAddincl.relString(), target)
 				} else {
 					out = bestBuild.OutputPath
 				}
@@ -1451,15 +1440,6 @@ func (sc *ScanCtx) resolveSearchPath(out []VFS, includerAbs, incDir VFS, d Inclu
 	mark := len(out)
 	targetID := d.target.str()
 	quoted := d.quotedLike()
-
-	if d.kind == includeCommandInduced && includerAbs.isBuild() {
-		// A local typed dependency starts in the generated file's build directory.
-		// The usual include search below supplies any source roots.
-		if info := s.codegen.lookupIncludeSplit(incDir, targetID, splitKeyOf(targetID.string())); info != nil {
-			return append(out, info.OutputPath)
-		}
-		quoted = false
-	}
 
 	outHas := func(v VFS) bool {
 		for _, x := range out[mark:] {

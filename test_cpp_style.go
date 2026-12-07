@@ -3,167 +3,66 @@ package main
 import (
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-func cppStyleDisabled(env Environment) bool {
-	noLint := env.string(envNoLintValue)
-
-	return noLint == "none" || noLint == "none_internal" || env.bool(envCppAnalysisMode)
+func (d *ModuleData) collectCPPStyle(stmt UnknownStmt, env Environment) {
+	d.styleChecks = append(d.styleChecks, cppStyleCheck(stmt, env))
 }
 
-func (d *ModuleData) collectCPPStyle(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) {
-	env.setBool(envUseAllSrcs, true)
-	d.headers(fs, project, []ANY{str4.any()}, onWarn)
+func (d *JavaData) collectCPPStyle(fs *Tree, dir string, stmt UnknownStmt, env Environment) {
+	check := cppStyleCheck(stmt, env)
 
-	if cppStyleDisabled(env) {
-		return
+	for _, file := range headerFiles(fs, dir, []ANY{str4.any()}) {
+		check.Files = append(check.Files, file.source())
 	}
 
-	check := cppStyleCheck(fs, autoincludes, project, args, env, onWarn)
-	d.addStyleResourcePeers(check.Resources)
-
-	if check.Name != 0 {
-		d.configurationDepends = append(d.configurationDepends, check.Depends...)
-		d.styleChecks = append(d.styleChecks, check)
-	}
+	d.styleChecks = append(d.styleChecks, check)
 }
 
-func (d *JavaData) collectCPPStyle(ctx *GenCtx, dir string, args []ANY, env Environment) {
-	if d.noLint == "none" || cppStyleDisabled(env) {
-		return
+func cppStyleCheck(stmt UnknownStmt, env Environment) StyleCheck {
+	check := StyleCheck{Name: strClangFormat, CPP: true, ConfigMap: strBuildConfigTestsCppStyleDefaultConfigsJson, Wrapper: internStr(testClangFormatWrapperRel), Resource: strClangFormatResourceGlobal, Peer: strBuildPlatformClangFormat.string()}
+
+	switch stmt.Name {
+	case tokStyleCppMaps:
+		check.Name = strClangFormat18Vanilla
+		check.Depends = []STR{strMapsToolsClangFormat}
+		check.ExtraParams = []string{"custom_clang_format=maps/tools/clang-format", "custom_clang_format_bin=clang-format"}
+	case tokStyleCppUserSessions:
+		check.Name = strClangFormat18UserSessions
+		check.Depends = []STR{strQualityUserSessionsToolsClangFormat}
+		check.ExtraParams = []string{"custom_clang_format=quality/user_sessions/tools/clang-format", "custom_clang_format_bin=clang-format"}
+	case tokStyleCppYt:
+		check.Name = strClangFormatYt
+		check.Depends = []STR{strAdsCoreContribLibsClang16ToolsClangFormat}
+		check.ExtraParams = []string{"custom_clang_format=ads/core/contrib/libs/clang16/tools/clang-format"}
 	}
 
-	check := cppStyleCheck(ctx.fs, ctx.autoincludeIdx, dir, args, env, ctx.onWarn)
-	for _, resource := range check.Resources {
-		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: resource.peer})
+	if len(check.Depends) != 0 {
+		check.Resource = 0
+		check.Peer = ""
 	}
 
-	if check.Name != 0 {
-		for _, file := range headerFiles(ctx.fs, dir, []ANY{str4.any()}) {
-			check.Files = append(check.Files, file.source())
+	if value, ok := env.lookupSTR(envCppLintersDefaultConfigs); ok && value != strEmpty {
+		check.ConfigMap = value
+	}
+
+	for i := 0; i < len(stmt.Args); i++ {
+		if stmt.Args[i] == kwCONFIG_TYPE.any() && i+1 < len(stmt.Args) {
+			i++
+			check.ConfigType = stmt.Args[i].string()
+			check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
 		}
-
-		d.styleChecks = append(d.styleChecks, check)
-	}
-}
-
-func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) StyleCheck {
-	fields := lintMacroArgs(args, map[string]int{
-		"NAME": 1, "WRAPPER_SCRIPT": 1, "DEFAULT_CONFIGS": 1, "FILE_PROCESSING_TIME": 1, "CONFIG_TYPE": 1,
-		"DEPENDS": -1, "EXTRA_PARAMS": -1,
-	})
-	first := func(key string) ANY {
-		if values := fields[key]; len(values) != 0 {
-			return values[0]
-		}
-
-		return 0
-	}
-
-	name, wrapper := first("NAME"), first("WRAPPER_SCRIPT")
-
-	if name == 0 || wrapper == 0 {
-		throwFmt("STYLE: NAME and WRAPPER_SCRIPT require one value each")
-	}
-
-	check := StyleCheck{Name: name.textSTR(), CPP: true, Wrapper: wrapper.relOrSelf(),
-		ConfigMap:   first("DEFAULT_CONFIGS").relOrSelf(),
-		ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
-	definition := lookupStyleDefinition(fs, check.Name)
-	check.Resources = definition.resources
-
-	if types := fields["CONFIG_TYPE"]; len(types) != 0 && types[0].string() != "" {
-		if message := check.cppConfigPaths(fs, autoincludes, project, env, types, definition); message != "" {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(project), Error: message})
-
-			// The plugin registers the resource peers before creating the dart record.
-			return StyleCheck{Resources: check.Resources}
-		}
-	}
-
-	if value := first("FILE_PROCESSING_TIME"); value != 0 {
-		check.FileProcessingTime = throw2(strconv.ParseFloat(value.string(), 64))
-	}
-
-	for _, dependency := range fields["DEPENDS"] {
-		check.Depends = append(check.Depends, dependency.relOrSelf())
 	}
 
 	return check
 }
 
-func (check *StyleCheck) cppConfigPaths(fs *Tree, autoincludes *AutoincludeIndex, project string, env Environment, types []ANY, definition styleDefinition) string {
-	const field = ", field LINT-CONFIGS"
-	dartValueError := func(message string) string {
-		return "Invalid dart field value DartValueError(" + pyRepr(message) + ")" + field
-	}
-
-	if !slices.ContainsFunc(definition.configTypes, func(group []STR) bool {
-		return slices.EqualFunc(group, types, func(config STR, arg ANY) bool { return config == arg.textSTR() })
-	}) {
-		prefix := "Unexpected error while creating dart record "
-		if definition.configTypes == nil {
-			return prefix + "KeyError(" + pyRepr(check.Name.string()) + ")" + field
-		}
-		if definition.configTypeListError != "" {
-			return prefix + definition.configTypeListError + field
-		}
-
-		quoted := make([]string, len(types))
-		for i, arg := range types {
-			quoted[i] = pyRepr(arg.string())
-		}
-		tuple := strings.Join(quoted, ", ")
-		if len(quoted) == 1 {
-			tuple += ","
-		}
-
-		return dartValueError("Unknown " + check.Name.string() + " linter config type: (" + tuple + "). Allowed types: " + definition.configTypeList)
-	}
-
-	dir, _ := env.lookupENV(envModuleCommonConfigsDir)
-	if dir == "" && autoincludes != nil {
-		if inc, ok := autoincludes.lintersMakeIncFor(project); ok {
-			dir = path.Dir(inc.relString())
-		}
-	}
-	if dir == "" {
-		return dartValueError("Config type specifier is only allowed with autoincludes")
-	}
-
-	dir = pathAny(internStr(dir)).relOrSelf().string()
-	for i, kind := range types {
-		config := path.Join(dir, kind.string())
-		if !fs.isFilePathClean(config) {
-			return dartValueError("File not found: ")
-		}
-		if i == 0 {
-			check.Config = config
-		} else {
-			check.ExtraConfigs = append(check.ExtraConfigs, config)
-		}
-	}
-
-	return ""
-}
-
-func prepareCPPStyle(fs *Tree, check *StyleCheck, project string) {
+func prepareCPPStyle(check *StyleCheck, project string) {
 	check.Files = sortedUniqueVFS(check.Files)
 
-	for _, param := range check.ExtraParams {
-		if !strings.Contains(param, "=") {
-			throwFmt("STYLE: extra param requires key=value: %s", param)
-		}
-
-		if strings.Contains(param, "custom_clang_format") {
-			prefixes := fact(fs, clangFormatPathsFact, lintDartFieldsFile)
-
-			if !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(project, prefix) }) {
-				throwFmt("STYLE: custom clang-format is not allowed in %s", project)
-			}
-		}
+	if len(check.Depends) != 0 && !customClangFormatAllowed(project) {
+		throwFmt("STYLE: custom clang-format is not allowed in %s", project)
 	}
 }
 
@@ -175,7 +74,7 @@ func (ctx *GenCtx) javaCPPStyleSuites(jm *JavaModule) []*TestSuite {
 			continue
 		}
 
-		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, check.selectResources(ctx.javaResourceGlobals(jm))))
+		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, styleCheckResources(check, ctx.javaResourceGlobals(jm))))
 	}
 
 	return suites
@@ -284,4 +183,12 @@ func (e *EmitContext) cppStyleSourceResolved(src ANY, input VFS) ANY {
 	}
 
 	return src
+}
+
+func customClangFormatAllowed(project string) bool {
+	return strings.HasPrefix(project, "adfox") || strings.HasPrefix(project, "ads") ||
+		strings.HasPrefix(project, "alice/agents/booking") || strings.HasPrefix(project, "bigrt") ||
+		strings.HasPrefix(project, "grut") || strings.HasPrefix(project, "quality/antifraud") ||
+		strings.HasPrefix(project, "quality/user_sessions") || strings.HasPrefix(project, "yabs") ||
+		strings.HasPrefix(project, "maps") || strings.HasPrefix(project, "yt")
 }

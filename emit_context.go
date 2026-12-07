@@ -1,18 +1,11 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
+import "slices"
 
 type PeerContext struct {
 	Modules           []VFS
-	SearchIncludes    InputChunks
-	SearchFixes       []FixID
-	BuildFromInputs   InputChunks
-	BuildFromPeers    []VFS
-	BuildFromSearch   []FixID
 	GlobalSources     []VFS
+	SelfAddInclGlobal []VFS
 	PeerAddInclGlobal []VFS
 	ResourceGlobals   []ResourceDecl
 	ProtoInclude      []VFS
@@ -24,29 +17,16 @@ type PeerContext struct {
 	LDResources       []STR
 }
 
-func (p *PeerContext) addSearchFix(fix FixID, buildFrom bool) {
-	if fix != 0 {
-		p.SearchFixes = append(p.SearchFixes, fix)
-		if buildFrom {
-			p.BuildFromSearch = append(p.BuildFromSearch, fix)
-		}
-	}
-}
-
 type EmitContext struct {
 	moduleIncludeRoots []VFS
 	moduleGlobals      []VFS
-	ownModuleGlobals   []VFS
 	moduleGlobalInputs []VFS
-	moduleExtraOutputs []VFS
-	extraOutputsSeen   int
 	globalSources      []VFS
 	unknownSources     []VFS
 	ctx                *GenCtx
 	frame              *ModuleFrame
 	scope              *CommandScope
 	serial             uint32
-	pyPluginOutputs    uint32
 	instance           ModuleInstance
 	d                  *ModuleData
 	peers              *PeerContext
@@ -57,10 +37,9 @@ type EmitContext struct {
 	commandQueueActive bool
 	producerOutputs    map[VFS]int
 	pendingProducers   int
-	ros                *rosEmission
+	rosArgs            []ANY
 	deferCC            bool
 	ccPending          []CCPending
-	ccWrapper          *ccCommandWrapper
 	filePending        []func()
 	srcsClosed         bool
 	refs               []NodeRef
@@ -81,9 +60,6 @@ type EmitContext struct {
 	prodPos            []ProducerPos
 	prodBacking        []VFS
 	prodSrcs           []SrcMeta
-	prOutputs          []runOutputPlan
-	pyRunOutputs       []runPythonOutputs
-	runOutputFlags     []actionOutputFlags
 	scInputs           []VFS
 	objScratch         []ResourceItem
 	rawScratch         []ResourceItem
@@ -99,8 +75,8 @@ type EmitContext struct {
 	prodSeqs           []int
 	protoPaths         []protoPathEntry
 	protoPathPos       int
-	pbEmission         [3]*protoPBCommon
-	protoOutputPlans   [2]protoOutputPlan
+	pbEmission         [3]PbModuleEmission
+	pbEmissionOk       [3]bool
 	pyPBEmission       [2]PyPBModuleEmission
 	pyPBOk             [2]bool
 	objcopyCtx         ObjcopyEmitCtx
@@ -108,12 +84,7 @@ type EmitContext struct {
 	pyccEmission       PyccTool
 	pyccOk             bool
 	protoResVal        ProtoSrcsResult
-
-	archiveInputExts    confInputExts
-	archiveGlobalExts   confInputExts
-	archiveAction       bool
-	sourceOutputFlags   actionOutputFlags
-	actionArchiveInputs []archiveActionInput
+	commandOutputs     map[VFS]bool
 }
 
 type CollectedObjs struct {
@@ -189,8 +160,6 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		ctx: ctx, frame: frame, serial: frame.serial, instance: instance, d: d, peers: peers, scanner: scanner, codegen: scanner.codegen,
 		resources: d.resources[:k:k],
 
-		moduleExtraOutputs: prev.moduleExtraOutputs[:0],
-
 		ccPending:         scrub(prev.ccPending),
 		filePending:       scrub(prev.filePending),
 		srcs:              prev.srcs[:0],
@@ -207,9 +176,6 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		prodPos:           scrub(prev.prodPos),
 		prodBacking:       prev.prodBacking[:0],
 		prodSrcs:          prev.prodSrcs[:0],
-		prOutputs:         scrub(prev.prOutputs),
-		pyRunOutputs:      scrub(prev.pyRunOutputs),
-		runOutputFlags:    prev.runOutputFlags[:0],
 		scInputs:          prev.scInputs[:0],
 		objScratch:        scrub(prev.objScratch),
 		rawScratch:        scrub(prev.rawScratch),
@@ -225,8 +191,7 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		prodSeqs:          prev.prodSeqs[:0],
 		producerOutputs:   clearedMap(prev.producerOutputs),
 		protoPaths:        prev.protoPaths[:0],
-
-		actionArchiveInputs: scrub(prev.actionArchiveInputs),
+		commandOutputs:    clearedMap(prev.commandOutputs),
 	}
 
 	return &frame.emitCtx
@@ -257,11 +222,10 @@ func (e *EmitContext) resolveNodeCodegenRefs(node *NodeSpec) {
 		node.ResourceGlobals = e.ctx.declSlices.internCopy(e.peers.ResourceGlobals)
 	}
 
-	e.resolveCodegenInputRefs(&node.Node, node.Inputs, node.input.root != 0)
+	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0)
 }
 
-func (e *EmitContext) resolveCodegenInputRefs(node *Node, inputs InputChunks, includes bool) {
-	reg, na := e.codegen, e.ctx.na
+func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool) {
 	if ownershipOn {
 		inputs.checkRoots()
 	}
@@ -293,9 +257,6 @@ func (e *EmitContext) resolveCodegenInputRefs(node *Node, inputs InputChunks, in
 
 			if info.onUse() != nil {
 				fireGenerated(info)
-			}
-			if info.OutputFlags&outputToModule != 0 {
-				e.visitModuleExtraOutput(input)
 			}
 
 			refs = append(refs, info.ProducerRef)
@@ -343,45 +304,61 @@ func (e *EmitContext) resolveCodegenInputRefs(node *Node, inputs InputChunks, in
 	if len(refs) == 0 {
 		return
 	}
-	if slices.Equal(refs, node.DepRefs) {
-		nodeRefScratches.put(refs)
-		return
-	}
 
 	if len(node.DepRefs)+len(refs) <= 16 {
-		added := refs[:0]
+		out := na.noderefs.alloc(len(node.DepRefs) + len(refs))
+		k := copy(out, node.DepRefs)
 
 		for _, ref := range refs {
-			if !slices.Contains(node.DepRefs, ref) && !slices.Contains(added, ref) {
-				added = append(added, ref)
+			seen := false
+
+			for _, previous := range out[:k] {
+				if previous == ref {
+					seen = true
+
+					break
+				}
+			}
+
+			if !seen {
+				out[k] = ref
+				k++
 			}
 		}
 
-		if len(added) > 0 {
-			node.DepRefs = na.refsJoined(node.DepRefs, added)
-		}
+		na.noderefs.commit(k)
+		node.DepRefs = out[:k]
 		nodeRefScratches.put(refs)
 
 		return
 	}
 
-	added := refs[:0]
+	var result []NodeRef
 
 	dedupers.with(func(deduper *DeDuper) {
+		out := na.noderefs.alloc(len(node.DepRefs) + len(refs))
+		k := 0
+
 		for _, ref := range node.DepRefs {
 			deduper.addStable(ref.strID())
+			out[k] = ref
+			k++
 		}
 
 		for _, ref := range refs {
-			if deduper.addStable(ref.strID()) {
-				added = append(added, ref)
+			if !deduper.addStable(ref.strID()) {
+				continue
 			}
+
+			out[k] = ref
+			k++
 		}
+
+		na.noderefs.commit(k)
+		result = out[:k]
 	})
 
-	if len(added) > 0 {
-		node.DepRefs = na.refsJoined(node.DepRefs, added)
-	}
+	node.DepRefs = result
 	nodeRefScratches.put(refs)
 }
 
@@ -390,38 +367,29 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		node.setRegularInputs(len(node.Inputs))
 	}
 
-	if node.input.root == 0 || node.input.root != node.input.existingSource || len(node.input.roots) != 0 {
-		e.checkDeclaredInputs(node)
-	}
-
 	if node.input.root != 0 {
+		e.checkDeclaredInputs(node)
+
 		cl, _ := e.scanner.closure(node.input.root)
 
 		if !e.d.dontResolveIncludes {
 			e.scanner.deferClosure(&node.Node, cl, fixIncludes)
 		}
 
-		if info := e.codegen.lookup(node.input.root); info != nil {
-			if info.includedInputs() != nil {
-				e.scanner.addInputFix(&node.Node, node.input.root, fixIncludedSources)
-			}
-			if deps := info.buildFromDeps(); deps != nil && len(deps.TemplateRoots) > 0 {
-				e.scanner.addInputFix(&node.Node, node.input.root, fixBuildFromSources)
-			}
+		if info := e.codegen.lookup(node.input.root); info != nil && info.includedInputs() != nil {
+			e.scanner.addInputFix(&node.Node, node.input.root, fixIncludedSources)
 		}
 
-		if len(node.input.roots) == 0 {
-			e.deferInputLoops(&node.Node)
+		e.deferInputLoops(&node.Node)
 
-			return
-		}
+		return
 	}
 
-	explicitRoots := node.input.roots != nil
-
-	if !explicitRoots {
+	if node.input.roots == nil {
 		node.input.roots = node.Inputs
 	}
+
+	e.checkDeclaredInputs(node)
 
 	var extra []Closure
 	var included InputChunks
@@ -452,15 +420,6 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		for _, input := range chunk {
 			if info := e.codegen.lookup(input); info != nil {
 				if inputs := info.includedBuildInputs(); len(inputs) > 0 {
-					// Tool edges carry the tool itself. An explicit input edge
-					// can also refer to the same output.
-					if slices.Contains(node.ForeignDepRefs, info.ProducerRef) &&
-						!(explicitRoots && slices.ContainsFunc(node.input.roots, func(roots []VFS) bool {
-							return slices.Contains(roots, input)
-						})) {
-						continue
-					}
-
 					if included == nil {
 						included = inputChunkScratches.get()
 					}
@@ -473,18 +432,12 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 
 	for _, chunk := range node.input.roots {
 		for _, input := range chunk {
-			if deps := e.codegen.moduleIncludedDeps(input); deps != nil && (explicitRoots || !deps.BuildFromOnly) {
-				if len(deps.TemplateRoots) > 0 {
-					e.scanner.addInputFix(&node.Node, input, fixBuildFromSources)
+			if deps := e.codegen.moduleIncludedDeps(input); deps != nil {
+				if included == nil {
+					included = inputChunkScratches.get()
 				}
 
-				if len(deps.Inputs) > 0 {
-					if included == nil {
-						included = inputChunkScratches.get()
-					}
-
-					included = append(included, deps.Inputs)
-				}
+				included = append(included, deps.Inputs)
 
 				switch {
 				case len(deps.Refs) == 0:
@@ -660,30 +613,6 @@ func (e *EmitContext) resStr2(a, b string) string {
 }
 
 func (e *EmitContext) collectObj(ref NodeRef, out VFS, meta SrcMeta) {
-	if e.archiveAction {
-		for i := range e.actionArchiveInputs {
-			input := &e.actionArchiveInputs[i]
-			if input.info.OutputPath == out && input.info.ProducerRef == ref {
-				// An object producer can attach source metadata to its registered output.
-				input.meta = meta
-				return
-			}
-		}
-		if e.archiveInputExts.accepts(out) {
-			// Compound producers can submit direct outputs before reserving a compile.
-			// Route those outputs before collecting the reserved object.
-			if len(e.actionArchiveInputs) != 0 {
-				e.collectActionArchiveInputs()
-			}
-			e.collectArchiveInput(out, ref, meta)
-		}
-		return
-	}
-
-	e.appendObject(ref, out, meta)
-}
-
-func (e *EmitContext) appendObject(ref NodeRef, out VFS, meta SrcMeta) {
 	if isPythonProtoModule(e.d) && meta.Global {
 		if e.objcopyRes == nil {
 			e.objcopyRes = &ObjcopyEmitResult{}
@@ -701,16 +630,6 @@ func (e *EmitContext) appendObject(ref NodeRef, out VFS, meta SrcMeta) {
 }
 
 func (e *EmitContext) enqueueSrc(meta SrcMeta) {
-	if e.instance.Language == LangDocsProto && srcExtClassOf(meta.Source) != srcExtProto {
-		return
-	}
-
-	for _, input := range e.actionArchiveInputs {
-		if input.info.OutputPath == meta.Source.vfs() {
-			return
-		}
-	}
-
 	meta.Resolved = ResolvedSource{}
 	assert(!e.srcsClosed, "enqueueSrc after source queue closed")
 
@@ -736,31 +655,26 @@ func (e *EmitContext) producersOnly() bool {
 func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 	info.OwnerModule = e.instance.Path
 	info.OwnerChain = e.frame.owned
-	info.OwnerSerial = e.serial
-	info.OutputFlags |= e.sourceOutputFlags
+	info.OwnerSerial = e.frame.serial
 
-	if info.OutputFlags.queued() {
-		e.collectScriptOutput(info.OutputPath)
-		if info.OutputFlags&outputToModule != 0 {
-			e.moduleExtraOutputs = append(e.moduleExtraOutputs, info.OutputPath)
-		}
-	}
+	e.collectScriptOutput(info.OutputPath)
 
-	generated := e.codegen.register(info)
-	if e.archiveAction {
-		e.registerArchiveInput(generated)
-	}
-
-	return generated
+	return e.codegen.register(info)
 }
 
 func (e *EmitContext) collectScriptOutput(output VFS) {
-	if e.instance.Language == LangDocsProto && !strings.HasSuffix(output.relString(), ".md") {
-		return
-	}
-
 	if e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary {
 		e.outs = append(e.outs, output)
+	}
+}
+
+func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {
+	for _, meta := range e.metas {
+		if src := meta.Source.vfs(); src != 0 && src.isBuild() {
+			if info := e.codegen.lookup(src); info != nil && info.OwnerModule == e.instance.Path && len(info.moduleOutputs()) > 0 {
+				node.Outputs = append(node.Outputs, info.moduleOutputs()...)
+			}
+		}
 	}
 }
 
@@ -787,16 +701,10 @@ func (e *EmitContext) emit() {
 	name := d.moduleStmt.Name
 	archived := !e.producersOnly() && !isLinkingModuleType(name) && !isGoModuleType(name)
 
-	if archived && name != tokCudaDeviceLinkLibrary && name != tokResourcesLibrary {
-		e.archiveInputExts, e.archiveGlobalExts = e.instance.Platform.conf.moduleInputExts(d.confModule)
-	}
-
-	e.ownModuleGlobals = e.emitSdcMetas(archived)
-	e.globalSources = dedup(e.peers.GlobalSources, e.ownModuleGlobals)
+	e.globalSources = dedup(e.peers.GlobalSources, e.emitSdcMetas(archived))
 	e.deferCC = true
-	e.initCCWrapper()
 
-	cythonPlans := e.planCythonCpp(false)
+	cythonPlans := e.planCythonCpp()
 
 	if d.ros != nil && d.ros.Language == LangGo {
 		e.emitRosEmpty()
@@ -838,7 +746,11 @@ func (e *EmitContext) emit() {
 
 	e.filePending = scrub(e.filePending)
 
-	e.emitPendingCC()
+	for _, cc := range e.ccPending {
+		e.emitCCWith(cc.src, cc.out, cc.inputs, cc.ref)
+	}
+
+	e.ccPending = scrub(e.ccPending)
 
 	if pyProtoResources != nil {
 		e.protoRes = e.emitPyProtoLibraryResult(pyProtoResources)

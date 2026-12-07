@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -365,13 +364,7 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 			continue
 		}
 
-		matches := ymakeGlobIDsStat(fs, pattern, stat, excludes...)
-		if name == tokLateGlob {
-			slices.SortFunc(matches, func(a, b STR) int { return cmp.Compare(a.string(), b.string()) })
-			matches = slices.Compact(matches)
-		}
-
-		for _, id := range matches {
+		for _, id := range ymakeGlobIDsStat(fs, pattern, stat, excludes...) {
 			files = append(files, "${ARCADIA_ROOT}/"+id.string())
 		}
 	}
@@ -394,13 +387,7 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 		report("Glob restrictions violated in [[alt1]]" + macro + "[[rst]] (" + strings.Join(written, ", ") + "): " + strings.Join(violated, ", "))
 	}
 
-	// Each late glob pattern contributes its own list to the command. The action
-	// still deduplicates file dependencies when patterns match the same path.
-	if name != tokLateGlob {
-		files = dedupKeepOrder(files)
-	}
-
-	env.setString(internEnv(args[0].string()), strings.Join(files, " "))
+	env.setString(internEnv(args[0].string()), strings.Join(dedupKeepOrder(files), " "))
 }
 
 type globLimits struct {

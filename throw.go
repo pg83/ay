@@ -18,12 +18,6 @@ func (e *Exception) throw() {
 	panic(e)
 }
 
-func (e *Exception) recoverMatching() {
-	if caught := recover(); caught != nil && caught != e {
-		panic(caught)
-	}
-}
-
 func (e *Exception) catch(cb func(*Exception)) {
 	if e != nil {
 		cb(e)

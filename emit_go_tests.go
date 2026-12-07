@@ -8,32 +8,26 @@ import (
 	"strings"
 )
 
-const goBenchmarkTag = "ya:run_go_benchmark"
+func goNeedLint(p VFS) bool {
+	rel := p.relString()
 
-var (
-	strGoBench        = internStr("go_bench")
-	envGoBenchTimeout = internEnv("GO_BENCH_TIMEOUT")
-)
+	return p.isSource() && !strings.HasPrefix(rel, "vendor/") && !strings.HasPrefix(rel, "contrib/")
+}
 
-func (e *EmitContext) goTestSuites(goRef NodeRef, output VFS, globals []ResourceDecl) []*TestSuite {
+func (e *EmitContext) goTestSuites(goRef NodeRef, vetReport VFS, globals []ResourceDecl) []*TestSuite {
 	if !e.ctx.testMode {
 		return nil
 	}
 
-	policy := e.ctx.goLintPolicy()
-	env := Environment{s: &e.frame.ifEnv}
+	instance := e.instance
 	suites := e.goFmtSuites(globals)
 
-	if env.bool(envGoVetAddCheck) && policy.allows(e.instance.Path) {
-		vetReport := build(output.relString(), env.expandVariableView(env.string(envGoVetReportExt)))
+	if goNeedLint(instance.Path) {
 		suites = append(suites, e.goVetSuite(vetReport, globals))
 	}
 
 	if e.d.moduleStmt.Name == tokGoTest {
-		suites = append(suites, e.goTestRunSuite(goRef, globals, false))
-		if slices.Contains(e.d.test.tags, goBenchmarkTag) {
-			suites = append(suites, e.goTestRunSuite(goRef, globals, true))
-		}
+		suites = append(suites, e.goTestRunSuite(goRef, globals))
 	}
 
 	return suites
@@ -59,7 +53,6 @@ func (e *EmitContext) goFmtSuites(globals []ResourceDecl) []*TestSuite {
 
 	{
 		var dirs []STR
-		policy := e.ctx.goLintPolicy()
 
 		byDir := map[STR][]VFS{}
 		seen := map[VFS]bool{}
@@ -72,7 +65,7 @@ func (e *EmitContext) goFmtSuites(globals []ResourceDecl) []*TestSuite {
 				continue
 			}
 
-			if !policy.allows(f) || seen[f] {
+			if !goNeedLint(f) || seen[f] {
 				continue
 			}
 
@@ -113,34 +106,24 @@ func (e *EmitContext) goSuiteBase(name, testType, ciType STR, globals []Resource
 	}
 }
 
-func (e *EmitContext) goTestRunSuite(binRef NodeRef, globals []ResourceDecl, benchmark bool) *TestSuite {
+func (e *EmitContext) goTestRunSuite(binRef NodeRef, globals []ResourceDecl) *TestSuite {
 	instance, d := e.instance, e.d
 	project := instance.Path.relString()
 	name := programBinaryName(instance, d.moduleStmt)
 	binary := build(project, "/", name)
-	env := Environment{s: &e.frame.ifEnv}
-	suiteName, testType := name, strGoTest
-	if benchmark {
-		suiteName, testType = name+"_bench", strGoBench
-	}
-	s := e.goSuiteBase(internStr(suiteName), testType, strTest, globals)
+	s := e.goSuiteBase(internStr(name), strGoTest, strTest, globals)
 
 	s.applyTestMeta(d.test, d.setVars.get(strADD_SRCDIR_TO_TEST_DATA) != strNo)
-	s.skipped = !env.is(envSKIP_TEST_VALUE, strEmpty)
+	s.skipped = !Environment{s: &e.frame.ifEnv}.is(envSKIP_TEST_VALUE, strEmpty)
 	s.deps = []NodeRef{binRef}
 	s.supportsCanonization = true
-	s.canonicalData = !benchmark
+	s.canonicalData = true
 	s.smoothShutdown = []string{"SIGUSR2"}
-	var benchTimeout string
-	if benchmark {
-		s.split = 1
-		benchTimeout = env.string(envGoBenchTimeout)
-	}
 
 	partition := cmp.Or(d.test.partition, "SEQUENTIAL")
 
 	s.runCmd = func(work string, chunk TestChunk) []ANY {
-		args := []ANY{
+		return []ANY{
 			strTestToolHostPath.any(), strRunGoTest.any(),
 			strBinary.any(), binary.any(),
 			strTestWorkDir.any(), intern(work).any(),
@@ -153,19 +136,6 @@ func (e *EmitContext) goTestRunSuite(binRef NodeRef, globals []ResourceDecl, ben
 			strTimeout.any(), internStr(strconv.Itoa(s.timeout)).any(),
 			strVerbose.any(),
 		}
-		if slices.Contains(s.tags, "ya:go_no_subtest_report") {
-			args = append(args, testArg("--no-subtest-report"))
-		}
-		if slices.Contains(s.tags, "ya:go_total_report") {
-			args = append(args, testArg("--total-report"))
-		}
-		if benchmark {
-			args = append(args, testArg("--bench-run"))
-			if benchTimeout != "" {
-				args = append(args, testArg("--benchmark-timeout"), testArg(benchTimeout))
-			}
-		}
-		return args
 	}
 
 	return s

@@ -1,8 +1,20 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path"
 	"slices"
+	"sort"
 	"strings"
+)
+
+const (
+	yaConfJSONName     = "ya.conf.json"
+	yaToolsFormulaTmpl = "build/external_resources/%s/resources.json"
+	yaToolSuffix       = ".tool.json"
+	yaToolchainSuffix  = ".toolchain.json"
 )
 
 func expandResourceFileArgs(args []ANY, env Environment) []string {
@@ -169,6 +181,88 @@ func expandResourceFiles(d *ModuleData, out []ResourceEntry, args []string) []Re
 	return out
 }
 
+func expandAllResourceFiles(d *ModuleData, out []ResourceEntry, fs *Tree, modulePath string, env Environment, stmt *AllResourceFilesStmt) []ResourceEntry {
+	prefix := ""
+	strip := ""
+
+	var ext string
+	var dirs []ANY
+
+	i := 0
+
+	if !stmt.FromDirs {
+		ext = expandStmtTokenAny(stmt.Args[0], env).string()
+		i = 1
+	}
+
+	for i < len(stmt.Args) {
+		switch stmt.Args[i] {
+		case kwPREFIX.any():
+			if i+1 < len(stmt.Args) {
+				prefix = expandStmtTokenAny(stmt.Args[i+1], env).string()
+			}
+
+			i += 2
+		case kwSTRIP.any():
+			if i+1 < len(stmt.Args) {
+				strip = expandStmtTokenAny(stmt.Args[i+1], env).string()
+			}
+
+			i += 2
+		default:
+			dirs = append(dirs, stmt.Args[i])
+			i++
+		}
+	}
+
+	suffix := ""
+
+	if !stmt.FromDirs {
+		suffix = "." + ext
+	}
+
+	rfArgs := make([]string, 0, len(dirs)*8)
+
+	if prefix != "" {
+		rfArgs = append(rfArgs, "PREFIX", prefix)
+	}
+
+	rfArgs = append(rfArgs, "STRIP", d.resStr4("${ARCADIA_ROOT}/", modulePath, "/", strip))
+
+	dedupers.with(func(deduper *DeDuper) {
+		for _, dir := range dirs {
+			rel, ok := allResourceDir(modulePath, expandStmtTokenAny(dir, env).string())
+
+			if !ok {
+				continue
+			}
+
+			globVisit(fs, rel+"/*"+suffix, func(match string, _ bool) {
+				if deduper.add(internStr(match).strID()) {
+					rfArgs = append(rfArgs, d.resStr2("${ARCADIA_ROOT}/", match))
+				}
+			})
+		}
+	})
+
+	return expandResourceFiles(d, out, rfArgs)
+}
+
+func allResourceDir(modulePath, dir string) (rel string, ok bool) {
+	switch {
+	case strings.HasPrefix(dir, "$(S)/"):
+		rel = dir[len("$(S)/"):]
+	case strings.HasPrefix(dir, "${ARCADIA_ROOT}/"):
+		rel = dir[len("${ARCADIA_ROOT}/"):]
+	case strings.HasPrefix(dir, "$") || strings.HasPrefix(dir, "/"):
+		return "", false
+	default:
+		rel = modulePath + "/" + dir
+	}
+
+	return path.Clean(rel), true
+}
+
 func globMatch(fs *Tree, pattern string) []string {
 	var matches []string
 
@@ -321,4 +415,140 @@ func globSegMatch(pat, name string) bool {
 	}
 
 	return px == len(pat)
+}
+
+func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][]string {
+	confDir = strings.TrimRight(confDir, "/")
+
+	confAbs := fs.root() + "/" + confDir
+
+	if present, isDir := fs.exists(srcRootRel, confDir); !present || !isDir {
+		report(`Directory "` + confAbs + `" not found`)
+
+		return nil
+	}
+
+	confFile := confDir + "/" + yaConfJSONName
+	confAbsFile := confAbs + "/" + yaConfJSONName
+
+	if !fs.isFile(srcRootRel, confFile) {
+		report(`File "` + confAbsFile + `" not found`)
+
+		return nil
+	}
+
+	calls := [][]string{{"STRIP", confDir + "/", confFile}}
+	formulas := map[string]bool{}
+
+	addFormula := func(formula any, referencedFrom string) {
+		f, ok := formula.(string)
+
+		if !ok {
+			return
+		}
+
+		if !strings.HasPrefix(f, "build/") && !strings.HasPrefix(f, confDir+"/") {
+			report(`File "` + f + `" (referenced from ` + referencedFrom + `) must be located in "build" or "` + confDir + `" file tree`)
+
+			return
+		}
+
+		if present, _ := fs.exists(srcRootRel, f); !present {
+			report(`File "` + fs.root() + "/" + f + `" (referenced from ` + referencedFrom + `) is not found`)
+
+			return
+		}
+
+		formulas[f] = true
+	}
+
+	addBottles := func(conf map[string]any, configFile string) {
+		bottles, ok := conf["bottles"].(map[string]any)
+
+		if !ok {
+			throwFmt("YA_TOOLS_CONF: bottles must be an object")
+		}
+
+		for name, bottle := range bottles {
+			b, ok := bottle.(map[string]any)
+
+			if !ok {
+				throwFmt("YA_TOOLS_CONF: bottle %s must be an object", name)
+			}
+
+			formula, ok := b["formula"]
+
+			if !ok {
+				throwFmt("YA_TOOLS_CONF: bottle %s has no formula", name)
+			}
+
+			addFormula(formula, `bottle "`+name+`" in "`+configFile+`"`)
+		}
+	}
+
+	conf := readJSONObject(fs, confFile)
+	simpleTools, _ := conf["simple_tools"].(map[string]any)
+
+	for name, info := range simpleTools {
+		tool, _ := info.(map[string]any)
+
+		if resource, ok := tool["resource"].(string); ok {
+			name = resource
+		}
+
+		addFormula(fmt.Sprintf(yaToolsFormulaTmpl, name), `simple tool "`+name+`" in "`+confAbsFile+`"`)
+	}
+
+	addBottles(conf, confAbsFile)
+
+	var resourceFiles []string
+
+	if tiers := confDir + "/tools/internal/tiers.json"; fs.isFile(srcRootRel, tiers) {
+		resourceFiles = append(resourceFiles, tiers)
+	}
+
+	toolsDir := confDir + "/tools/tools/"
+
+	for _, rel := range ymakeGlob(fs, toolsDir+"**/*"+yaToolSuffix) {
+		resourceFiles = append(resourceFiles, rel)
+
+		tool, _ := readJSONObject(fs, rel)["tool"].(map[string]any)
+
+		if tool["type"] != "simple" {
+			continue
+		}
+
+		definition, _ := tool["definition"].(map[string]any)
+		referencedFrom := `tool config "` + fs.root() + "/" + rel + `"`
+
+		if formula, ok := definition["formula"]; ok {
+			addFormula(formula, referencedFrom)
+		} else {
+			addFormula(fmt.Sprintf(yaToolsFormulaTmpl, strings.TrimSuffix(strings.TrimPrefix(rel, toolsDir), yaToolSuffix)), referencedFrom)
+		}
+	}
+
+	for _, rel := range ymakeGlob(fs, confDir+"/tools/toolchains/*"+yaToolchainSuffix) {
+		resourceFiles = append(resourceFiles, rel)
+		addBottles(readJSONObject(fs, rel), fs.root()+"/"+rel)
+	}
+
+	if len(resourceFiles) > 0 {
+		sort.Strings(resourceFiles)
+		calls = append(calls, append([]string{"PREFIX", "yatools", "STRIP", confDir}, resourceFiles...))
+	}
+
+	for _, formula := range slices.Sorted(maps.Keys(formulas)) {
+		calls = append(calls, []string{formula})
+	}
+
+	return calls
+}
+
+func readJSONObject(fs *Tree, rel string) map[string]any {
+	var m map[string]any
+
+	throw(json.Unmarshal(concatChunks(fs.read(rel)), &m))
+
+	return m
 }

@@ -25,29 +25,23 @@ type CopyEmitState struct {
 	ref    NodeRef
 }
 
-func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
+func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry) {
 	if !entry.WithContext && e.skipDirectoryInput("COPY_FILE", "$L/TEXT/", []VFS{entry.Resolved.withGeneratedDirs(e.codegen, entry.Src, e.d.srcDirs)}) {
 		return
 	}
 
-	dst := plan.outs[0]
-	if !e.checkActionOutputs("COPY_FILE", []VFS{dst}, true) {
+	if !e.submitOutput(copyFileOutputVFS(e.instance.Path.relString(), entry.Dst)) {
 		return
 	}
 
-	st, info := e.registerCopyFile(entry, dst)
+	st, info := e.registerCopyFile(entry)
 	demanded := !e.producersOnly()
 
-	if info == nil && e.archiveAction {
-		// A sibling can reuse a registered copy without submitting a new node.
-		e.registerArchiveInput(e.codegen.lookup(st.dstVFS))
-	}
-
-	if !e.archiveInputExts.declared() && demanded && extIsArchiveMember(entry.Dst) {
+	if demanded && extIsArchiveMember(entry.Dst) {
 		e.collectObj(st.ref, st.dstVFS, SrcMeta{Prio: stmtPrioDefault})
 	}
 
-	if plan.autoOutputs != 0 && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
+	if entry.Auto && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
 		e.enqueueSrc(SrcMeta{Source: st.dstVFS.any(), Prio: stmtPrioDefault, Auto: true})
 	}
 
@@ -60,7 +54,7 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry, plan ProducerPos) {
 	}
 }
 
-func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmitState, *GeneratedFileInfo) {
+func (e *EmitContext) registerCopyFile(entry CopyFileEntry) (CopyEmitState, *GeneratedFileInfo) {
 	ctx, instance := e.ctx, e.instance
 	reg := e.codegen
 	resolved := entry.Resolved
@@ -78,8 +72,9 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 		}
 	}
 
+	dstVFS := copyFileOutputVFS(instance.Path.relString(), entry.Dst)
+
 	if existing := reg.lookup(dstVFS); existing != nil && existing.SourcePath == srcVFS {
-		e.recordSubmittedOutput(dstVFS)
 		e.collectScriptOutput(dstVFS)
 
 		return CopyEmitState{srcVFS: srcVFS, dstVFS: dstVFS, ref: existing.ProducerRef}, nil
@@ -103,9 +98,6 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 			ProducerRef:    ref,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 		}
-		if !entry.Auto {
-			info.OutputFlags = outputNoAuto
-		}
 
 		if entry.WithContext {
 			info.IncludedInputs = &IncludedInputPlan{Roots: ctx.na.vfsList(srcVFS)}
@@ -113,7 +105,7 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry, dstVFS VFS) (CopyEmi
 
 		if srcIsTemplate(srcVFS) {
 			if srcVFS.isSource() && !entry.WithContext {
-				reg.forwardOpaqueIncludes(dstVFS, ctx.na.vfsList(srcVFS))
+				reg.forwardTextTemplates(dstVFS, ctx.na.vfsList(srcVFS))
 			} else {
 				info.ClosureLeaves = ctx.na.vfsList(srcVFS)
 			}
@@ -153,30 +145,20 @@ func (e *EmitContext) copyLoopSources(dst VFS) []VFS {
 
 func (e *EmitContext) skipDirectoryInput(macro, link string, inputs []VFS) bool {
 	for _, v := range inputs {
-		if !e.ctx.fs.isSourceDirectory(v) {
+		if !v.isSource() || e.ctx.fs.isFileVFSAny(v) {
 			continue
 		}
 
-		dir := e.instance.Path.relString()
+		if present, isDir := e.ctx.fs.existsID(srcRootRel, v.rel()); present && isDir {
+			dir := e.instance.Path.relString()
+			where := makeFileWhere(dir)
 
-		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(dir), Error: "$S/" + dir + ": skip processing macro " + macro + " due to unallowed input."})
-		e.reportDirectoryInput(macro, link, v)
+			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "$S/" + dir + ": skip processing macro " + macro + " due to unallowed input."})
+			e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: "input dependency in " + macro + " " + link + ymakeVFS(v) + " points to a directory and cannot be processed. Please provide a file path instead."})
 
-		return true
+			return true
+		}
 	}
 
 	return false
-}
-
-func (e *EmitContext) reportDirectoryInput(macro, link string, input VFS) {
-	path := "$S"
-
-	if rel := cleanRel(input.relString()); rel != "" {
-		path += "/" + rel
-	}
-
-	e.ctx.onWarn(Warn{
-		Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()),
-		Error: "input dependency in " + macro + " " + link + path + " points to a directory and cannot be processed. Please provide a file path instead.",
-	})
 }

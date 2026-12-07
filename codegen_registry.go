@@ -29,44 +29,6 @@ type GeneratedFileInfo struct {
 	ModuleType      TOK
 	InputsOnly      bool
 	ResourceObjcopy bool
-	SharedCompile   bool
-	OutputFlags     actionOutputFlags
-}
-
-type actionOutputFlags uint8
-
-const (
-	outputGlobal actionOutputFlags = 1 << iota
-	outputNoAuto
-	outputTemporary
-	outputUndeclared
-	outputMain
-	outputToModule
-)
-
-func actionOutputModifiers(flags macroFlags) actionOutputFlags {
-	var output actionOutputFlags
-	if flags&modGlobal != 0 {
-		output |= outputGlobal
-	}
-	if flags&modNoAuto != 0 {
-		output |= outputNoAuto
-	}
-	if flags&modTmp != 0 {
-		output |= outputTemporary
-	}
-
-	if flags&modMain != 0 {
-		output |= outputMain
-	}
-	if flags&modAddToOuts != 0 {
-		output |= outputToModule
-	}
-	return output
-}
-
-func (flags actionOutputFlags) queued() bool {
-	return flags&(outputTemporary|outputUndeclared) == 0
 }
 
 type GeneratedFileRare struct {
@@ -75,6 +37,7 @@ type GeneratedFileRare struct {
 	ClosureLeaves       []VFS
 	InputLoopSources    []VFS
 	LateOutputs         []VFS
+	ModuleOutputs       []VFS
 	IncludedBuildInputs []VFS
 	IncludedInputs      *IncludedInputPlan
 }
@@ -127,6 +90,14 @@ func (info *GeneratedFileInfo) lateOutputs() []VFS {
 	return nil
 }
 
+func (info *GeneratedFileInfo) moduleOutputs() []VFS {
+	if info.rare != nil {
+		return info.rare.ModuleOutputs
+	}
+
+	return nil
+}
+
 func (info *GeneratedFileInfo) includedBuildInputs() []VFS {
 	if info.rare != nil {
 		return info.rare.IncludedBuildInputs
@@ -160,6 +131,7 @@ type GeneratedFileSpec struct {
 	ClosureLeaves      []VFS
 	InputLoopSources   []VFS
 	LateOutputs        []VFS
+	ModuleOutputs      []VFS
 	ParsedIncludes     ParsedIncludeSet
 
 	IncludedBuildInputs []VFS
@@ -175,8 +147,6 @@ type GeneratedFileSpec struct {
 	ModuleType          TOK
 	InputsOnly          bool
 	ResourceObjcopy     bool
-	SharedCompile       bool
-	OutputFlags         actionOutputFlags
 }
 
 type CollectionPeerInfo struct {
@@ -189,18 +159,9 @@ type IncludedInputPlan struct {
 }
 
 type ModuleIncludedDeps struct {
-	Inputs        []VFS
-	Refs          []NodeRef
-	TemplateRoots []VFS
-	settle        func(*ModuleIncludedDeps)
-	BuildFromOnly bool
-}
-
-func (info *GeneratedFileInfo) buildFromDeps() *ModuleIncludedDeps {
-	if deps := info.moduleIncludedDeps(); deps != nil && deps.BuildFromOnly {
-		return deps
-	}
-	return nil
+	Inputs []VFS
+	Refs   []NodeRef
+	settle func(*ModuleIncludedDeps)
 }
 
 func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
@@ -214,25 +175,10 @@ func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
 
 type ModuleInputInfo struct {
 	Includes             []VFS
+	Globals              []VFS
+	GlobalInputs         []VFS
 	CythonGlobalIncludes []VFS
-	Globals              *ModuleGlobalInfo
-	SearchIncludes       *[]VFS
-	SearchFix            FixID
 	PassPeers            bool
-}
-
-func (i *ModuleInputInfo) searchIncludes() []VFS {
-	if i.SearchIncludes != nil {
-		return *i.SearchIncludes
-	}
-
-	return nil
-}
-
-type ModuleGlobalInfo struct {
-	Paths  []VFS
-	Inputs []VFS
-	Own    []VFS
 }
 
 type pendingEmitter interface {
@@ -302,7 +248,7 @@ type CodegenRegistry struct {
 	byRel           DenseMap[STR, *GeneratedFileInfo]
 	ownerSlots      []ownerSlot
 	bySplit         *IntMap[splitLookup]
-	opaqueIncludes  SparseMap[VFS, []VFS]
+	textTemplates   SparseMap[VFS, []VFS]
 	splitGeneration uint32
 	splitGens       []uint32
 	splitTails      BitSet
@@ -324,11 +270,11 @@ type prefixDepth struct {
 
 func newCodegenRegistry(na *NodeArenas) *CodegenRegistry {
 	return &CodegenRegistry{
-		na:             na,
-		splitGens:      make([]uint32, 1<<splitBucketBits),
-		prefixDepths:   make([]prefixDepth, 1<<splitDepthBits),
-		opaqueIncludes: newSparseMap[VFS, []VFS](16),
-		files:          ScannedFileCache{diagnostics: newSparseMap[uint32, *IncludeDiagnostics](16)},
+		na:            na,
+		splitGens:     make([]uint32, 1<<splitBucketBits),
+		prefixDepths:  make([]prefixDepth, 1<<splitDepthBits),
+		textTemplates: newSparseMap[VFS, []VFS](16),
+		files:         ScannedFileCache{diagnostics: newSparseMap[uint32, *IncludeDiagnostics](16)},
 		attributes: GeneratedFileAttributes{
 			gztProto:        newSparseMap[uint32, *GztProtoProducer](16),
 			collectionPeers: newSparseMap[uint32, *CollectionPeerInfo](64),
@@ -504,18 +450,8 @@ func (r *CodegenRegistry) forwardTemplateInputs(output VFS, templates, textTempl
 		r.putRel(info)
 	}
 
-	if deps := info.buildFromDeps(); deps != nil && len(deps.TemplateRoots) > 0 {
-		// Registered module templates export their producers and BuildFrom
-		// sources separately from the file's include closure.
-		templates = slices.DeleteFunc(slices.Clone(templates), func(input VFS) bool {
-			return slices.Contains(deps.TemplateRoots, input)
-		})
-	}
-
-	if len(templates) > 0 {
-		info.rareFields().ClosureLeaves = r.na.dedupClosure(info.closureLeaves(), [][]VFS{templates})
-	}
-	r.forwardOpaqueIncludes(output, textTemplates)
+	info.rareFields().ClosureLeaves = r.na.dedupClosure(info.closureLeaves(), [][]VFS{templates})
+	r.forwardTextTemplates(output, textTemplates)
 }
 
 func (r *CodegenRegistry) forwardModuleIncludedDeps(output VFS, deps *ModuleIncludedDeps) {
@@ -548,14 +484,14 @@ func (r *CodegenRegistry) moduleIncludedDeps(input VFS) *ModuleIncludedDeps {
 	return nil
 }
 
-func (r *CodegenRegistry) forwardOpaqueIncludes(output VFS, inputs []VFS) {
+func (r *CodegenRegistry) forwardTextTemplates(output VFS, inputs []VFS) {
 	if len(inputs) == 0 {
 		return
 	}
 
-	previous, _ := r.opaqueIncludes.get(output)
+	previous, _ := r.textTemplates.get(output)
 
-	r.opaqueIncludes.put(output, r.na.dedupClosure(previous, [][]VFS{inputs}))
+	r.textTemplates.put(output, r.na.dedupClosure(previous, [][]VFS{inputs}))
 }
 
 func (r *CodegenRegistry) shareInputLoop(members []VFS) {
@@ -674,7 +610,7 @@ func (r *CodegenRegistry) moduleInputs(path VFS) *ModuleInputInfo {
 	return info.moduleInputs()
 }
 
-func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, value ModuleInputInfo) {
+func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, includes, globals, globalInputs, cythonIncludes []VFS, passPeers bool) {
 	info, ok := r.byRel.get(output.rel())
 
 	if !ok {
@@ -690,7 +626,7 @@ func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, value Modu
 		info.attributes.moduleInputs.put(info.id, inputs)
 	}
 
-	*inputs = value
+	*inputs = ModuleInputInfo{Includes: includes, Globals: globals, GlobalInputs: globalInputs, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
 }
 
 func (r *CodegenRegistry) lookupSTR(id STR) *GeneratedFileInfo {

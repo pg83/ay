@@ -284,10 +284,7 @@ type JavaData struct {
 	serialization          bool
 	detekt                 bool
 	kotlincOpts            javaCondVar
-	externalKotlincOpts    *CompilerFlagValue
-	javacOpts              CompilerFlagValue
-	compileEnv             *javaCompileEnvironment
-	kotlinCompile          *javaKotlinCompile
+	javacOpts              javaCondVar
 	abiJar                 bool
 	errorProne             bool
 	uberjar                bool
@@ -312,13 +309,15 @@ type JavaData struct {
 	buildFiles             []string
 	srcDirs                []VFS
 	srcs                   []string
+	kotlinProto            bool
 	javaProtoCommonVersion string
-	protoCommands          []javaProtoCommand
+	javaProtoArgs          []JavaProtoPlugin
+	protocFlags            []string
+	protoNamespace         string
 	protoAddIncl           []javaAddIncl
 	excludeTags            map[string]bool
 	onlyTags               bool
 	commonGoogleAPIs       bool
-	styleJDKVersion        STR
 	lintLevel              string
 	noLint                 string
 	rawVars                map[STR]javaRawVar
@@ -383,6 +382,12 @@ type javaTestData struct {
 	ignoreClasspathClash []string
 }
 
+type JavaProtoPlugin struct {
+	name       string
+	tool       ARG
+	kotlinGrpc bool
+}
+
 type JavaModule struct {
 	id                  uint32
 	self                uint32
@@ -398,7 +403,6 @@ type JavaModule struct {
 	target              VFS
 	data                *JavaData
 	contribWithVer      bool
-	manageable          bool
 	passPeers           bool
 	proxyFor            *JavaModule
 	implPeers           map[string]bool
@@ -503,7 +507,6 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 	ctx.jc.register(jm)
 
 	jm.data = collectJavaData(ctx, jm, stmts, env)
-	jm.manageable = env.bool(envHasManageablePeers)
 
 	ctx.javaCheckManageableRoots(jm, env)
 
@@ -522,13 +525,15 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 		genModule(ctx, native)
 	}
 
-	ctx.recordConfiguration(instance, nil, jm.data.test.depends, nil)
+	if unit.proto && jm.data.excludeTags[env.string(envMODULE_TAG)] {
+		r := &ModuleEmitResult{ModuleStmtName: moduleName}
 
-	for _, check := range jm.data.styleChecks {
-		if len(check.Depends) != 0 {
-			ctx.recordConfiguration(instance, nil, nil, check.Depends)
-		}
+		ctx.memoPut(instance, r)
+
+		return r
 	}
+
+	ctx.recordConfiguration(instance, nil, jm.data.test.depends)
 
 	jm.name = jm.data.name
 
@@ -538,16 +543,16 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	jm.target = build(dir, "/", jm.data.prefix, jm.name, unit.suffix)
 
-	if env.hasBindingID(envPassPeers) {
-		jm.passPeers = env.bool(envPassPeers)
+	if jm.data.uberjar {
+		jm.passPeers = false
 	}
 
-	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm, peerPolicies: ctx.parsers.modulePeerPolicies(env, dir)}
+	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm}
 
 	jm.result = result
 
 	ctx.memoPut(instance, result)
-	ctx.javaResolvePeersInOrder(jm, env)
+	ctx.javaResolvePeersInOrder(jm)
 
 	if unit.transparent {
 		jm.direct = make([]javaResolvedPeer, 0, len(jm.managedPeers))
@@ -660,7 +665,7 @@ func javaOwnGlobals(peers []javaForeignPeer) []ResourceDecl {
 	return out
 }
 
-func (ctx *GenCtx) javaResolvePeers(jm *JavaModule, env Environment) {
+func (ctx *GenCtx) javaResolvePeers(jm *JavaModule) {
 	if jm.unit.jni {
 		dll := genModule(ctx, ModuleInstance{Path: jm.path, Kind: KindLib, Language: LangCPP, Platform: jm.instance.Platform, Demand: demandLinked})
 
@@ -740,15 +745,7 @@ func (ctx *GenCtx) javaResolvePeers(jm *JavaModule, env Environment) {
 		}
 	}
 
-	if jm.hasJavaStyle() {
-		jm.data.styleJDKVersion = env.str(envJdkLatestVersion)
-
-		if peer := env.lookupANY(envJdkLatestPeerdir); peer != strEmpty.any() {
-			add(peerdirModulePath(peer), false)
-		}
-	}
-
-	for _, p := range jm.macroPeers(env) {
+	for _, p := range jm.macroPeers() {
 		add(internStr(p), false)
 	}
 
@@ -843,12 +840,12 @@ func (ctx *GenCtx) javaPeerResult(parent *JavaModule, dir STR, explicit bool) *M
 	return res
 }
 
-func (ctx *GenCtx) javaResolvePeersInOrder(jm *JavaModule, env Environment) {
+func (ctx *GenCtx) javaResolvePeersInOrder(jm *JavaModule) {
 	ctx.javaPeerStack = append(ctx.javaPeerStack, jm.dir)
 
 	defer func() { ctx.javaPeerStack = ctx.javaPeerStack[:len(ctx.javaPeerStack)-1] }()
 
-	ctx.javaResolvePeers(jm, env)
+	ctx.javaResolvePeers(jm)
 }
 
 func (ctx *GenCtx) javaPeerLoop(dir string) {
@@ -959,44 +956,30 @@ func (jm *JavaModule) setupIncDirs() {
 	jm.protoInclude = jm.incDirs.get()
 }
 
-func (jm *JavaModule) hasJavaStyle() bool {
-	d := jm.data
-
-	return jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0
-}
-
-func (jm *JavaModule) macroPeers(env Environment) []string {
+func (jm *JavaModule) macroPeers() []string {
 	d := jm.data
 
 	var out []string
 
+	if jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0 {
+		out = append(out, "build/platform/java/jdk/jdk"+javaConfGlobals["JDK_LATEST_VERSION"])
+	}
+
 	for _, check := range d.styleChecks {
-		if !check.Python && !check.CPP {
-			for _, resource := range check.Resources {
-				out = append(out, resource.peer.string())
-			}
+		if !check.Python && check.Peer != "" {
+			out = append(out, check.Peer)
 		}
 	}
 
 	out = append(out, d.commandPeers...)
 
-	if len(d.runJavaPrograms) != 0 {
-		// Resolve the generator's .PEERDIR in the configured module scope.
-		dirs := jm.instance.Platform.conf.commandDirs(strRunJavaProgram.string(), env)
-		out = append(out, dirs.peerdirs...)
-	}
-
 	for _, l := range d.customLints {
-		for _, resource := range l.resources {
-			out = append(out, resource.peer.string())
-		}
+		out = append(out, l.linter.resourcePeer)
 	}
 
 	for _, check := range d.styleChecks {
 		if check.Python {
-			for _, resource := range check.Resources {
-				out = append(out, resource.peer.string())
-			}
+			out = append(out, check.Peer)
 		}
 	}
 

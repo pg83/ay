@@ -438,6 +438,7 @@ type ModuleToolchain struct {
 	Objcopy       VFS
 	Strip         VFS
 	LLDRoot       VFS
+	ARCmdHead     []ANY
 	LLD           VFS
 	Python3       ANY
 }
@@ -496,7 +497,22 @@ func resolveModuleToolchain(ctx *GenCtx, globals []ResourceDecl, p *Platform) Mo
 		tc.Python3 = key.python3.any()
 	}
 
+	tc.ARCmdHead = []ANY{
+		tc.Python3,
+		buildScriptsLinkLibPy.any(),
+		tc.AR.any(),
+		strArTypeLLVM.any(),
+		strArFormatGNU.any(),
+		argB.any(),
+		argNone.any(),
+		arg2.any(),
+	}
+
 	ctx.tcMemo[key] = tc
+
+	if ownershipOn {
+		registerOwnedSlice(tc.ARCmdHead)
+	}
 
 	return tc
 }
@@ -932,10 +948,7 @@ func resourceCommandError(fs *Tree, modulePath string, line int, name, forVar, m
 }
 
 func statementSyntaxError(fs *Tree, modulePath string, line int, name, what string) Warn {
-	return fileStatementSyntaxError(fs, modulePath, joinRel(modulePath, "ya.make"), line, name, what)
-}
-
-func fileStatementSyntaxError(fs *Tree, modulePath, file string, line int, name, what string) Warn {
+	file := joinRel(modulePath, "ya.make")
 	row, col := fs.statementEnd(file, line, name)
 	where := file + ":" + strconv.Itoa(row) + ":" + strconv.Itoa(col)
 

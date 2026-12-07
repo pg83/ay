@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	iofs "io/fs"
@@ -26,7 +25,6 @@ const (
 	prepBatchMax    = 128
 	resourceRootVar = "$(RESOURCE_ROOT)"
 	resourceRootDir = "resource_root"
-	shallowRootVar  = "$(SHALLOW_ROOT)"
 )
 
 type CmdPrefix struct {
@@ -102,10 +100,6 @@ func newExecutor(srcRoot, bldRoot string, fs *Tree, threads int, keepGoing bool,
 
 	ex.canon = CanonBuf{hash: ex.contentHash, futs: ex.futs, chunkMemo: map[ChunkKey]ChunkAccum{}}
 	ex.canon.fsHashes = &fs.contentHashes
-
-	if sandboxing {
-		ex.canon.sourceSalt = sandboxSourceSalt
-	}
 
 	if clear {
 		ex.clearCache()
@@ -372,7 +366,7 @@ func (ex *Executor) execute(f *NodeFuture) {
 		bldMount = filepath.Join(tmp, "b")
 		throw(os.MkdirAll(srcMount, 0o755))
 		throw(os.MkdirAll(bldMount, 0o755))
-		ex.stageSourceInputs(f.inputs, srcMount)
+		ex.linkSourceInputs(f.inputs, srcMount)
 	}
 
 	f.inputs = nil
@@ -532,21 +526,14 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 			dir = mountANY(c.Cwd, srcMount, bldMount)
 		}
 
-		commandEnv := c.Env
-
-		if len(commandEnv) == 0 {
-			commandEnv = n.Env
-		}
-
 		env := os.Environ()
 
-		for _, e := range commandEnv {
-			value := mountANY(e.Value, srcMount, bldMount)
-			if strings.Contains(value, shallowRootVar) {
-				// Use the persistent build root for state shared by several actions.
-				value = strings.ReplaceAll(value, shallowRootVar, throw2(filepath.Abs(ex.bldRoot)))
-			}
-			env = append(env, e.name().sharedString()+"="+value)
+		for _, e := range n.Env {
+			env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
+		}
+
+		for _, e := range c.Env {
+			env = append(env, e.Name.sharedString()+"="+mountANY(e.Value, srcMount, bldMount))
 		}
 
 		if os.Getenv("YA_TOKEN") == "" && (n.KV.P == pkSB || (n.KV.P == pkFETCH && argsNeedSandboxToken(args))) {
@@ -603,14 +590,7 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 	return result
 }
 
-func (ex *Executor) stageSourceInputs(inputs InputChunks, srcMount string) {
-	type sourceLink struct {
-		path   string
-		target string
-	}
-
-	var links []sourceLink
-
+func (ex *Executor) linkSourceInputs(inputs InputChunks, srcMount string) {
 	for _, chunk := range inputs {
 		for _, in := range chunk {
 			if !in.isSource() {
@@ -618,85 +598,13 @@ func (ex *Executor) stageSourceInputs(inputs InputChunks, srcMount string) {
 			}
 
 			rel := in.sharedRel()
+			target := filepath.Join(srcMount, rel)
 
-			if rel == "" {
-				continue
-			}
-
-			if !filepath.IsLocal(rel) {
-				throwFmt("source input escapes the source root: %q", rel)
-			}
-
-			src := filepath.Join(ex.srcRoot, rel)
-			info, err := os.Lstat(src)
-
-			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
-				continue
-			}
-
-			throw(err)
-
-			dst := filepath.Join(srcMount, rel)
-
-			if info.IsDir() {
-				throw(os.MkdirAll(dst, 0o755))
-
-				continue
-			}
-
-			throw(os.MkdirAll(filepath.Dir(dst), 0o755))
-
-			mode := info.Mode()
-
-			switch {
-			case mode.IsRegular():
-				stageRegularSource(src, dst, mode)
-			case mode&os.ModeSymlink != 0:
-				links = append(links, sourceLink{path: dst, target: throw2(os.Readlink(src))})
-			default:
-				throwFmt("unsupported source input type: %s (%v)", src, mode)
-			}
+			throw(os.MkdirAll(filepath.Dir(target), 0o755))
+			_ = os.Remove(target)
+			throw(os.Symlink(filepath.Join(ex.srcRoot, rel), target))
 		}
 	}
-
-	// Install links after copying files, starting with descendants so no staging
-	// operation follows a link. A declared link takes precedence over its placeholder directory.
-	slices.SortFunc(links, func(a, b sourceLink) int { return cmp.Compare(len(b.path), len(a.path)) })
-
-	for _, link := range links {
-		err := os.Symlink(link.target, link.path)
-
-		if !os.IsExist(err) {
-			throw(err)
-
-			continue
-		}
-
-		if throw2(os.Lstat(link.path)).IsDir() {
-			throw(os.RemoveAll(link.path))
-			throw(os.Symlink(link.target, link.path))
-		}
-	}
-}
-
-func stageRegularSource(src, dst string, mode os.FileMode) {
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-
-	if os.IsExist(err) {
-		return
-	}
-
-	throw(err)
-
-	defer out.Close()
-
-	in := throw2(os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0))
-
-	defer in.Close()
-
-	throw2(io.Copy(out, in))
-	throw(out.Chmod(mode))
-	throw(out.Close())
 }
 
 type OutputEntry struct {

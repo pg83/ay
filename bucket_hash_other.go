@@ -3,8 +3,8 @@
 package main
 
 func bucketHashPlatform(elems []VFS) (sum, xr uint64) {
-	for i, v := range elems {
-		z := mixBucketEntry(v, i)
+	for _, v := range elems {
+		z := mix64(uint64(v))
 
 		sum += z
 		xr ^= z

@@ -46,12 +46,19 @@ func (ctx *GenCtx) publishModuleOutputs(instance ModuleInstance, result *ModuleE
 	}
 
 	if result.GlobalPath != nil && result.GlobalRef != nil {
-		// ymake gives the dedicated global library its own module descriptor.
 		ctx.setModuleOutput(reg, instance.Path, instance.Platform, *result.GlobalPath, *result.GlobalRef, 0)
 	}
 
 	if result.java != nil {
 		ctx.setModuleOutput(reg, instance.Path, instance.Platform, result.java.target, result.java.outRef, result.ModuleStmtName)
+	}
+
+	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil {
+		for _, global := range inputs.Globals {
+			if info := reg.lookup(global); info != nil && info.OwnerModule == instance.Path {
+				ctx.setModuleOutput(reg, instance.Path, instance.Platform, global, info.ProducerRef, 0)
+			}
+		}
 	}
 }
 

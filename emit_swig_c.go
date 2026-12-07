@@ -103,31 +103,14 @@ func (e *EmitContext) emitSwigC() {
 			key = strings.ReplaceAll(key, ".", "/") + ".py"
 		}
 
-		pack := d.pyResfs.static && !e.producersOnly()
-		rewrite := d.pyResfs.assertRewrite && !e.producersOnly() && strings.HasPrefix(stmt.Module, pyTestModulePrefix)
-
-		if pack || rewrite {
-			item := e.newPyResfsItem("py/"+key, pluginArgLiteral(pyOutVFS.any()), pyOutVFS, 0)
-
-			if rewrite {
-				e.emitPyAssertRewrites([]PyResfsItem{item})
-			}
-
-			if pack {
-				e.emitPyResfsPacks([]PyResfsItem{item}, nil, false)
-			}
-		}
-
-		if !pack {
-			e.emitOneSource(SrcMeta{
-				Source: pyOutVFS.any(), Prio: stmtPrioDefault,
-				PyMeta: e.addPyMeta(PySourceMeta{
-					Module: internStr(key),
-					Token:  internV("${ARCADIA_BUILD_ROOT}/", pyOutVFS.relString()).any(),
-					Kind:   pySourceGenerated,
-				}),
-			})
-		}
+		e.emitOneSource(SrcMeta{
+			Source: pyOutVFS.any(), Prio: stmtPrioDefault,
+			PyMeta: e.addPyMeta(PySourceMeta{
+				Module: internStr(key),
+				Token:  internV("${ARCADIA_BUILD_ROOT}/", pyOutVFS.relString()).any(),
+				Kind:   pySourceGenerated,
+			}),
+		})
 
 		e.enqueueSrc(SrcMeta{Source: cOutVFS.any(), Prio: stmtPrioDefault})
 	}

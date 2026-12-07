@@ -1,9 +1,6 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 var (
 	docsKV           = KV{P: pkDO, PC: pcLightCyan, ShowOut: true}
@@ -12,6 +9,7 @@ var (
 
 func (e *EmitContext) genDocs() *ModuleEmitResult {
 	ctx, instance, d := e.ctx, e.instance, e.d
+	module := instance.Path.relString()
 
 	var peers []VFS
 	var closures [][]ResourceDecl
@@ -23,11 +21,33 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 		closures = append(closures, self.result.ResourceGlobalClosure)
 	}
 
-	for _, peer := range d.peerdirs {
-		if res := e.resolveDocsPeer(peer); res != nil {
-			peers = append(peers, res.DocsClosure...)
-			closures = append(closures, res.ResourceGlobalClosure)
+	for _, p := range d.peerdirs {
+		peer := p.string()
+
+		switch ctx.moduleName(peer) {
+		case tokDocs, tokDocsLibrary, tokProtoLibrary:
+		case tokResourcesLibrary:
+			resourcePeers = append(resourcePeers, peer)
+
+			continue
+		case 0:
+			continue
+		default:
+			e.incompatiblePeer(peer)
+
+			continue
 		}
+
+		res := e.genPeerModule(e.derivePeerInstance(peer))
+
+		if res == nil || res.excluded {
+			e.incompatiblePeer(peer)
+
+			continue
+		}
+
+		peers = append(peers, res.DocsClosure...)
+		closures = append(closures, res.ResourceGlobalClosure)
 	}
 
 	if instance.Kind == KindDocsLib && d.docs.plantuml {
@@ -46,7 +66,8 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 
 	peers = dedup(peers)
 
-	out := e.docsOutput()
+	env := Environment{s: &e.frame.ifEnv}
+	out := build(module, "/", env.string(envREALPRJNAME), env.string(envMODULE_SUFFIX))
 	res := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name, ResourceGlobalClosure: globals}
 
 	switch instance.Kind {
@@ -66,74 +87,6 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 	ctx.memoPut(instance, res)
 
 	return res
-}
-
-func (e *EmitContext) docsOutput() VFS {
-	env := Environment{s: &e.frame.ifEnv}
-
-	return build(e.instance.Path.relString(), "/", env.string(envREALPRJNAME), env.string(envMODULE_SUFFIX))
-}
-
-func (e *EmitContext) resolveDocsPeer(path ANY) *ModuleEmitResult {
-	ctx := e.ctx
-	peer := path.dirSource()
-	explicit := slices.Contains(e.d.explicitPeers, path)
-
-	if peer == e.instance.Path {
-		if explicit {
-			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(peer.relString()), Error: ymakeVFS(e.docsOutput()) + " has PEERDIR to its own dir"})
-		}
-
-		return nil
-	}
-
-	if explicit {
-		if !e.declaredPeer(peer) {
-			return nil
-		}
-	} else if !peerYaMakeExists(ctx.fs, peer) {
-		return nil
-	}
-
-	declaration := ctx.dirDeclaration(peer, e.instance.Platform)
-
-	if declaration == nil {
-		return nil
-	}
-
-	name := declaration.Name
-	instance := e.derivePeerInstanceVFS(peer)
-
-	switch name {
-	case tokDocs, tokProtoLibrary:
-	case tokDocsLibrary, tokResourcesLibrary:
-		if !explicit || instance.PeerTags == 0 || slices.Contains(ctx.peerTagSet(instance.PeerTags), instance.Platform.conf.moduleTag(name.str())) {
-			break
-		}
-
-		fallthrough
-	default:
-		if explicit {
-			e.incompatiblePeer(peer.relString())
-		}
-
-		return nil
-	}
-
-	result := genModule(ctx, instance)
-
-	if result == nil || result.excluded {
-		if explicit {
-			e.incompatiblePeer(peer.relString())
-		}
-
-		return nil
-	}
-
-	e.checkDirectPeer(result)
-	e.recordPeerModule(result)
-
-	return result
 }
 
 func (e *EmitContext) docsNode(cmds []Cmd, inputs, buildFrom, outputs, needs []VFS, render, module bool, env EnvVars, resources []STR, foreign ...NodeRef) NodeRef {
@@ -285,24 +238,24 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 
 	render.Cwd = bld.cwd()
 
-	conf := e.instance.Platform.conf
-	env := Environment{s: &e.frame.ifEnv}
+	env := envVarsVCS
 	resources := append([]STR{}, usesPython3...)
 
 	resources = append(resources, strYfmTool)
 
 	if docs.plantuml && !book {
-		// PROCESS_DOCS calls this macro for USE_PLANTUML.
-		conf.setGuard(env, conf.alias(strDocsYfmUsePlantuml), &e.d.setVars)
+		env = e.ctx.na.envList(
+			envVarsVCS[0],
+			EnvVar{Name: envJavaPath, Value: strBResourcesJdk21BinJava.any()},
+			EnvVar{Name: envLang, Value: strEnUsUtf8.any()},
+			EnvVar{Name: envLcAll, Value: strCUtf8.any()},
+			EnvVar{Name: envPlantumlPath, Value: strContribToolsPlantumlPlantumlRunCpJar.any()},
+			EnvVar{Name: envJavaOptions, Value: strDsunAwtFontconfigContribJavaOpenjdkFontconfigFontconfigPropertiesDjavaAwtHeadlessTrue.any()},
+		)
+
+		render.Env = env
 		resources = append(resources, strJdk21)
 	}
-
-	for _, decl := range e.peers.ResourceGlobals {
-		env.setResource(decl)
-	}
-
-	env.resourceUses = &render.Resources
-	render.Env = docsRenderEnv(env, e.ctx.na)
 
 	cmds := []Cmd{extract, render, e.pythonScriptCmd("tar_sources.py", "--output", out.string(), "--input", bindir+"/__docsbuild")}
 	inputs := scriptInputs("extract_docs.py", "process_command_files.py", "stdout2stderr.py")
@@ -336,5 +289,5 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 		foreign = append(foreign, toolRef)
 	}
 
-	return e.docsNode(cmds, inputs, buildFrom, outputs, peers, true, true, render.Env, resources, foreign...)
+	return e.docsNode(cmds, inputs, buildFrom, outputs, peers, true, true, env, resources, foreign...)
 }

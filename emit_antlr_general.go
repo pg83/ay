@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 )
 
@@ -45,15 +44,18 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 	outVFSByToken := make(map[ANY]VFS, len(run.OUTFiles)+len(run.OUTNoAutoFiles))
 	outputs := make([]VFS, 0, len(run.OUTFiles)+len(run.OUTNoAutoFiles))
 
-	for _, group := range [...][]ANY{run.OUTFiles, run.OUTNoAutoFiles} {
-		for _, token := range group {
-			if _, present := outVFSByToken[token]; present {
-				continue
-			}
-			vfs := copyFileOutputVFS(instance.Path.relString(), token.string())
-			outVFSByToken[token] = vfs
-			outputs = append(outputs, vfs)
-		}
+	for _, outTok := range run.OUTFiles {
+		vfs := copyFileOutputVFS(instance.Path.relString(), outTok.string())
+
+		outVFSByToken[outTok] = vfs
+		outputs = append(outputs, vfs)
+	}
+
+	for _, outTok := range run.OUTNoAutoFiles {
+		vfs := copyFileOutputVFS(instance.Path.relString(), outTok.string())
+
+		outVFSByToken[outTok] = vfs
+		outputs = append(outputs, vfs)
 	}
 
 	args := antlrRunCmdArgs(instance, run, inVFSByToken, outVFSByToken)
@@ -80,18 +82,13 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 		e.collectCPPStyleInputs(inputs...)
 	}
 
-	for _, outVFS := range outputs {
-		var flags actionOutputFlags
-		if slices.ContainsFunc(run.OUTNoAutoFiles, func(token ANY) bool { return outVFSByToken[token] == outVFS }) {
-			flags = outputNoAuto
-		}
+	for _, outVFS := range outVFSByToken {
 		e.register(GeneratedFileSpec{
 			OutputPath:      outVFS,
 			ProducerRef:     jvRef,
 			ProducerMainOut: outputs[0],
 			ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: antlrParsedIncludes(instance.Path.relString(), run)},
 			OnUse:           pending,
-			OutputFlags:     flags,
 		})
 	}
 

@@ -79,8 +79,8 @@ var dirLoopsReported, makeFilesReported bool
 
 const (
 	variantDemandShift   = 5
-	variantDemandMask    = uint32(0x7) << variantDemandShift
-	variantPIC           = uint32(1) << 14
+	variantDemandMask    = uint16(0x7) << variantDemandShift
+	variantPIC           = uint16(1) << 14
 	peerKindImplicit     = 0
 	peerKindUserPeer     = 2
 	peerKindUnitTestPeer = 3
@@ -104,9 +104,6 @@ type ModuleEmitResult struct {
 	deferredWarnings                *moduleWarnings
 	testDependencyModule            TestDependencyModule
 	ModuleVariants                  uint16
-	staticLibrary                   bool
-	noStartTarget                   bool
-	incompatiblePeer                bool
 	IncludedDeps                    *ModuleIncludedDeps
 	SearchScope                     *CommandScope
 	exportAt                        int32
@@ -160,15 +157,13 @@ type ModuleEmitResult struct {
 	SbomComponentPath               *VFS
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
-	InducedDeps                     []TypedInclude
+	InducedDeps                     ParsedIncludeSet
 	ModuleStmtName                  TOK
 	persisted                       bool
-	moduleTag                       STR
 	DescClosure                     []DescProtoPeer
 	ResourceGlobalClosure           []ResourceDecl
 	privateResourceGlobals          []ResourceDecl
 	java                            *JavaModule
-	peerPolicies                    *ModulePeerPolicies
 	TestSuites                      []*TestSuite
 	testProject                     VFS
 	testPeers                       []*ModuleEmitResult
@@ -184,6 +179,7 @@ type ModuleEmitResult struct {
 	blacklistRule                   STR
 	inIsolated                      bool
 	finishSeq                       uint32
+	testWalkEpoch                   uint32
 	discoverEpoch                   uint32
 }
 
@@ -197,7 +193,7 @@ type GenCtx struct {
 	varMacroStmtCache   map[varMacroKey][]Stmt
 	dirs                DirEvaluations
 	dependencyInstances map[STR][]ModuleInstance
-	dependencyBuilds    map[STR]testDependencyClosure
+	dependencyBuilds    map[STR][]TestBuildDependency
 	configuration       ConfigurationDependencies
 	fs                  *Tree
 	parsers             *IncludeParserManager
@@ -219,6 +215,7 @@ type GenCtx struct {
 	argSlices           *SliceCache[ANY]
 	declSlices          *SliceCache[ResourceDecl]
 	results             *BumpAllocator[ModuleEmitResult]
+	dirSlices           *SliceCache[IncludeDirective]
 	descSlices          *SliceCache[DescProtoPeer]
 	tcMemo              map[ToolchainKey]ModuleToolchain
 	javaRules           *IntMap[[]*javaDMRules]
@@ -227,13 +224,10 @@ type GenCtx struct {
 	javaExclBuf         []ANY
 	javaRawVars         map[STR]javaRawVar
 	javaScratch         []byte
-	javaEnvMemo         [5]EnvVars
-	javaCompileEnvMemo  [2]*javaCompileEnvironment
 	javaRuleTokens      map[ANY]javaRuleToken
 	javaRuleExpansions  map[javaRuleExpansion][]ANY
 	dllForStack         []string
 	includeStack        []STR
-	statementFile       STR
 	walking             map[ModuleInstance]bool
 	cyclesTolerated     int
 	traceStack          []string
@@ -266,8 +260,8 @@ type GenCtx struct {
 	parsedFiles         map[STR]*MakeFile
 	includeMemos        *IncludeMemos
 	goEnvMemo           map[[2]STR]EnvVars
-	goLint              *goLintPolicy
 	goImportDirs        map[goImportKey]STR
+	testWalkEpoch       uint32
 	canonicalResources  map[STR][]string
 	javaSetVars         SetVars
 	frameSerial         uint32
@@ -308,10 +302,10 @@ type GenCtx struct {
 
 type moduleMemoEntry struct {
 	result   *ModuleEmitResult
-	variant  uint32
-	resolved uint32
-	tags     STR
 	peer     PeerRequest
+	tags     STR
+	variant  uint16
+	resolved uint16
 }
 
 type moduleMemoChunk struct {
@@ -382,16 +376,16 @@ type genPass struct {
 	excluded map[VFS]bool
 }
 
-func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
+func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
 	ctx := newGenCtx(fs, parsers, hostP, targetP, emitter, onWarn, tests, keepGoing)
 
 	ctx.loops, ctx.excluded = pass.loops, pass.excluded
 
-	discovered := make([]DiscoveredTargets, len(targets.dirs))
-	all := make([]DiscoveredModule, 0, len(targets.dirs))
+	discovered := make([]DiscoveredTargets, len(targets))
+	all := make([]DiscoveredModule, 0, len(targets))
 
-	for i, dir := range targets.dirs {
-		discovered[i] = discoverRecursedTargets(ctx, dir)
+	for i, t := range targets {
+		discovered[i] = discoverRecursedTargets(ctx, source(cleanDir(t)))
 
 		if discovered[i].Root.Declaration != nil {
 			all = append(all, discovered[i].Root)
@@ -404,11 +398,11 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets Ma
 
 	ctx.roots = make(map[ModuleInstance]bool, len(all))
 	ctx.rootPaths = make(map[VFS]bool, len(all))
-	ctx.targetDirs = make(map[STR]bool, len(targets.dirs))
+	ctx.targetDirs = make(map[STR]bool, len(targets))
 	ctx.rootDemand = rootDemand
 
-	for _, dir := range targets.dirs {
-		ctx.targetDirs[dir.rel()] = true
+	for _, t := range targets {
+		ctx.targetDirs[internStr(cleanDir(t))] = true
 	}
 
 	for _, target := range all {
@@ -442,15 +436,8 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets Ma
 		ctx.emit.results = ctx.emit.results[:0]
 	}
 
-	firstTestResult := len(emitter.results)
-	required := ctx.emitDiscoveredModuleTests(suites)
-	endTestResults := len(emitter.results)
+	ctx.emitDiscoveredModuleTests(suites)
 	ctx.scannerTarget.fixer.finish(ctx.emit)
-	ctx.selectFileTargets(targets.fileArgs)
-
-	if tests != nil && tests.stripIdleBuildResults {
-		emitter.stripIdleResults(firstTestResult, endTestResults, required)
-	}
 
 	if ctx.buckets.h1Mismatches > 0 {
 		onWarn(Warn{
@@ -500,6 +487,7 @@ func newGenCtx(fs *Tree, parsers *IncludeParserManager, hostP, targetP *Platform
 		declSlices:  newSliceCache[ResourceDecl](1 << 3),
 		results:     newBumpAllocator[ModuleEmitResult](),
 		peerLists:   newBumpAllocator[*ModuleEmitResult](),
+		dirSlices:   newSliceCache[IncludeDirective](1 << 6),
 		descSlices:  newSliceCache[DescProtoPeer](1 << 3),
 		tcMemo:      map[ToolchainKey]ModuleToolchain{},
 		javaRules:   newIntMap[[]*javaDMRules](0),
@@ -618,12 +606,10 @@ type DirEvaluation struct {
 	owned        ownerChain
 	subscribers  []STR
 	recurseKinds []TOK
-	module       *ModuleStmt
-	protoTags    *protoVariantTags
 	path         VFS
+	module       *ModuleStmt
 	declared     bool
 	recorded     bool
-	rejectAsPeer bool
 }
 
 type DirEvaluations struct {
@@ -781,10 +767,11 @@ func (ctx *GenCtx) genTarget(targets DiscoveredTargets, rootDemand ModuleDemand)
 	}
 
 	if target.Declaration != nil {
-		instance := ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration)
-		root := genModule(ctx, instance)
+		root := genModule(ctx, ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration))
 
-		ctx.emitStartModuleResults(instance, root)
+		for _, ref := range ctx.moduleResultRefs(ctx.rootInstanceForDeclarationVFS(targetDir, rootDemand, target.Declaration), root) {
+			ctx.emit.result(ref)
+		}
 
 		variants := ctx.genMultimoduleTargets(target, root.ModuleVariants, rootDemand)
 
@@ -803,10 +790,11 @@ func (ctx *GenCtx) genTarget(targets DiscoveredTargets, rootDemand ModuleDemand)
 			continue
 		}
 
-		instance := ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration)
-		sub := genModule(ctx, instance)
+		sub := genModule(ctx, ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration))
 
-		ctx.emitStartModuleResults(instance, sub)
+		for _, ref := range ctx.moduleResultRefs(ctx.rootInstanceForDeclarationVFS(dir, rootDemand, target.Declaration), sub) {
+			ctx.emit.result(ref)
+		}
 
 		variants := ctx.genMultimoduleTargets(target, sub.ModuleVariants, rootDemand)
 
@@ -926,10 +914,13 @@ func (ctx *GenCtx) genStartTarget(dir VFS) {
 	case isJavaModuleType(name):
 		ctx.genJavaTarget(dir, name)
 	default:
-		instance := ctx.rootInstanceVFS(dir, demandSelf)
-		root := genModule(ctx, instance)
+		root := genModule(ctx, ctx.rootInstanceVFS(dir, demandSelf))
 
-		ctx.emitStartModuleResults(instance, root)
+		if root.LDPath != nil {
+			ctx.emit.result(root.LDRef)
+		}
+
+		ctx.emitGlobalResults(root)
 
 		variants := ctx.genMultimoduleTargets(DiscoveredModule{Path: dir, Declaration: &ModuleStmt{Name: name}}, root.ModuleVariants, demandSelf)
 
@@ -938,21 +929,33 @@ func (ctx *GenCtx) genStartTarget(dir VFS) {
 	}
 }
 
+func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
+	if result.GlobalRef != nil {
+		ctx.emit.result(*result.GlobalRef)
+	}
+
+	for _, ref := range result.GlobalObjectRefs {
+		if ref != 0 {
+			ctx.emit.result(ref)
+		}
+	}
+}
+
 func picTransition(name TOK) bool {
-	return name == tokDll || name == tokSoProgram || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary
+	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || name == tokYqlPythonUdf || name == tokYqlPython3Udf || name == tokDynamicLibrary
 }
 
 func isDllModuleType(name TOK) bool {
-	return name == tokDll || name == tokDllTool || name == tokSoProgram || isPythonDllModule(name)
+	return name == tokDll || name == tokDllTool || isPythonDllModule(name)
 }
 
 func isLinkingModuleType(name TOK) bool {
 	switch name {
-	case tokDllTool, tokDll, tokSoProgram, tokDynamicLibrary, tokPy2Module, tokPy3Module, tokPyAnyModule, tokYqlUdf, tokYqlUdfContrib:
+	case tokDllTool, tokDll, tokSoProgram, tokDynamicLibrary, tokPy2Module, tokPy3Module, tokPyAnyModule, tokYqlUdf, tokYqlUdfContrib, tokYqlPythonUdf, tokYqlPython3Udf:
 		return true
 	}
 
-	return isYqlPythonUdfModule(name) || isProgramModuleType(name)
+	return isProgramModuleType(name)
 }
 
 func (e *EmitContext) peerDemand() ModuleDemand {
@@ -1155,7 +1158,7 @@ func discoverRecursedTargets(ctx *GenCtx, targetDir VFS) DiscoveredTargets {
 	return targets
 }
 
-func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
+func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
 	newEmitter := func() *StreamingEmitter {
 		emitter := newStreamingEmitter(nil)
 
@@ -1406,6 +1409,20 @@ func applyImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) 
 		}
 	}
 
+	if isPyProgramType(d.moduleStmt.Name) {
+		var latePeers []string
+
+		if !d.noCheckImportsDisabled {
+			latePeers = append(latePeers, "library/python/testing/import_test")
+		}
+
+		for _, peer := range latePeers {
+			if instance.Path.relString() != peer {
+				d.peerdirs = append(d.peerdirs, internStr(peer).any())
+			}
+		}
+	}
+
 	if ctx.sbomEnabled && !d.flags.NoRuntime && !effectiveNoPlatform(d.flags) && !isGoModuleType(d.moduleStmt.Name) && !strings.HasPrefix(instance.Path.relString(), "contrib/libs/cxxsupp") {
 		d.peerdirs = append(d.peerdirs, strContribLibsCxxsupp.any())
 	}
@@ -1453,6 +1470,7 @@ func newModuleScanContext(ctx *GenCtx, instance ModuleInstance, d *ModuleData, c
 	scanCtx.cythonAddIncl = ctx.na.vfsList(d.cythonAddIncl...)
 	scanCtx.protoInclude = ctx.na.vfsList(protoInclude...)
 	scanCtx.swigInclude = ctx.na.vfsList(d.cc.SwigInclude...)
+	scanCtx.cythonSys = cythonSysIncludes(d)
 	scanCtx.goAsmIncl = instance.Platform.Go.AsmIncludeDirs
 
 	if root := protoCPPOutRootID(d); root != 0 {
@@ -1462,18 +1480,14 @@ func newModuleScanContext(ctx *GenCtx, instance ModuleInstance, d *ModuleData, c
 	return scanCtx
 }
 
-func genModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
+func genModule(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
 	if instance.Peer != 0 {
 		return genRequestedPeer(ctx, instance)
 	}
 
-	return genConfiguredModule(ctx, instance, 0, false)
-}
-
-func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR, configurationOnly bool) (result *ModuleEmitResult) {
 	at := ctx.enterExport()
 
-	defer func() { ctx.leaveExport(at, result, configurationOnly) }()
+	defer func() { ctx.leaveExport(at, result) }()
 
 	if instance.Demand == demandNone || ctx.emit.deferPublication > 0 {
 		parent := ctx.warningSink
@@ -1483,11 +1497,7 @@ func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR, con
 
 		defer func() { ctx.warningSink = parent }()
 
-		r := genModuleRecover(ctx, instance, peerTags)
-
-		if r == nil {
-			return nil
-		}
+		r := genModuleRecover(ctx, instance)
 
 		if len(warnings.own) != 0 || len(warnings.dependencies) != 0 {
 			if r.deferredWarnings != nil {
@@ -1507,18 +1517,13 @@ func genConfiguredModule(ctx *GenCtx, instance ModuleInstance, peerTags STR, con
 	var r *ModuleEmitResult
 
 	if ctx.keepGoing {
-		r = genModuleRecover(ctx, instance, peerTags)
+		r = genModuleRecover(ctx, instance)
 	} else {
-		r = genModuleImpl(ctx, instance, peerTags)
-
-		if r != nil {
-			persistResult(ctx, instance, r)
-		}
+		r = genModuleImpl(ctx, instance)
+		persistResult(ctx, instance, r)
 	}
 
-	if r != nil {
-		ctx.consumeModuleWarnings(r)
-	}
+	ctx.consumeModuleWarnings(r)
 
 	return r
 }
@@ -1533,15 +1538,13 @@ func (ctx *GenCtx) consumeModuleWarnings(result *ModuleEmitResult) {
 	}
 }
 
-func genModuleRecover(ctx *GenCtx, instance ModuleInstance, peerTags STR) *ModuleEmitResult {
+func genModuleRecover(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 	var r *ModuleEmitResult
 
 	exc := try(func() {
-		r = genModuleImpl(ctx, instance, peerTags)
+		r = genModuleImpl(ctx, instance)
 
-		if r != nil {
-			persistResult(ctx, instance, r)
-		}
+		persistResult(ctx, instance, r)
 	})
 
 	if exc != nil {
@@ -1568,15 +1571,11 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 
 	instance.Demand = demandNone
 
-	return genConfiguredModule(ctx, instance, 0, true)
+	return genModule(ctx, instance)
 }
 
-func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *ModuleEmitResult) {
+func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
 	if existing := ctx.memoGet(instance); existing != nil {
-		if existing.ModuleStmtName != 0 && !existing.excluded && !ctx.matchesPeerTag(peerTags, existing.moduleTag) {
-			return nil
-		}
-
 		return existing
 	}
 
@@ -1664,11 +1663,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	defer func() {
 		if result != nil && frame.entry.redirect == moduleEntered {
-			if result.java == nil {
-				result.moduleTag = frame.d.unit.HashTag
-				result.peerPolicies = frame.d.peerPolicies
-			}
-
 			result.testProject = instance.Path
 			result.testPeers = ctx.appendPeerList(result.testPeers, frame.testPeers)
 			result.variantOrder = variantOrder
@@ -1682,12 +1676,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		}
 
 		declaration = frame.entry.declaration
-
-		if frame.entry.moduleName() == tokProtoLibrary && !ctx.protoVariantEnabled(instance, declaration, nil) {
-			result := &ModuleEmitResult{ModuleStmtName: tokProtoLibrary, excluded: true}
-			ctx.memoPut(instance, result)
-			return result
-		}
 
 		return genJavaModule(ctx, instance, frame.entry.moduleName(), stmts, env)
 	}
@@ -1709,26 +1697,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 		return result
 	case moduleReentered:
-		r := genConfiguredModule(ctx, frame.entry.target, peerTags, false)
-
-		if r == nil {
-			return nil
-		}
-
-		if frame.entry.fatAsLibrary && frame.entry.target.Platform != instance.Platform && r.ARPath != nil {
-			if instance.Demand == demandLinked && ctx.warningSink == nil {
-				ctx.consumeModuleWarnings(r)
-			}
-
-			// The transitioned graph supplies the archive. PEERDIR propagation
-			// still follows the declaring module in the consumer's graph.
-			if descent := ctx.memoGet(instance.foreignDescent()); descent != nil {
-				descent.ARRef, descent.ARPath = r.ARRef, r.ARPath
-				descent.LDRef, descent.LDPath = r.LDRef, r.LDPath
-				descent.TestSuites = r.TestSuites
-				r = descent
-			}
-		}
+		r := genModule(ctx, frame.entry.target)
 
 		ctx.memoPut(instance, r)
 
@@ -1743,19 +1712,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		variantOrder = d.confModule.order
 	}
 
-	var excluded bool
-	var pythonVariants uint16
-
-	if moduleName == tokPy3Program {
-		if variants := instance.Platform.conf.peerVariants(moduleName.str()); len(variants) != 0 {
-			pythonVariants = ctx.selectPythonProgramVariants(instance, d, variants)
-			d.moduleVariants = pythonVariants
-			excluded = pythonVariants&(1<<instance.Kind) == 0
-		}
-	}
-
 	if d.discarded {
-		result := &ModuleEmitResult{ModuleVariants: pythonVariants}
+		result := &ModuleEmitResult{}
 
 		ctx.generatedModules--
 		ctx.memoPut(instance, result)
@@ -1773,12 +1731,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		d.moduleVariants = sandboxVariants
 	}
 
-	if moduleName == tokProtoLibrary {
-		excluded = !ctx.protoVariantEnabled(instance, declaration, d)
-	} else if moduleName != tokPy3Program {
-		tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
-		excluded = tag != 0 && moduleExcludesTag(d, tag)
-	}
+	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
+	excluded := tag != 0 && moduleExcludesTag(d, tag)
 
 	if isSandboxPythonTask(moduleName) {
 		excluded = d.moduleVariants&sandboxPythonTaskVariantBit(instance) == 0
@@ -1792,17 +1746,13 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		return result
 	}
 
-	if d.moduleStmt != nil && !ctx.matchesPeerTag(peerTags, d.unit.HashTag) {
-		ctx.generatedModules--
-
-		return nil
-	}
-
 	if moduleName == tokSandboxTask && instance.Kind == KindBin && env.is(envFAIL_PY2, strYes) {
 		throwFmt("gen: %s: You are using deprecated Python2-only code (SANDBOX_TASK). Please consider rewriting to 2/3-compatible code.", instance.Path.relString())
 	}
 
-	ctx.recordConfiguration(instance, d.recurses, d.test.depends, d.configurationDepends)
+	configurationDepends := append(slices.Clone(d.test.depends), d.configurationDepends...)
+
+	ctx.recordConfiguration(instance, d.recurses, configurationDepends)
 
 	defer func() {
 		if result != nil {
@@ -1816,11 +1766,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	defer func() {
 		if result != nil {
-			if result.GlobalRef != nil || len(result.GlobalObjectRefs) != 0 || len(e.ownModuleGlobals) != 0 {
-				result.staticLibrary = d.confModule.isStaticLibrary()
-			}
-
-			result.noStartTarget = env.is(envStartTarget, strNo)
 			e.publishSearchScope(result)
 			e.publishModuleIncludes(result)
 			e.recordTestDependencyModule(result, moduleName, env)
@@ -1862,6 +1807,18 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	}
 
 	if d.nots != nil {
+		if d.moduleStmt.Name == tokProtoLibrary {
+			_, included := d.excludeTags[protoModuleTag(instance.Language, d.moduleStmt.Schema)]
+
+			if !included {
+				result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name}
+
+				ctx.memoPut(instance, result)
+
+				return result
+			}
+		}
+
 		result := e.emitNotsModule()
 
 		ctx.memoPut(instance, result)
@@ -1911,10 +1868,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	}
 
 	if d.moduleStmt.Name == tokPrebuiltProgram {
-		if moduleName == tokNotsBundleRunner {
-			return e.genNotsBundleRunner(env)
-		}
-
 		env.setString(envMODULE_SUFFIX, instance.Platform.programSuffix())
 
 		if e.bindResourceGlobalVars(env) {
@@ -1929,20 +1882,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		return e.genPrebuiltProgram()
 	}
 
-	// ymake interprets PY_SRCS before submitting this module's commands and
-	// before visiting its peers. Outputs from already interpreted modules,
-	// including earlier variants of this module, are visible to the plugin.
-	pyPluginOutputs := e.codegen.infoCount
-	e.pyPluginOutputs = pyPluginOutputs
-
-	if e.pythonResourcesNeedPeer() {
-		ensureResourcePeer(instance.Path.relString(), d)
-	}
-
 	applyImplicitPeerdirs(ctx, instance, d)
 
 	if isGoModuleType(d.moduleStmt.Name) {
-		applyGoImplicitPeerdirs(ctx, instance, d, env)
+		applyGoImplicitPeerdirs(ctx, instance, d)
 	}
 
 	if pyModuleTypeUsesPython3(d.moduleStmt.Name) && d.moduleStmt.Name != tokProtoLibrary {
@@ -1975,6 +1918,11 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	var preResolved []ResolvedPeer
 
 	confSelf := e.confSelfPeers()
+	frontSet := make(map[ANY]struct{}, len(d.protoCmdPeers))
+
+	for _, p := range d.protoCmdPeers {
+		frontSet[p] = struct{}{}
+	}
 
 	dedupers.with(func(deduper *DeDuper) {
 		peerSeen := func(p STR) bool {
@@ -1990,9 +1938,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 			peerKinds = append(peerKinds, peerKindUserPeer)
 		}
 
-		for _, p := range d.peerdirs {
+		appendUserPeer := func(p ANY) {
 			if !deduper.add(p.strID()) {
-				continue
+				return
 			}
 
 			peer := p.str()
@@ -2004,6 +1952,22 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 			allPeers = append(allPeers, peer)
 			peerKinds = append(peerKinds, kind)
+		}
+
+		for _, p := range d.peerdirs[:d.startPeers] {
+			appendUserPeer(p)
+		}
+
+		for _, p := range d.peerdirs[d.startPeers:] {
+			if _, isFront := frontSet[p]; isFront {
+				appendUserPeer(p)
+			}
+		}
+
+		for _, p := range d.peerdirs[d.startPeers:] {
+			if _, isFront := frontSet[p]; !isFront {
+				appendUserPeer(p)
+			}
 		}
 	})
 
@@ -2073,7 +2037,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 			parent := JavaModule{dir: instance.Path.relString(), instance: instance, owned: frame.owned, unit: javaUnitFbs, data: &JavaData{peerdirTags: javaTags(instance.Platform.conf, env, envPeerdirTags), moduleTag: internStr(javaUnitFbs.confTag(instance.Platform.conf, tokFbsLibrary))}}
 
 			if result := ctx.javaPeerResult(&parent, p, slices.Contains(d.explicitPeers, p.any())); result != nil {
-				e.checkDirectPeer(result)
 				resolved = append(resolved, ResolvedPeer{path: p, result: result, kind: kind})
 			}
 
@@ -2092,10 +2055,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 			peerInstance.Peer |= peerOptional
 		} else if slices.Contains(d.explicitPeers, peerVFS.rel().any()) {
 			peerInstance.Peer |= peerExplicit
-
-			if !d.unit.HashTag.isEmpty() && peerInstance.PeerTags != 0 {
-				peerInstance.Peer |= peerCheckStandaloneTag
-			}
 		}
 
 		explicit := kind == peerKindUserPeer && peerInstance.Peer&peerExplicit != 0
@@ -2149,9 +2108,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 			continue
 		}
 
-		if peerResult.incompatiblePeer ||
-			peerResult.isPROGRAM && !(isRustModule(d.moduleStmt.Name) && peerResult.ModuleStmtName == tokCrateProcMacro) {
-			if explicit || !peerResult.incompatiblePeer && kind == peerKindUserPeer {
+		if peerResult.isPROGRAM && !(isRustModule(d.moduleStmt.Name) && peerResult.ModuleStmtName == tokCrateProcMacro) {
+			if kind == peerKindUserPeer {
 				ctx.onWarn(incompatiblePeerWarn(instance, p))
 			}
 
@@ -2164,7 +2122,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 			continue
 		}
 
-		e.checkDirectPeer(peerResult)
 		e.recordPeerModule(peerResult)
 		resolved = append(resolved, ResolvedPeer{path: p, result: peerResult, kind: kind})
 	}
@@ -2773,101 +2730,98 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	arNameFn = func(dir string) string { return e.arName(dir, d.unit.ARPrefix, archiveName) }
 	globalArNameFn = func(dir string) string { return e.globalArName(dir, d.unit.ARPrefix, archiveName) }
 
+	selfPeerAddInclGlobal := filterBuildRootSelfPaths(instance.Path.rel(), peerAddInclGlobal, dedupedAddIncl)
+
+	if d.moduleStmt.Name == tokProtoLibrary {
+		selfPeerAddInclGlobal = peerAddInclGlobal
+	} else if d.multimodule == tokRosLibrary && instance.Language == LangRosBindings {
+		selfPeerAddInclGlobal = peerAddInclGlobal
+	}
+
 	dedupedAddIncl = ctx.na.vfsList(dedupedAddIncl...)
 	vfsScratches.put(addInclScratch)
-	// Upstream TModuleIncDirs deduplicates own and propagated paths separately.
-	compilePeerIncludes := ctx.na.vfsList(peerAddInclGlobal...)
+	selfPeerAddInclGlobal = ctx.na.vfsList(selfPeerAddInclGlobal...)
 
-	if value := d.setVars.get(envPchFlagsGlobal.str()); !value.isEmpty() {
-		pchFlagsGlobal = append(pchFlagsGlobal, ctx.varWords(value)...)
+	fullPeerAddInclGlobal := ctx.na.vfsList(peerAddInclGlobal...)
+
+	for _, stmt := range d.pchFiles {
+		out := copyFileOutputVFS(instance.Path.relString(), stmt.Output.string())
+
+		pchFlagsGlobal = append(pchFlagsGlobal, internV("--include-pch=", out.string()).any())
 	}
 
 	pchFlagsGlobal = ctx.argSlices.internCopy(dedup(pchFlagsGlobal))
 
 	d.cc = ModuleCompileEnv{
+		CompilerEnv: Environment{s: &frame.ifEnv},
 		CFlagValues: effectiveCFlagsGlobal, CXXFlagValues: effectiveCXXFlagsGlobal, COnlyFlagValues: effectiveCOnlyFlagsGlobal,
+		FlagResourceUses:     [3][]STR{d.compilerFlagUses[compilerFlagsCommon].Private, d.compilerFlagUses[compilerFlagsCxx].Private, d.compilerFlagUses[compilerFlagsCOnly].Private},
 		StaticAnalyzer:       e.cppStaticAnalyzer(resourceGlobalsClosure),
 		PchFlagsGlobal:       pchFlagsGlobal,
 		InclArgs:             ctx.inclArgs,
+		Flags:                d.flags,
 		AddIncl:              dedupedAddIncl,
-		PeerAddInclGlobal:    compilePeerIncludes,
+		PeerAddInclGlobal:    selfPeerAddInclGlobal,
 		ProtoInclude:         effectiveProtoInclude,
 		ProtoIncludePeers:    peerProtoInclude,
 		SwigInclude:          moduleSwigInclude,
+		CFlags:               ownCFlags,
+		CXXFlags:             d.cxxFlags,
+		CXXFlagsVar:          d.cxxFlagsVar,
+		COnlyFlags:           d.cOnlyFlags,
+		ClangWarnings:        d.clangWarnings,
 		OwnCFlagsGlobal:      ownCFlagsGlobalSelf,
 		OwnCXXFlagsGlobal:    ownCXXFlagsGlobalSelf,
 		OwnCOnlyFlagsGlobal:  ownCOnlyFlagsGlobalSelf,
 		PeerCFlagsGlobal:     peerCFlagsGlobal,
 		PeerCXXFlagsGlobal:   peerCXXFlagsGlobal,
 		PeerCOnlyFlagsGlobal: peerCOnlyFlagsGlobal,
+		ModuleScopeCFlags:    d.moduleScopeCFlags,
 		NoBaseUnit:           instance.Language == LangFbsJavaNative,
 		SFlags:               d.sFlags,
 		SrcDirs:              d.srcDirs,
 		FS:                   ctx.fs,
-		ModuleTag:            perModuleCCTag,
-		Ragel6Flags:          d.ragel6Flags,
-		BisonGenExt:          d.bisonGenExt.string(),
-		TC:                   d.tc,
+		ObjSuf:               d.unit.ObjSuf,
+		ObjectSuffixStem: func() *string {
+			if d.unit.ObjectSuffixStem != "" {
+				return &d.unit.ObjectSuffixStem
+			}
 
-		MainOutInducedInputs: len(d.cythonCpp) > 0,
+			if isYqlUdfStaticModule(d.moduleStmt.Name) {
+				return ptr("udfs")
+			}
+
+			return nil
+		}(),
+		ModuleTag:   perModuleCCTag,
+		Ragel6Flags: d.ragel6Flags,
+		BisonGenExt: d.bisonGenExt.string(),
+		NoOptimize:  d.noOptimize,
+		TC:          d.tc,
+
 		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
 	}
-	d.bindCCObjectSuffix(env, instance.configuredVariant != 0)
-	d.bindLocalCompilerFlags(env)
+
 	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
 
 	var modulePeers []VFS
-	peerCtx := PeerContext{
-		SearchIncludes:    scrub(frame.peerCtx.SearchIncludes),
-		GlobalSources:     globalSources,
-		PeerAddInclGlobal: compilePeerIncludes,
-		ResourceGlobals:   resourceGlobalsClosure,
-		ProtoInclude:      peerProtoInclude,
-	}
-	buildFromPeers := d.confModule.has(moduleBuildFromPeers)
 
 	for _, peer := range resolved {
-		output := moduleOutputPath(peer.result)
-		if output == 0 {
-			continue
-		}
-
-		info, _ := e.codegen.byRel.get(output.rel())
-		if info == nil {
-			continue
-		}
-		moduleInputs := info.moduleInputs()
-		modulePeers = e.appendModulePeer(modulePeers, output, moduleInputs, len(resolved))
-
-		buildFrom := buildFromPeers && output.isBuild()
-		if moduleInputs != nil {
-			peerCtx.addSearchFix(moduleInputs.SearchFix, buildFrom)
-			if search := moduleInputs.searchIncludes(); len(search) > 0 {
-				peerCtx.SearchIncludes = append(peerCtx.SearchIncludes, search)
-				if buildFrom {
-					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, search)
-				}
-			}
-		}
-
-		if buildFrom && !info.InputsOnly {
-			if deps := info.buildFromDeps(); deps != nil {
-				if len(deps.Inputs) > 0 {
-					peerCtx.BuildFromInputs = append(peerCtx.BuildFromInputs, deps.Inputs)
-				}
-				if len(deps.TemplateRoots) > 0 {
-					peerCtx.BuildFromPeers = append(peerCtx.BuildFromPeers, output)
-				}
-			}
-		}
+		modulePeers = e.appendModulePeer(modulePeers, peer.result, len(resolved))
 	}
 
 	if modulePeers != nil {
 		ctx.na.vfs.commit(len(modulePeers))
 	}
 
-	peerCtx.Modules = modulePeers
-	frame.peerCtx = peerCtx
+	frame.peerCtx = PeerContext{
+		Modules:           modulePeers,
+		GlobalSources:     globalSources,
+		SelfAddInclGlobal: selfPeerAddInclGlobal,
+		PeerAddInclGlobal: fullPeerAddInclGlobal,
+		ResourceGlobals:   resourceGlobalsClosure,
+		ProtoInclude:      peerProtoInclude,
+	}
 
 	frame.peerCtx.FlatcIncludeArgs = flatcIncludeArgs(ctx.na, moduleFlatcInclude)
 	frame.peerCtx.CythonInclude = e.moduleCythonIncludes(modulePeers)
@@ -2888,7 +2842,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	}
 
 	e = newEmitContextIn(frame, ctx, instance, d, &frame.peerCtx)
-	e.pyPluginOutputs = pyPluginOutputs
+
+	scanAddIncl := e.cythonAdjustModuleCCBlocks()
 
 	e.sprotoAdjustProtoEnv()
 
@@ -2896,7 +2851,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		d.cc.ProtoInclude = dedup(d.protoAddInclGlobal, d.protoAddIncl, effectiveProtoInclude)
 	}
 
-	d.scanCtx = newModuleScanContext(ctx, instance, d, d.cc.AddIncl, compilePeerIncludes, compilePeerIncludes, d.cc.ProtoInclude)
+	d.scanCtx = newModuleScanContext(ctx, instance, d, scanAddIncl, d.cc.PeerAddInclGlobal, fullPeerAddInclGlobal, d.cc.ProtoInclude)
 
 	if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 		d.scanCtx.protoInclude = ctx.na.vfsList(e.pyProtoIncludePlan()...)
@@ -2926,9 +2881,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	if instance.Kind == KindForeignDescent && instance.Demand == demandNone || instance.Language == LangFbsJavaNative {
 		result := newResult()
 
-		if frame.entry.fatAsLibrary {
-			result.ArchiveFile = yqlFatArchiveOutput(instance.Path.relString(), env.expand(env.string(envREALPRJNAME)), env)
-		} else if len(d.cythonAddInclGlobal) > 0 || len(frame.peerCtx.CythonInclude) > 0 {
+		if len(d.cythonAddInclGlobal) > 0 || len(frame.peerCtx.CythonInclude) > 0 {
 			result.ArchiveFile = buildJoined(instance.Path.relString(), arNameFn(instance.Path.relString()))
 		}
 
@@ -2941,10 +2894,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	local, global := e.partitionCollected()
 
-	if !e.archiveInputExts.declared() || !d.fakeModuleSet() {
-		for _, out := range local.outs {
-			e.codegen.use(out)
-		}
+	for _, out := range local.outs {
+		e.codegen.use(out)
 	}
 
 	for _, out := range global.outs {
@@ -2999,37 +2950,17 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 		result.SbomComponentRef = ownSbomRef
 		result.SbomComponentPath = ownSbomPath
 		result.ResourceGlobalClosure = resourceGlobalsClosure
-		result.TestSuites = append(result.TestSuites, e.goTestSuites(goRef, goPath, resourceGlobalsClosure)...)
+		result.TestSuites = append(result.TestSuites, e.goTestSuites(goRef, build(goPath.relString(), ".vet.txt"), resourceGlobalsClosure)...)
 
 		ctx.memoPut(instance, result)
 
 		return result
 	}
 
-	if d.yqlPrebuiltInput != 0 && (d.yqlUdfShared || d.moduleStmt.Name == tokYqlPrebuiltProgram) {
-		return e.genYqlPrebuiltCopy(d.yqlPrebuiltInput, yqlPrebuiltOutput(instance, d), resourceGlobalsClosure, false)
-	}
+	if d.yqlPrebuiltResource != "" {
+		out := yqlPrebuiltOutput(instance, d)
 
-	if d.confModule.has(moduleYqlFatArchive) {
-		var result *ModuleEmitResult
-
-		if d.confModule.has(moduleBuildFromPeers) {
-			result = &ModuleEmitResult{
-				ModuleStmtName: moduleName, ResourceGlobalClosure: resourceGlobalsClosure,
-				TestSuites: e.styleSuites(resourceGlobalsClosure),
-			}
-		} else {
-			result = newResult()
-			result.ResourceGlobalClosure = resourceGlobalsClosure
-			peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs = nil, nil, nil, nil
-		}
-
-		ref, out := e.emitYqlFatArchive(env, peerArchivePaths, peerGlobalPaths, peerArchiveRefs, peerGlobalRefs)
-		result.ARRef, result.ARPath, result.LDRef, result.LDPath = ref, &out, ref, &out
-
-		ctx.memoPut(instance, result)
-
-		return result
+		return e.genYqlPrebuiltCopy(build(out.relString(), ".prebuilt"), out, resourceGlobalsClosure, false)
 	}
 
 	if isProgramModuleType(d.moduleStmt.Name) || isDllModuleType(d.moduleStmt.Name) {
@@ -3051,7 +2982,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 		if isDllModuleType(d.moduleStmt.Name) {
 			binaryName = dllOutputName(instance, d.moduleStmt)
-			dyn = &DynLibLink{soname: binaryName, executable: d.moduleStmt.Name == tokSoProgram}
+			dyn = &DynLibLink{soname: binaryName}
 
 			if version := dllModuleVersion(d.moduleStmt); version != "" {
 				dyn.soname += version
@@ -3111,9 +3042,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 		var ldRef NodeRef
 
-		if instance.Platform.MSVC {
+		if instance.Platform.MSVC && dyn == nil {
 			ldRef = e.emitMSVCLink(instance, binaryName, ldCCRefs, ldCCOutputs, ldPeerArchiveRefs, ldPeerArchivePaths, ldPeerLinkCmdPaths, peerGlobalRefs, peerGlobalPaths, peerWholeArchiveCmdPaths,
-				concat(resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv).Args, resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv).Args, peerObjAddLibsGlobal), exportsScript, dyn.command(), d.tc, ctx.emit, ctx.vcsRef)
+				concat(resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv).Args, resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv).Args, peerObjAddLibsGlobal), d.tc, ctx.emit, ctx.vcsRef)
 		} else {
 			ldRef = e.emitLD(
 				ldInstance,
@@ -3179,16 +3110,20 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	var arRef NodeRef
 
 	arBaseName := arNameFn(instance.Path.relString())
-	archiveFile := buildJoined(instance.Path.relString(), arBaseName)
+	arInstance := instance
+
+	var arPluginVFS *VFS
+
+	if d.arPlugin != nil {
+		v := source(instance.Path.relString(), "/", d.arPlugin.string())
+
+		arPluginVFS = &v
+	}
 
 	var arPath *VFS
 
 	var ownSbomRef *NodeRef
 	var ownSbomPath *VFS
-	// Like ymake's HasBuildFrom, only own archive members prevent an
-	// otherwise empty library from being marked fake. The link command
-	// binds any additional inputs after that decision.
-	keepArchive := len(local.refs) > 0 || d.confModule.isStaticLibrary() && !utilIsTrue(env.string(envNeedAddFakeSrc))
 
 	if isGoModuleType(d.moduleStmt.Name) {
 		if sbomActive(ctx, instance) && sbomQualifies(d) {
@@ -3201,19 +3136,18 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 		arRef = goRef
 		arPath = ptr(goPath)
-	} else if d.yqlPrebuiltInput != 0 {
-		arRef = e.emitYqlPrebuiltCopy(d.yqlPrebuiltInput, archiveFile, false)
-		arPath = ptr(archiveFile)
-	} else if keepArchive && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
+	} else if len(local.refs) > 0 && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
-			arRef = e.emitCudaDeviceLink(arBaseName, local)
+			arRef = e.emitCudaDeviceLink(arBaseName, local, arPluginVFS)
+		} else if perModuleCCTag != 0 {
+			arRef = e.emitARNamedTagged(arInstance, arBaseName, perModuleCCTag, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
 		} else {
-			arRef = e.emitARNamed(instance, archiveFile, local.refs, local.outs, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
 		}
 
 		p := ctx.emit.nodeArenas().vfs.one()
 
-		*p = archiveFile
+		*p = buildJoined(instance.Path.relString(), arBaseName)
 		arPath = p
 	}
 
@@ -3227,19 +3161,15 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	result = newResult()
 	result.ARRef = arRef
 	result.ARPath = arPath
-	result.ArchiveFile = archiveFile
+	result.ArchiveFile = buildJoined(instance.Path.relString(), arBaseName)
 	result.LDRef = arRef
 	result.LDPath = arPath
 	result.SbomComponentRef = ownSbomRef
 	result.SbomComponentPath = ownSbomPath
 	result.ResourceGlobalClosure = resourceGlobalsClosure
 
-	if arPath != nil && (d.yqlPrebuiltInput != 0 || moduleName == tokYqlInternalizedLibrary) {
-		e.register(GeneratedFileSpec{OutputPath: *arPath, ProducerRef: arRef, ProducerMainOut: *arPath, ModuleType: d.moduleStmt.Name})
-	}
-
 	if isGoModuleType(d.moduleStmt.Name) {
-		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, *arPath, resourceGlobalsClosure)...)
+		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, build(arPath.relString(), ".vet.txt"), resourceGlobalsClosure)...)
 	}
 
 	if len(globalRefs) > 0 && !d.useGlobalCmd(instance.Platform) {
@@ -3247,7 +3177,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	} else if len(globalRefs) > 0 {
 		globalBaseName := globalArNameFn(instance.Path.relString())
 		globalTag := d.unit.GlobalARTag
-		globalRef := e.emitARGlobalNamedTagged(instance, globalBaseName, globalTag, globalRefs, globalOutputs, d.tc, ctx.host, ctx.emit)
+		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalTag, globalRefs, globalOutputs, d.tc, ctx.host, ctx.emit)
 
 		result.GlobalRef = &globalRef
 		result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))
@@ -3269,6 +3199,42 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 	ctx.memoPut(instance, result)
 
 	return result
+}
+
+func filterBuildRootSelfPaths(instancePath STR, peer, own []VFS) []VFS {
+	if len(peer) == 0 {
+		return peer
+	}
+
+	ownPrefix := instancePath.build()
+	out := peer
+
+	dedupers.with(func(deduper *DeDuper) {
+		matched := false
+
+		for _, p := range own {
+			if p.isBuild() && (p == ownPrefix || strings.HasPrefix(p.relString(), ownPrefix.relString()+"/")) {
+				deduper.add(p.strID())
+				matched = true
+			}
+		}
+
+		if !matched {
+			return
+		}
+
+		out = make([]VFS, 0, len(peer))
+
+		for _, p := range peer {
+			if deduper.has(p.strID()) {
+				continue
+			}
+
+			out = append(out, p)
+		}
+	})
+
+	return out
 }
 
 func (ctx *GenCtx) reportToolDir(modulePath ARG) string {
@@ -3338,8 +3304,8 @@ func (ctx *GenCtx) scannerFor(instance ModuleInstance) *IncludeScanner {
 	return ctx.scannerForPlatform(instance.Platform)
 }
 
-func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint32 {
-	pbit := uint32(0)
+func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint16 {
+	pbit := uint16(0)
 
 	switch in.Platform {
 	case ctx.host:
@@ -3353,7 +3319,7 @@ func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint32 {
 		pbit |= 1 << 13
 	}
 
-	return uint32(in.configuredVariant)<<16 | uint32(in.Path&1)<<15 | uint32(in.Kind)<<8 | uint32(in.Demand)<<variantDemandShift | uint32(in.Language)<<1 | pbit
+	return uint16(in.Path&1)<<15 | uint16(in.Kind)<<8 | uint16(in.Demand)<<variantDemandShift | uint16(in.Language)<<1 | pbit
 }
 
 func (ctx *GenCtx) memoGet(in ModuleInstance) *ModuleEmitResult {
@@ -3363,7 +3329,7 @@ func (ctx *GenCtx) memoGet(in ModuleInstance) *ModuleEmitResult {
 }
 
 func (ctx *GenCtx) memoEntry(in ModuleInstance) (moduleMemoEntry, bool) {
-	mask := ^uint32(0)
+	mask := ^uint16(0)
 
 	if in.Peer == 0 {
 		mask &^= variantDemandMask
@@ -3386,7 +3352,7 @@ func (ctx *GenCtx) memoPut(in ModuleInstance, result *ModuleEmitResult) {
 	ctx.memoPutResolved(in, result, 0)
 }
 
-func (ctx *GenCtx) memoPutResolved(in ModuleInstance, result *ModuleEmitResult, resolved uint32) {
+func (ctx *GenCtx) memoPutResolved(in ModuleInstance, result *ModuleEmitResult, resolved uint16) {
 	ctx.memo.add(in.Path.rel(), moduleMemoEntry{result: result, variant: ctx.instanceVariant(in), peer: in.Peer, tags: in.PeerTags, resolved: resolved})
 }
 
@@ -3464,14 +3430,12 @@ type moduleEntry struct {
 	target          ModuleInstance
 	dir             *DirEvaluation
 	declaration     *ModuleStmt
-	compileVariant  *confModule
 	sandboxVariants uint16
 	redirect        moduleRedirect
 	declared        bool
 	py3After        bool
 	declareOnly     bool
 	discovering     bool
-	fatAsLibrary    bool
 }
 
 func (ctx *GenCtx) entryOf(d *ModuleData) *moduleEntry {
@@ -3507,18 +3471,11 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 	entry.declaration = declaration
 	entry.dir.module, entry.dir.declared = declaration, true
 
-	instance := entry.instance
-	moduleName := declaration.Name
-	fat := instance.Platform.conf.yqlFatModule(declaration)
-
-	if fat != nil {
-		entry.fatAsLibrary = fat.isStaticLibrary()
-		entry.dir.rejectAsPeer = !entry.fatAsLibrary && !fat.has(moduleProxyLibrary)
-	}
-
 	if entry.declareOnly {
 		return false
 	}
+
+	instance := entry.instance
 
 	if entry.discovering {
 		target := ctx.rootInstanceForDeclarationVFS(instance.Path, demandNone, declaration)
@@ -3533,6 +3490,8 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 
 		return false
 	}
+
+	moduleName := declaration.Name
 
 	if isSandboxPythonTask(moduleName) {
 		first := sandboxPythonTaskFirstInstance(instance, moduleName)
@@ -3578,18 +3537,19 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 		}
 	}
 
-	target := declaredInstance(instance, moduleName, fat)
+	target := declaredInstance(instance, moduleName)
 
 	if target == instance {
 		return true
 	}
 
 	if target.Platform != instance.Platform {
-		genModule(ctx, instance.foreignDescent())
+		descent := instance
 
-		if entry.fatAsLibrary && target.Demand == demandLinked {
-			target.Demand = demandNone
-		}
+		descent.Kind = KindForeignDescent
+		descent.Demand = demandNone
+
+		genModule(ctx, descent)
 	}
 
 	entry.redirect, entry.target = moduleReentered, target
@@ -3598,17 +3558,13 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 }
 
 func (ctx *GenCtx) declaredModule(instance ModuleInstance) *ModuleStmt {
-	return ctx.declaredDirectory(instance).module
-}
-
-func (ctx *GenCtx) declaredDirectory(instance ModuleInstance) *DirEvaluation {
 	dir := ctx.dirEntry(instance.Path, instance.Platform)
 
 	if !dir.declared {
 		ctx.enterToDeclaration(instance, dir)
 	}
 
-	return dir
+	return dir.module
 }
 
 func (ctx *GenCtx) enterToDeclaration(instance ModuleInstance, dir *DirEvaluation) {
@@ -3674,7 +3630,7 @@ func (ctx *GenCtx) discoverDir(dir VFS) *DirEvaluation {
 			instance = next
 		}
 
-		ctx.recordConfiguration(instance, evaluation.recurses, nil, nil)
+		ctx.recordConfiguration(instance, evaluation.recurses, nil)
 	}
 
 	return evaluation
@@ -3713,26 +3669,9 @@ func (ctx *GenCtx) enterDirectory(instance ModuleInstance, dir *DirEvaluation, s
 	return instance
 }
 
-func (instance ModuleInstance) foreignDescent() ModuleInstance {
-	instance.Kind, instance.Demand = KindForeignDescent, demandNone
-
-	return instance
-}
-
-func declaredInstance(instance ModuleInstance, name TOK, fat *confModule) ModuleInstance {
-	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent {
-		pic := picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib)
-
-		if fat != nil {
-			// A library rendered with the shared-object role can be replaced
-			// by its PIC producer when ymake merges the target graphs.
-			pic = fat.has(moduleLibraryNode) && fat.has(moduleSoSymlink) &&
-				instance.Platform.conf.moduleProperty(fat, moduleTransition).string() == "pic"
-		}
-
-		if pic {
-			instance.Platform = instance.Platform.pic()
-		}
+func declaredInstance(instance ModuleInstance, name TOK) ModuleInstance {
+	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent && picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib) {
+		instance.Platform = instance.Platform.pic()
 	}
 
 	if instance.Language == LangPy && name != tokProtoLibrary && name != tokRosLibrary && name != tokFbsLibrary {

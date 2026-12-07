@@ -22,44 +22,6 @@ func scriptInputs(scripts ...string) []VFS {
 }
 
 func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutputs ...VFS) NodeRef {
-	var templates []VFS
-	roots := node.input.roots
-
-	if roots == nil {
-		roots = node.Inputs
-	}
-
-	for _, chunk := range roots {
-		for _, input := range chunk {
-			if input.isBuild() && srcIsTemplate(input) && e.codegen.lookup(input) != nil {
-				templates = append(templates, input)
-			}
-		}
-	}
-
-	templates = e.ctx.na.dedupClosure(templates)
-	includedBuilds := templates
-
-	if node.Module && len(templates) > 0 {
-		// The .in BuildFrom rule also exports the template's included
-		// producers. Their source inputs follow a separate edge.
-		var builds []VFS
-
-		for _, template := range templates {
-			e.includeClosure(template).each(func(file VFS) {
-				if file.isBuild() {
-					builds = append(builds, file)
-				}
-			})
-		}
-
-		includedBuilds = e.ctx.na.dedupClosure(builds)
-	}
-
-	return e.registerLazyModuleOutputs(node, needs, ownedOutputs, includedBuilds, templates)
-}
-
-func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutputs, includedBuilds, templates []VFS) NodeRef {
 	ctx, reg, na := e.ctx, e.codegen, e.ctx.na
 	ref := ctx.emit.reserve()
 
@@ -110,27 +72,30 @@ func (e *EmitContext) registerLazyModuleOutputs(node NodeSpec, needs, ownedOutpu
 		ownedOutputs = node.Outputs
 	}
 
-	var moduleDeps *ModuleIncludedDeps
-	var includedInputs *IncludedInputPlan
+	var templates []VFS
 
-	if len(templates) > 0 {
-		if node.Module {
-			moduleDeps = &ModuleIncludedDeps{BuildFromOnly: true, TemplateRoots: templates}
-		} else {
-			includedInputs = &IncludedInputPlan{Roots: templates}
+	if node.input.roots == nil {
+		node.input.roots = node.Inputs
+	}
+
+	for _, chunk := range node.input.roots {
+		for _, input := range chunk {
+			if input.isBuild() && srcIsTemplate(input) && reg.lookup(input) != nil {
+				templates = append(templates, input)
+			}
 		}
 	}
 
-	for _, out := range ownedOutputs {
-		reg.register(GeneratedFileSpec{
-			OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial,
-			ProducerRef: ref, OnUse: pending, IncludedBuildInputs: includedBuilds,
-			IncludedInputs: includedInputs, ModuleIncludedDeps: moduleDeps,
-		})
+	templates = na.dedupClosure(templates)
 
-		if moduleDeps != nil {
-			reg.forwardOpaqueIncludes(out, includedBuilds)
-		}
+	var includedInputs *IncludedInputPlan
+
+	if len(templates) > 0 {
+		includedInputs = &IncludedInputPlan{Roots: templates}
+	}
+
+	for _, out := range ownedOutputs {
+		reg.register(GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: templates, IncludedInputs: includedInputs})
 	}
 
 	return ref

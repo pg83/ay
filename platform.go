@@ -12,18 +12,26 @@ var (
 )
 
 type PlatformConf struct {
-	GoStdVersion string
-	Linker       *LinkerConf
-	Parsers      *IncludeParserManager
+	GoStdVersion        string
+	Linker              *LinkerConf
+	Parsers             *IncludeParserManager
+	ProtoHeaderEpilogue bool
 }
 
 func readPlatformConf(fs *Tree, parsers *IncludeParserManager) PlatformConf {
-	return PlatformConf{GoStdVersion: confGoStdVersion(fs, parsers), Linker: readLinkerConf(parsers), Parsers: parsers}
+	return PlatformConf{GoStdVersion: confGoStdVersion(fs, parsers), Linker: readLinkerConf(parsers), Parsers: parsers, ProtoHeaderEpilogue: confProtoHeaderEpilogue(fs)}
+}
+
+func confProtoHeaderEpilogue(fs *Tree) bool {
+	const conf = "build/conf/proto.conf"
+
+	return fs.isFile(srcRootRel, conf) && strings.Contains(string(concatChunks(fs.read(conf))), "SET(PROTOC_TRANSITIVE_HEADERS $_CPP_PROTO_HEADERS_TRANSITIVE)")
 }
 
 type Platform struct {
 	cflagsTails           map[STR]*confExpansionList
 	conf                  *Conf
+	ProtoHeaderEpilogue   bool
 	picVariant            *Platform
 	picOnce               sync.Once
 	picMake               func() *Platform
@@ -57,7 +65,6 @@ type Platform struct {
 	Linker                LinkerFlags
 	Sysincl               []string
 	peerPolicies          *PeerPolicies
-	peerOverride          PeerOverrideAccess
 	LinkPreludeExtra      []ANY
 	ClangVer              string
 	ClangVerSTR           STR
@@ -140,20 +147,12 @@ func internFlags(flags map[string]string) map[ENV]STR {
 }
 
 func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[string]string, root *ConfFile, pc PlatformConf, cflagsEnv, cxxflagsEnv string) *Platform {
+	rebaseToolchainRoot(flags, tc)
+
 	clangVer := flags["COMPILER_VERSION"]
 
 	if clangVer == "" {
 		throwFmt("ymake conf: %s printed no COMPILER_VERSION", ymakeConfScript)
-	}
-
-	var rebaseToolchainRoot *strings.Replacer
-
-	if tc.ToolVar != "" {
-		rebaseToolchainRoot = strings.NewReplacer("$("+tc.ToolVar+")", "$(B)/resources/"+tc.MatchRoot+clangVer)
-
-		for key, value := range flags {
-			flags[key] = rebaseToolchainRoot.Replace(value)
-		}
 	}
 
 	var linkPreludeExtra []string
@@ -163,6 +162,7 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	}
 
 	p := &Platform{
+		ProtoHeaderEpilogue:   pc.ProtoHeaderEpilogue,
 		OS:                    os,
 		ISA:                   isa,
 		Target:                makePlatformID(os, isa),
@@ -243,16 +243,12 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.Go = newGoStd(goStdVersion)
 	p.ifEnv = buildPlatformIfEnv(p)
 	p.Linker = pc.Linker.flags(p)
-	p.conf = loadConf(pc.Parsers, root, p.ifEnv, rebaseToolchainRoot)
+	p.conf = loadConf(pc.Parsers, root, p.ifEnv)
 	p.Sysincl = p.conf.sysincl()
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
-	if p.ifEnv.hasBindingID(envPeerToPolicyOverride) {
-		p.peerOverride = peerOverrideUnknown
-	}
-
 	p.BuildTypeUpperSTR = p.ifEnv.str(envBUILD_TYPE)
 	p.DebugInfoFlags = debugInfoFlags(p.ifEnv, flags)
-	p.CLDebugInfo = clDebugInfoFlags(p.ifEnv, flags)
+	p.CLDebugInfo = clDebugInfoFlags(flags)
 	p.CompileCFlags = composeCompileCFlags(p.ifEnv, flags, p.DebugInfoFlags)
 	p.NoLibcBlock = noLibcBlock(p)
 	p.CFlags = configuredCompilerFlags(cflagsEnv, p.ifEnv)
@@ -269,8 +265,6 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 		p.ForceCppFlags = msvcConfWords(p.ifEnv, "$_FORCE_CPP_FLAGS")
 	}
 
-	p.loadNativeLinkCommands()
-
 	p.UseObjcopy = p.ifEnv.is(envYmakeUseObjcopy, strYes)
 	p.YasmDebugInfo = !p.ifEnv.is(envYasmDebugInfo, strEmpty) || !p.ifEnv.is(envYasmDebugInfoDisableCacheNoUid, strEmpty)
 
@@ -284,6 +278,21 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	}
 
 	return p
+}
+
+func rebaseToolchainRoot(flags map[string]string, tc *Toolchain) {
+	if tc.ToolVar == "" {
+		return
+	}
+
+	marker := "$(" + tc.ToolVar + ")"
+	mount := "$(B)/resources/" + tc.MatchRoot + flags["COMPILER_VERSION"]
+
+	for k, v := range flags {
+		if strings.Contains(v, marker) {
+			flags[k] = strings.ReplaceAll(v, marker, mount)
+		}
+	}
 }
 
 func buildPlatformIfEnv(p *Platform) Environment {
@@ -365,6 +374,9 @@ func buildPlatformIfEnv(p *Platform) Environment {
 		}
 	}
 
+	env.setString(envARCADIA_ROOT, "$(S)")
+	env.setString(envARCADIA_BUILD_ROOT, "$(B)")
+
 	if !env.hasBindingID(envUSE_ARCADIA_COMPILER_RUNTIME) {
 		env.setBool(envUSE_ARCADIA_COMPILER_RUNTIME, !(env.bool(envLOCAL) && env.bool(envXCODE)))
 	}
@@ -400,7 +412,7 @@ func debugInfoFlags(env Environment, flags map[string]string) []ANY {
 	case env.is(envNO_DEBUGINFO, strYes):
 		return nil
 	case env.bool(envCLANG) && env.is(envDEBUGINFO_LINES_ONLY, strYes):
-		return configuredCompilerFlags(env.string(envDebugInfoFlags), env)
+		return []ANY{argGlineTablesOnly.any()}
 	}
 
 	return shellWordANYs(flags["_DEBUG_INFO_FLAGS"])
@@ -503,12 +515,6 @@ func registerPlatformOwned(p *Platform) {
 	registerOwnedSlice(p.DebugInfoFlags)
 	registerOwnedSlice(p.CompileCFlags)
 	p.Linker.registerOwned()
-	if p.MSVC {
-		for _, command := range p.MSVCTools.Commands {
-			registerOwnedSlice(command.env)
-		}
-	}
-
 	registerOwnedSlice(p.LinkPreludeExtra)
 	registerOwnedSlice(p.WrapccHead)
 	registerOwnedSlice(p.WrapccTail)

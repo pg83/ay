@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
-	"maps"
 	"os"
 	"path"
 	"slices"
@@ -61,7 +60,6 @@ type TestOpts struct {
 	outputStyle        string
 	sizes              []string
 	tagFilter          TestTagFilter
-	typeFilter         testTypeFilter
 	descriptor         string
 	sizeIDs            []STR
 	styleArg           ANY
@@ -77,8 +75,7 @@ type TestOpts struct {
 	commonEnvVarsDone  bool
 	contextRef         NodeRef
 
-	dirOutputsInNodes     bool
-	stripIdleBuildResults bool
+	dirOutputsInNodes bool
 }
 
 func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
@@ -100,29 +97,9 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 		outputStyle:  testOutputStyleNinja,
 		sizes:        mf.testSizes,
 		tagFilter:    newTestTagFilter(mf),
-		typeFilter:   newTestTypeFilter(mf.testTypes),
 		descriptor:   testPlatformDescriptor(mf),
 		context:      testContextLines(mf),
 		contextReqs:  &Requirements{Network: nwRestricted},
-	}
-
-	opts.stripIdleBuildResults = true
-
-	if v, ok := yaConf["strip_idle_build_results"].(bool); ok {
-		opts.stripIdleBuildResults = v
-	}
-
-	makeYaConf, _ := yaConf["make"].(map[string]any)
-	if v, ok := makeYaConf["strip_idle_build_results"].(bool); ok {
-		opts.stripIdleBuildResults = v
-	}
-
-	if v, ok := os.LookupEnv("YA_STRIP_IDLE_BUILD_RESULTS"); ok {
-		opts.stripIdleBuildResults = envEnabled(v)
-	}
-
-	if mf.stripIdleBuildResults != nil {
-		opts.stripIdleBuildResults = *mf.stripIdleBuildResults
 	}
 
 	opts.dirOutputsInNodes = yaConf["dir_outputs_in_nodes"] == true
@@ -189,9 +166,6 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 	for _, size := range opts.sizes {
 		opts.sizeIDs = append(opts.sizeIDs, internStr(size))
 	}
-	if len(opts.sizeIDs) == 0 && mf.runTests != 0 {
-		opts.sizeIDs = []STR{strSmall, strMedium, strLarge}[:min(mf.runTests, 3)]
-	}
 
 	return opts
 }
@@ -257,8 +231,12 @@ func testContextLines(mf *MakeFlags) []string {
 		flags[k] = v
 	}
 
-	for k, v := range mf.globalFlags {
+	for k, v := range mf.dflags {
 		flags[k] = v
+	}
+
+	if mf.runTests > 0 {
+		flags["TESTS_REQUESTED"] = "yes"
 	}
 
 	allowed := map[string]string{}
@@ -570,10 +548,6 @@ func (ctx *GenCtx) testContext() NodeRef {
 }
 
 func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
-	if ctx.tests.stripIdleBuildResults && !ctx.testSuiteSelected(s) {
-		return
-	}
-
 	var execDirs []string
 
 	python := s.testType == strPytest || s.testType == strPy3test || s.testType == strExectest
@@ -596,9 +570,8 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 		s.dependencyProjects = append(s.dependencyProjects, dep.source())
 
 		published := !ctx.targetDirs[dep]
-		closure := ctx.testBuildDependencies(dep)
 
-		for _, dependency := range closure.artifacts {
+		for _, dependency := range ctx.runtimeTestDependencies(dep) {
 			instance, res := dependency.instance, dependency.result
 			output := testDependencyOutput(res)
 			reg := ctx.scannerFor(instance).codegen
@@ -617,10 +590,11 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 			if s.testType == strExectest {
 				execDirs = append(execDirs, testExecDependencyDir(output.relString()))
 			}
-		}
 
-		if python {
-			s.pytestOutputDirs = append(s.pytestOutputDirs, closure.outputDirs...)
+			if python {
+				ctx.testWalkEpoch++
+				s.pytestOutputDirs = ctx.runtimeTestOutputDirs(dependency, s.pytestOutputDirs)
+			}
 		}
 	}
 
@@ -636,8 +610,7 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 }
 
 func (ctx *GenCtx) testSuiteSelected(s *TestSuite) bool {
-	return !s.skipped && ctx.tests.sizeRequested(s.size) && ctx.tests.typeFilter.matches(s.testType) &&
-		ctx.tests.tagFilter.matches(s.tags)
+	return !s.skipped && ctx.tests.sizeRequested(s.size) && ctx.tests.tagFilter.matches(s.tags)
 }
 
 func (ctx *GenCtx) emitTestSuite(s *TestSuite) []NodeRef {
@@ -1333,30 +1306,34 @@ func testRequirementsOf(entries []string) map[string]string {
 	return out
 }
 
-const testRecipeDelimiter = `"USE_RECIPE_DELIM"`
-
-func testRecipeValue(recipes []string) string {
+func testRecipes(recipes []string) string {
 	if len(recipes) == 0 {
 		return ""
 	}
 
-	return strings.TrimSpace(strings.Join(recipes, " "+testRecipeDelimiter+" ") + " " + testRecipeDelimiter)
-}
+	value := strings.TrimSpace(strings.Join(recipes, ` "USE_RECIPE_DELIM" `) + ` "USE_RECIPE_DELIM"`)
 
-func testRecipes(recipes []string) string {
-	return base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(testRecipeValue(recipes), testRecipeDelimiter, "\n")))
+	return base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(value, `"USE_RECIPE_DELIM"`, "\n")))
 }
 
 func testFlags(mf *MakeFlags) []string {
-	flags := maps.Clone(mf.tflags)
+	flags := map[string]string{}
+
+	copyStatsFlags(flags, mf.dflags)
+	copyStatsFlags(flags, mf.tflags)
+
+	if mf.runTests > 0 {
+		flags["TESTS_REQUESTED"] = "yes"
+	}
+
+	if enabled, present := os.LookupEnv("YA_TEST_DISABLE_FLAKE8_MIGRATIONS"); !present || envEnabled(enabled) {
+		flags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
+	}
 
 	if mf.sandboxing {
 		flags["SANDBOXING"] = "yes"
 		flags["FAKEID"] += "sandboxing"
 	}
-
-	// ya's test options overlay global flags on the target platform flags.
-	copyStatsFlags(flags, mf.globalFlags)
 
 	var result []string
 

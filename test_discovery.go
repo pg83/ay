@@ -8,23 +8,9 @@ import (
 func (e *EmitContext) genPeerModule(instance ModuleInstance) *ModuleEmitResult {
 	result := genModule(e.ctx, instance)
 
-	e.checkDirectPeer(result)
 	e.recordPeerModule(result)
 
 	return result
-}
-
-func (e *EmitContext) checkDirectPeer(result *ModuleEmitResult) {
-	if result == nil {
-		return
-	}
-
-	global := e.instance.Platform.peerPolicies
-	consumer, provider := e.d.peerPolicies, result.peerPolicies
-
-	if global.needsDirectPeerCheck(consumer, provider) && result.testProject != 0 && result.ModuleStmtName != 0 && !result.excluded && !result.missingMakefile {
-		global.checkDirectPeer(e.instance.Path.rel(), result.testProject.rel(), consumer, provider, e.ctx.onWarn)
-	}
 }
 
 func (e *EmitContext) recordPeerModule(result *ModuleEmitResult) {
@@ -152,7 +138,7 @@ func (ctx *GenCtx) prepareDiscoveredModuleTests(discovered []DiscoveredTargets) 
 	return prepared
 }
 
-func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) (required BitSet) {
+func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) {
 	if len(suites) == 0 {
 		return
 	}
@@ -176,19 +162,10 @@ func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) (required BitS
 			suite.deps = append(suite.deps, outputs[suite.projectPath.source()]...)
 		}
 
-		tests := ctx.emitTestSuite(suite)
-		for _, ref := range tests {
+		for _, ref := range ctx.emitTestSuite(suite) {
 			ctx.emit.result(ref)
 		}
-
-		if len(tests) != 0 && ctx.tests.stripIdleBuildResults {
-			for _, ref := range suite.deps {
-				required.add(uint32(ref))
-			}
-		}
 	}
-
-	return required
 }
 
 func (ctx *GenCtx) resolvedTestSuites(suites []*TestSuite) []*TestSuite {

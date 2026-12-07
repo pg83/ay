@@ -7,12 +7,28 @@ import (
 )
 
 var (
-	pbDescriptorImporterDirectives = quotedDirectives(pbDescriptorImporterHeaders)
-	pbRuntimeBaseVFS               = source(strings.TrimSuffix(pbRuntimeBase, "/"))
-	pbKV                           = KV{P: pkPB, PC: pcYellow}
-	cppProtoSpec                   = &ProtoSpec{kv: &pbKV, options: envCppProtoOpts, outputs: envCppProtoOuts}
-	protoFileParam                 = internStr("File")
+	protobufRuntimeDirectives                         = quotedDirectives(protobufRuntimeHeaders)
+	pbDescriptorImporterDirectives                    = quotedDirectives(pbDescriptorImporterHeaders)
+	pbRuntimeBaseVFS                                  = source(strings.TrimSuffix(pbRuntimeBase, "/"))
+	pbKV                                              = KV{P: pkPB, PC: pcYellow}
+	cppProtoSpec                                      = &ProtoSpec{kv: &pbKV, modulePlugins: true}
+	strContribLibsProtobufSrcGoogleProtobufPortDefInc = internV(pbRuntimeBase, "google/protobuf/port_def.inc")
 )
+
+var protobufRuntimeHeaders = []VFS{
+	source(pbRuntimeBase, "google/protobuf/arena.h"),
+	source(pbRuntimeBase, "google/protobuf/arenastring.h"),
+	source(pbRuntimeBase, "google/protobuf/extension_set.h"),
+	source(pbRuntimeBase, "google/protobuf/generated_message_reflection.h"),
+	source(pbRuntimeBase, "google/protobuf/generated_message_util.h"),
+	source(pbRuntimeBase, "google/protobuf/io/coded_stream.h"),
+	source(pbRuntimeBase, "google/protobuf/message.h"),
+	source(pbRuntimeBase, "google/protobuf/metadata_lite.h"),
+	source(pbRuntimeBase, "google/protobuf/port_def.inc"),
+	source(pbRuntimeBase, "google/protobuf/port_undef.inc"),
+	source(pbRuntimeBase, "google/protobuf/repeated_field.h"),
+	source(pbRuntimeBase, "google/protobuf/unknown_field_set.h"),
+}
 
 var pbDescriptorImporterHeaders = []VFS{
 	source(pbRuntimeBase, "google/protobuf/generated_message_bases.h"),
@@ -88,6 +104,28 @@ func protoInducedPbH(pm *IncludeParserManager, local, dst []IncludeDirective) []
 	return dst
 }
 
+func protoPluginHeaderOutput(out VFS) bool {
+	switch filepath.Ext(out.relString()) {
+	case ".h", ".hh", ".hpp", ".cuh", ".H", ".hxx", ".xh", ".ipp", ".ixx":
+		return true
+	}
+
+	return false
+}
+
+func protoPluginImportedIncludes(na *NodeArenas, out VFS, imports []IncludeDirective) ParsedIncludeSet {
+	if protoPluginHeaderOutput(out) {
+		return ParsedIncludeSet{parsedIncludesLocal: na.dirList(imports...)}
+	}
+
+	switch filepath.Ext(out.relString()) {
+	case ".cpp", ".cc", ".cxx", ".c", ".C", ".auxcpp":
+		return ParsedIncludeSet{parsedIncludesLocal: na.dirList(imports...)}
+	}
+
+	return ParsedIncludeSet{}
+}
+
 func protoOutputRel(outputRoot, rel string) string {
 	if pathIsClean(outputRoot) && pathIsClean(rel) {
 		return internV(outputRoot, "/", rel).string()
@@ -96,24 +134,66 @@ func protoOutputRel(outputRoot, rel string) string {
 	return filepath.ToSlash(filepath.Clean(outputRoot + "/" + rel))
 }
 
+func protoTransitiveHeadersEnabled(d *ModuleData) bool {
+	if d.setVars.has(strProtocTransitiveHeaders) {
+		return d.setVars.get(strProtocTransitiveHeaders) != strNo
+	}
+
+	if d.defaultVars != nil {
+		if v, ok := d.defaultVars[strProtocTransitiveHeaders]; ok {
+			return v != strNo
+		}
+	}
+
+	return true
+}
+
 type ProtoSpec struct {
-	kv         *KV
-	options    ENV
-	outputs    ENV
-	optsTail   []ANY
-	toolLDRef  NodeRef
-	toolBinary VFS
-	genHParsed []IncludeDirective
+	kv            *KV
+	modulePlugins bool
+	eventPlugins  bool
+	ccFirstOuts   bool
+	optsTail      []ANY
+	toolLDRef     NodeRef
+	toolBinary    VFS
+	genRefs       []NodeRef
+	genHParsed    []IncludeDirective
+	genCCExtras   []IncludeDirective
+}
+
+type ProtoPBConfig struct {
+	grpc       bool
+	cppOutRoot string
+}
+
+type PbModuleEmission struct {
+	protocLDRef           NodeRef
+	cppStyleguideLDRef    NodeRef
+	grpcCppLDRef          NodeRef
+	protocBinary          VFS
+	cppStyleguideBinary   VFS
+	grpcCppBinary         VFS
+	liteHeaders           bool
+	grpcOutputIndex       int
+	grpcOutputsBeforeBase bool
+	extraPlugins          []ResolvedCPPProtoPlugin
+	pbGenRefs             []NodeRef
+	grpcHRefs             []NodeRef
+	blocks                PbArgBlocks
+	pendingCommon         *protoPBCommon
 }
 
 type protoPBCommon struct {
-	emit           *EmitContext
-	blocks         PbArgBlocks
-	tools          []VFS
-	toolRefs       []NodeRef
-	inputs         []VFS
-	localIncludes  []IncludeDirective
-	outputIncludes []TypedInclude
+	emit                *EmitContext
+	cppStyleguideLDRef  NodeRef
+	protocLDRef         NodeRef
+	grpcCppLDRef        NodeRef
+	cppStyleguideBinary VFS
+	protocBinary        VFS
+	grpcCppBinary       VFS
+	grpc                bool
+	extraPlugins        []ResolvedCPPProtoPlugin
+	blocks              PbArgBlocks
 }
 
 type protoPBPending struct {
@@ -138,8 +218,12 @@ func (p *protoPBPending) emitPending() {
 		scope = c.emit.commandScope()
 	}
 
-	c.emit.emitPB(c, s.protoRel, s.protoSrc, c.emit.scanner.walkClosure(s.protoSrc, c.emit.d.scanCtx, scanDomainProto),
-		scope.protoIncludeArgs(c.emit.ctx.na), s.spec, s.outputs, s.pbRef)
+	c.emit.emitPB(
+		s.protoRel, s.protoSrc, c.cppStyleguideLDRef, c.protocLDRef,
+		c.grpcCppLDRef, c.cppStyleguideBinary, c.protocBinary, c.grpcCppBinary,
+		c.grpc, c.extraPlugins, c.emit.scanner.walkClosure(s.protoSrc, c.emit.d.scanCtx, scanDomainProto),
+		c.blocks, scope.protoIncludeArgs(c.emit.ctx.na), s.spec, s.outputs, s.pbRef,
+	)
 
 	p.common = c
 	p.scoped.rendered = p
@@ -151,328 +235,440 @@ func (p *protoPBPending) rebindScope(scope *CommandScope) {
 	ctx.emit.nodes.s[p.pbRef].Cmds[0].CmdArgs[pbIncludesChunk] = scope.protoIncludeArgs(ctx.na)
 }
 
-func (e *EmitContext) pbModuleEmission(spec *ProtoSpec) *protoPBCommon {
+func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbModuleEmission {
 	idx := 0
 
-	switch spec.options {
-	case envCppProtoOpts:
+	if spec.modulePlugins {
 		idx = 1
-	case envCppEvOpts:
+	} else if spec.eventPlugins {
 		idx = 2
 	}
 
-	if common := e.pbEmission[idx]; common != nil {
-		return common
+	if e.pbEmissionOk[idx] {
+		return &e.pbEmission[idx]
 	}
 
+	e.pbEmissionOk[idx] = true
+
+	pe := &e.pbEmission[idx]
 	ctx, d := e.ctx, e.d
-	na := ctx.na
-	protocRef, protoc := e.tool(argContribToolsProtoc)
-	styleguideRef, styleguide := e.tool(argContribToolsProtocPluginsCppStyleguide)
-	var toolScratch [8]VFS
-	var refScratch [8]NodeRef
-	tools := append(toolScratch[:0], styleguide, protoc)
-	refs := append(refScratch[:0], styleguideRef, protocRef)
+	headerEpilogue := d.moduleStmt.Name == tokProtoLibrary && !d.moduleStmt.Schema && e.instance.Platform.ProtoHeaderEpilogue
 
-	common := na.protoPBC.one()
-	*common = protoPBCommon{emit: e}
-	tail := spec.optsTail
-
-	if spec.toolBinary != 0 {
-		tools = append(tools, spec.toolBinary)
-		refs = append(refs, spec.toolLDRef)
+	*pe = PbModuleEmission{
+		liteHeaders:           !protoTransitiveHeadersEnabled(d),
+		grpcCppBinary:         pbGrpcCppVFS,
+		grpcOutputIndex:       d.grpcOutputIndex,
+		grpcOutputsBeforeBase: d.grpcOutputsBeforeBase || headerEpilogue,
 	}
 
-	env := d.cc.CompilerEnv
+	pe.protocLDRef, pe.protocBinary = e.tool(argContribToolsProtoc)
+	pe.cppStyleguideLDRef, pe.cppStyleguideBinary = e.tool(argContribToolsProtocPluginsCppStyleguide)
 
-	if spec.options != 0 {
-		if options := env.string(spec.options); options != "" {
-			conf := e.instance.Platform.conf
-			bind := commandBindings{
-				env: env, conf: conf, legacyCalls: true,
-				resolve: func(flags macroFlags, operand ANY) ANY {
-					if flags&modTool != 0 {
-						ref, binary := e.tool(internArgSTR(operand.relOrSelf()))
+	if cfg.grpc {
+		pe.grpcCppLDRef, pe.grpcCppBinary = e.tool(argContribToolsProtocPluginsGrpcCpp)
+	}
 
-						if !slices.Contains(tools, binary) {
-							tools = append(tools, binary)
-							refs = append(refs, ref)
-						}
+	if spec.modulePlugins || spec.eventPlugins {
+		pe.extraPlugins = make([]ResolvedCPPProtoPlugin, 0, len(d.cppProtoPlugins))
 
-						return binary.any()
-					}
-
-					file := e.resolveModuleSourceVFS(operand, d.srcDirs)
-					common.inputs = append(common.inputs, file)
-
-					return file.any()
-				},
-				effects: &commandEffects{
-					attribute: func(flags macroFlags, _, value ANY) ANY {
-						if flags&modOutputInclude != 0 && value != strEmpty.any() {
-							common.localIncludes = append(common.localIncludes, IncludeDirective{
-								kind: includeQuoted, outputInclude: true, target: includeTarget(value),
-							})
-						}
-						return value
-					},
-					inducedInclude: func(kind STR, value ANY) {
-						include := IncludeDirective{kind: includeQuoted, target: includeTarget(value)}
-						common.outputIncludes = append(common.outputIncludes, TypedInclude{Type: kind, Include: include})
-					},
-				},
+		for _, plugin := range d.cppProtoPlugins {
+			if spec.eventPlugins && !plugin.ApplyToEvents {
+				continue
 			}
 
-			var scratch [12]ANY
-			tail = na.anyList(bind.appendArgs(scratch[:0], conf.state.structuredTemplate(options))...)
+			ldRef, binary := e.tool(internArg(plugin.ToolPath))
+
+			plugin.OutputsBeforeBase = plugin.OutputsBeforeBase || headerEpilogue
+
+			pe.extraPlugins = append(pe.extraPlugins, ResolvedCPPProtoPlugin{
+				Spec:   plugin,
+				LDRef:  ldRef,
+				Binary: binary,
+			})
 		}
 	}
 
-	common.tools = na.vfsList(tools...)
-	common.toolRefs = na.refList(dedupRefs(refs)...)
-	common.inputs = na.vfsList(common.inputs...)
-	// The configured protoc command interpolates PROTO_NAMESPACE as text.
-	common.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, protoc, styleguide,
-		env.string(envProtoNamespace), env.is(envProtocTransitiveHeaders, strNo), d.protocFlags, tail)
+	na := ctx.na
+	refs := na.noderefs.alloc(3 + len(pe.extraPlugins))[:0]
+
+	refs = append(refs, pe.protocLDRef, pe.cppStyleguideLDRef)
+
+	if cfg.grpc {
+		refs = append(refs, pe.grpcCppLDRef)
+	}
+
+	for _, p := range pe.extraPlugins {
+		if len(p.Spec.OutputSuffixes) == 0 && p.LDRef != 0 {
+			refs = append(refs, p.LDRef)
+		}
+	}
+
+	for _, p := range pe.extraPlugins {
+		if len(p.Spec.OutputSuffixes) == 0 || p.LDRef == 0 {
+			continue
+		}
+
+		tool, ok := ctx.moduleByRef.get(p.LDRef)
+
+		if ok && len(tool.InducedDeps.bucket(parsedIncludesCpp)) != 0 {
+			refs = append(refs, p.LDRef)
+		}
+	}
+
+	for _, p := range pe.extraPlugins {
+		if len(p.Spec.OutputSuffixes) == 0 || p.LDRef == 0 {
+			continue
+		}
+
+		tool, ok := ctx.moduleByRef.get(p.LDRef)
+
+		if !ok || len(tool.InducedDeps.bucket(parsedIncludesCpp)) == 0 {
+			refs = append(refs, p.LDRef)
+		}
+	}
+
+	na.noderefs.commit(len(refs))
+	pe.pbGenRefs = refs[:len(refs):len(refs)]
+
+	if cfg.grpc {
+		pe.grpcHRefs = na.refList(pe.grpcCppLDRef)
+	}
+
+	pe.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, pe.protocBinary, pe.cppStyleguideBinary, pe.grpcCppBinary,
+		cfg.grpc, cfg.cppOutRoot, pe.liteHeaders,
+		d.protocFlags, pe.extraPlugins)
 
 	e.commandScope()
-	e.pbEmission[idx] = common
 
-	return common
+	pe.pendingCommon = na.protoPBC.one()
+	*pe.pendingCommon = protoPBCommon{
+		emit:               e,
+		cppStyleguideLDRef: pe.cppStyleguideLDRef, protocLDRef: pe.protocLDRef, grpcCppLDRef: pe.grpcCppLDRef,
+		cppStyleguideBinary: pe.cppStyleguideBinary, protocBinary: pe.protocBinary, grpcCppBinary: pe.grpcCppBinary,
+		grpc:         cfg.grpc,
+		extraPlugins: pe.extraPlugins, blocks: pe.blocks,
+	}
+
+	return pe
 }
 
-type protoOutput struct {
-	path  VFS
-	flags macroFlags
-}
-
-type protoOutputPlan struct {
-	templates []protoOutputTemplate
-	command   structuredCommand
-	ready     bool
-}
-
-type protoOutputTemplate struct {
-	suffix string
-	flags  macroFlags
-}
-
-func (s *ConfState) nativeProtoOutputTemplates(value STR) []protoOutputTemplate {
-	if outputs, ok := s.protoOutputTemplates[value]; ok {
-		return outputs
-	}
-
-	outputs := protoTemplatesFromCommand(s.structuredTemplate(value.string()))
-	if s.protoOutputTemplates == nil {
-		s.protoOutputTemplates = make(map[STR][]protoOutputTemplate)
-	}
-	s.protoOutputTemplates[value] = outputs
-
-	return outputs
-}
-
-func protoTemplatesFromCommand(command structuredCommand) []protoOutputTemplate {
-	const supported = modOutput | modNoRel | modHide | modNoAuto | modMain | modSuffix | modCutPath | modCutExt
-	const required = modOutput | modNoRel
-	var outputs []protoOutputTemplate
-	main := -1
-
-	for _, arg := range command {
-		if len(arg.terms) != 1 {
-			return nil
-		}
-
-		ref := arg.terms[0].ref
-		if ref == nil || ref.raw || ref.name != protoFileParam.string() || ref.flags&required != required ||
-			ref.flags&^supported != 0 || strings.ContainsAny(ref.suffix, "$\\/") {
-			return nil
-		}
-
-		if ref.flags&modMain != 0 && main < 0 {
-			main = len(outputs)
-		}
-		outputs = append(outputs, protoOutputTemplate{suffix: ref.suffix, flags: ref.flags})
-	}
-
-	if main > 0 {
-		output := outputs[main]
-		copy(outputs[1:main+1], outputs[:main])
-		outputs[0] = output
-	}
-
-	return outputs
-}
-
-func (e *EmitContext) protoOutputs(dst []protoOutput, rel STR, variable ENV) []protoOutput {
-	if variable == 0 {
-		return append(dst, protoOutput{path: build(rel.string(), ".pb.cc")}, protoOutput{path: build(rel.string(), ".pb.h")})
-	}
-
-	index := 0
-	if variable == envCppEvOuts {
-		index = 1
-	}
-
-	conf := e.instance.Platform.conf
-	env := Environment{s: &e.frame.ifEnv}
-	plan := &e.protoOutputPlans[index]
-
-	if !plan.ready {
-		value := env.str(variable)
-		plan.templates = conf.state.nativeProtoOutputTemplates(value)
-		if plan.templates == nil {
-			plan.command = conf.state.structuredTemplate(value.string())
-		}
-		plan.ready = true
-	}
-
-	if plan.templates == nil {
-		return append(dst, e.renderProtoOutputs(rel, env, plan)...)
-	}
-
-	path := rel.string()
-	stem := strings.TrimSuffix(path, filepath.Ext(path))
-	for _, template := range plan.templates {
-		base := path
-		if template.flags&modCutExt != 0 {
-			base = stem
-		}
-		dst = append(dst, protoOutput{path: build(base, template.suffix), flags: template.flags})
-	}
-
-	return dst
-}
-
-func (e *EmitContext) renderProtoOutputs(rel STR, env Environment, plan *protoOutputPlan) []protoOutput {
-	file := [1]ANY{rel.any()}
-	local := [1]confMacroBinding{{name: protoFileParam, values: file[:], bound: true}}
-	var outputs []protoOutput
-	main := -1
-
-	bind := commandBindings{
-		env: env, locals: local[:], conf: e.instance.Platform.conf,
-		legacyCalls: true, planning: true, discardArgs: true,
-		effects: &commandEffects{attribute: func(flags macroFlags, operand, value ANY) ANY {
-			name := value.string()
-			if flags&modOutput != 0 && flags&modTmp == 0 && name != "" {
-				var path VFS
-				if operand == file[0] && flags&modNoRel != 0 {
-					if slash := strings.LastIndexByte(rel.string(), '/'); slash >= 0 && flags&modCutPath != 0 {
-						name = rel.string()[:slash+1] + name
-					}
-					path = buildClean(name)
-				} else {
-					path = copyFileOutputVFS(e.instance.Path.relString(), name)
-				}
-
-				outputs = append(outputs, protoOutput{path: path, flags: flags})
-				if flags&modMain != 0 && main < 0 {
-					main = len(outputs) - 1
-				}
-			}
-			return value
-		}},
-	}
-
-	bind.appendArgs(nil, plan.command)
-
-	if main > 0 {
-		output := outputs[main]
-		copy(outputs[1:main+1], outputs[:main])
-		outputs[0] = output
-	}
-
-	return outputs
-}
-
-func (e *EmitContext) emitProtoPB(protoVFS VFS, spec *ProtoSpec) []VFS {
-	ctx := e.ctx
+func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleEmission, spec *ProtoSpec) []VFS {
+	ctx, d := e.ctx, e.d
 	na := ctx.na
-	common := e.pbModuleEmission(spec)
 	protoRel := e.protoSourceRel(protoVFS.any())
-	var outputScratch [8]protoOutput
-	declared := e.protoOutputs(outputScratch[:0], protoRel, spec.outputs)
+	protoRelPath := protoRel.string()
+	generatedProto := protoVFS.isBuild()
 
-	if len(declared) == 0 {
-		throwFmt("gen: %s: no outputs in the configured protoc command", protoRel.string())
+	var genProtoParsed []IncludeDirective
+
+	if generatedProto {
+		if info := e.codegen.use(protoVFS); info != nil {
+			genProtoParsed = info.parsedIncludes().bucket(parsedIncludesLocal)
+		}
 	}
-
-	outputs := na.vfs.alloc(len(declared))[:len(declared):len(declared)]
-
-	for i, out := range declared {
-		outputs[i] = out.path
-	}
-
-	na.vfs.commit(len(outputs))
 
 	pbRef := ctx.emit.reserve()
 	pending := na.protoPB.one()
 
 	*pending = protoPBPending{
-		common:   common,
+		common:   pe.pendingCommon,
 		protoRel: protoRel, protoSrc: protoVFS,
-		spec: spec, pbRef: pbRef, outputs: outputs,
+		spec: spec, pbRef: pbRef,
 	}
 
 	pbPE := e.pendingEmitter(pending)
-	pbH := build(strings.TrimSuffix(protoRel.string(), ".proto"), ".pb.h")
-	var parsed ParsedIncludeSet
+	protoBase := strings.TrimSuffix(protoRelPath, ".proto")
+	pbH := build(protoBase, ".pb.h")
+	pbCC := build(protoBase, ".pb.cc")
+	pbDepsH := build(protoBase, ".deps.pb.h")
+	grpcPbH := build(protoBase, ".grpc.pb.h")
+	grpcPbCC := build(protoBase, ".grpc.pb.cc")
+	needsGRPCParsed := cfg.grpc
 
-	if spec.genHParsed == nil {
-		var protoParsed []IncludeDirective
+	if !needsGRPCParsed {
+		for _, plugin := range d.cppProtoPlugins {
+			for _, suffix := range plugin.OutputSuffixes {
+				if suffix == ".grpc.pb.h" || suffix == ".grpc.pb.cc" {
+					needsGRPCParsed = true
 
-		if protoVFS.isBuild() {
-			if info := e.codegen.use(protoVFS); info != nil {
-				protoParsed = info.parsedIncludes().bucket(parsedIncludesLocal)
+					break
+				}
 			}
-		} else {
-			protoParsed = ctx.parsers.sourceParsedBuckets(protoVFS, nil).bucket(parsedIncludesLocal)
+
+			if needsGRPCParsed {
+				break
+			}
 		}
+	}
 
-		directImports := protoInducedPbH(ctx.parsers, protoParsed, e.dirScratch[:0])
-
-		if ext := e.d.cc.PbHCompanionExt; ext != "" {
-			directImports = appendPbHCompanions(directImports, directImports, ext)
-		}
-
-		e.dirScratch = directImports
-
-		// The proto parser publishes imported headers as h+cpp on the whole action.
-		imports := na.dirList(directImports...)
-		parsed = ParsedIncludeSet{
-			parsedIncludesLocal:  common.localIncludes,
-			parsedIncludesHeader: imports,
-			parsedIncludesCpp:    imports,
-		}
+	if spec.ccFirstOuts {
+		pending.outputs = na.vfsList(pbCC, pbH)
 	} else {
-		parsed = ParsedIncludeSet{parsedIncludesLocal: spec.genHParsed}
+		pending.outputs = assembleProtoCmdOutputs(na, protoBase, pbH, pbCC, pbDepsH, grpcPbCC, grpcPbH, pe, cfg.grpc)
 	}
 
-	for _, out := range outputs {
-		info := GeneratedFileSpec{
-			OutputPath:      out,
-			ProducerRef:     pbRef,
-			ProducerMainOut: outputs[0],
-			GeneratorRefs:   common.toolRefs,
-			ParsedIncludes:  parsed,
-			OnUse:           pbPE,
-			Scoped:          &pending.scoped,
-		}
+	protoParsed := genProtoParsed
 
-		if out == pbH {
-			info.PrimaryInput = protoVFS
-		}
-
-		e.register(info)
+	if !generatedProto {
+		protoParsed = ctx.parsers.sourceParsedBuckets(protoVFS, nil).bucket(parsedIncludesLocal)
 	}
 
-	e.completeProtoFileInputs(protoVFS, outputs, pbRef, common)
+	directImports := protoInducedPbH(ctx.parsers, protoParsed, e.dirScratch[:0])
 
+	e.dirScratch = directImports
+
+	if spec.genHParsed != nil {
+		genRefs := spec.genRefs
+
+		if len(pe.extraPlugins) != 0 {
+			genRefs = na.noderefs.alloc(len(spec.genRefs) + len(pe.extraPlugins))[:0]
+			genRefs = append(genRefs, spec.genRefs...)
+
+			for _, plugin := range pe.extraPlugins {
+				genRefs = append(genRefs, plugin.LDRef)
+			}
+
+			na.noderefs.commit(len(genRefs))
+			genRefs = genRefs[:len(genRefs):len(genRefs)]
+		}
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     pbH,
+			PrimaryInput:   protoVFS,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  genRefs,
+			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: spec.genHParsed},
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+
+		ccParsed := na.dirs.alloc(len(spec.genHParsed) + len(spec.genCCExtras))
+		cn := copy(ccParsed, spec.genHParsed)
+
+		cn += copy(ccParsed[cn:], spec.genCCExtras)
+		na.dirs.commit(cn)
+		ccParsed = ccParsed[:cn:cn]
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     pbCC,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  genRefs,
+			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: ccParsed},
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+
+		e.codegen.setMainOut(pbRef, pending.outputs)
+		e.completeProtoFileInputs(protoVFS, pending.outputs)
+
+		return e.protoCCOutputs(pending.outputs)
+	}
+
+	pbHImports := directImports
+
+	if ext := e.d.cc.PbHCompanionExt; ext != "" {
+		grown := appendPbHCompanions(directImports, directImports, ext)
+
+		pbHImports = grown
+		directImports = grown[:len(directImports):len(directImports)]
+		e.dirScratch = grown
+	}
+
+	pbHCompile := na.dirList(append(append([]IncludeDirective{}, pbHImports...), pbDescriptorImporterDirectives...)...)
+	pbCCRefCount := len(pe.pbGenRefs)
+
+	for _, plugin := range pe.extraPlugins {
+		if len(plugin.Spec.OutputSuffixes) == 0 || plugin.LDRef == 0 {
+			continue
+		}
+
+		tool, ok := ctx.moduleByRef.get(plugin.LDRef)
+
+		if !ok || len(tool.InducedDeps.bucket(parsedIncludesCpp)) == 0 {
+			pbCCRefCount--
+		}
+	}
+
+	pbGenRefs := pe.pbGenRefs
+	pbCCRefs := pe.pbGenRefs[:pbCCRefCount:pbCCRefCount]
+
+	e.register(GeneratedFileSpec{
+		OutputPath:    pbH,
+		PrimaryInput:  protoVFS,
+		ProducerRef:   pbRef,
+		GeneratorRefs: pbGenRefs,
+		ParsedIncludes: ParsedIncludeSet{
+			parsedIncludesHeader: pbHCompile[:len(pbHImports):len(pbHImports)],
+			parsedIncludesCpp:    pbHCompile,
+		},
+		OnUse:  pbPE,
+		Scoped: &pending.scoped,
+	})
+
+	for pluginIdx, plugin := range d.cppProtoPlugins {
+		if !plugin.isYaff() || len(plugin.OutputSuffixes) != 2 {
+			continue
+		}
+
+		var pluginRefs []NodeRef
+
+		if ref := pe.extraPlugins[pluginIdx].LDRef; ref != 0 {
+			pluginRefs = na.refList(ref)
+		}
+
+		yaffH := build(protoBase, plugin.OutputSuffixes[0])
+		yaffCC := build(protoBase, plugin.OutputSuffixes[1])
+		yaffParsed := ParsedIncludeSet{parsedIncludesLocal: na.dirList(IncludeDirective{kind: includeQuoted, target: includeTarget(pbH.rel().any())})}
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     yaffH,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  pluginRefs,
+			ParsedIncludes: yaffParsed,
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     yaffCC,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  pbGenRefs,
+			ParsedIncludes: yaffParsed,
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+	}
+
+	if pe.liteHeaders {
+		depsParsed := na.dirs.alloc(1 + len(directImports))[:0]
+
+		depsParsed = append(depsParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(pbH.rel().any())})
+		depsParsed = append(depsParsed, directImports...)
+		na.dirs.commit(len(depsParsed))
+		depsParsed = depsParsed[:len(depsParsed):len(depsParsed)]
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     pbDepsH,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  pbGenRefs,
+			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: depsParsed},
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+	}
+
+	pbCCParsed := pbHCompile
+
+	e.register(GeneratedFileSpec{
+		OutputPath:     pbCC,
+		ProducerRef:    pbRef,
+		GeneratorRefs:  pbCCRefs,
+		ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: pbCCParsed},
+		OnUse:          pbPE,
+		Scoped:         &pending.scoped,
+	})
+
+	var grpcCCParsed, grpcHParsed []IncludeDirective
+
+	if needsGRPCParsed {
+		grpcCCParsed = pbCCParsed
+
+		grpcHParsed = na.dirs.alloc(2 + len(directImports))[:0]
+		grpcHParsed = append(grpcHParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(pbH.rel().any())})
+		grpcHParsed = append(grpcHParsed, directImports...)
+		grpcHParsed = append(grpcHParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(strContribLibsProtobufSrcGoogleProtobufPortDefInc.any())})
+		na.dirs.commit(len(grpcHParsed))
+		grpcHParsed = grpcHParsed[:len(grpcHParsed):len(grpcHParsed)]
+	}
+
+	for _, plugin := range pe.extraPlugins {
+		if plugin.Spec.isYaff() || len(plugin.Spec.OutputSuffixes) == 0 {
+			continue
+		}
+
+		var pluginRefs []NodeRef
+
+		if plugin.LDRef != 0 {
+			pluginRefs = na.refList(plugin.LDRef)
+		}
+
+		for _, suffix := range plugin.Spec.OutputSuffixes {
+			out := build(protoBase, suffix)
+			parsed := protoPluginImportedIncludes(na, out, directImports)
+			outputRefs := pluginRefs
+
+			if protoPluginHeaderOutput(out) {
+				outputRefs = pbGenRefs
+			}
+
+			switch out {
+			case grpcPbCC:
+				parsed = ParsedIncludeSet{parsedIncludesLocal: grpcCCParsed}
+				outputRefs = pbCCRefs
+			case grpcPbH:
+				parsed = ParsedIncludeSet{parsedIncludesLocal: grpcHParsed}
+			}
+
+			e.register(GeneratedFileSpec{
+				OutputPath:     out,
+				ProducerRef:    pbRef,
+				GeneratorRefs:  outputRefs,
+				ParsedIncludes: parsed,
+				OnUse:          pbPE,
+				Scoped:         &pending.scoped,
+			})
+		}
+	}
+
+	if cfg.grpc {
+		e.register(GeneratedFileSpec{
+			OutputPath:     grpcPbCC,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  pbCCRefs,
+			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: grpcCCParsed},
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     grpcPbH,
+			ProducerRef:    pbRef,
+			GeneratorRefs:  pe.grpcHRefs,
+			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: grpcHParsed},
+			OnUse:          pbPE,
+			Scoped:         &pending.scoped,
+		})
+	}
+
+	e.codegen.setMainOut(pbRef, pending.outputs)
+	e.completeProtoFileInputs(protoVFS, pending.outputs)
+
+	return e.protoCCOutputs(pending.outputs)
+}
+
+func (e *EmitContext) completeProtoFileInputs(input VFS, outputs []VFS) {
+	for _, output := range outputs {
+		e.scanner.inheritInducedIncludes(output, nil, []VFS{input})
+	}
+
+	e.filePending = append(e.filePending, func() {
+		imports := e.scanner.walkClosure(input, e.d.scanCtx, scanDomainProto)
+		inherited := e.codegen.generatorRefsFor(imports)
+
+		for _, output := range outputs {
+			if info := e.codegen.lookup(output); info != nil {
+				info.GeneratorRefs = e.ctx.na.uniqueRefs(info.GeneratorRefs, inherited)
+			}
+		}
+	})
+}
+
+func (e *EmitContext) protoCCOutputs(outputs []VFS) []VFS {
 	orderedCC := e.orderedCC[:0]
 
-	for _, out := range declared {
-		if out.flags&modNoAuto == 0 && isCCSourceExt(out.path.relString()) {
-			orderedCC = append(orderedCC, out.path)
+	for _, out := range outputs {
+		if isCCSourceExt(out.relString()) {
+			orderedCC = append(orderedCC, out)
 		}
 	}
 
@@ -481,29 +677,17 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, spec *ProtoSpec) []VFS {
 	return orderedCC
 }
 
-func (e *EmitContext) completeProtoFileInputs(input VFS, outputs []VFS, producer NodeRef, common *protoPBCommon) {
-	if includes := e.scanner.inheritedInducedIncludes(common.outputIncludes, []VFS{input}); len(includes) != 0 {
-		for _, output := range outputs {
-			if info := e.codegen.lookup(output); info != nil && info.ProducerRef == producer {
-				e.codegen.setInducedIncludes(output, includes)
-			}
-		}
+func (e *EmitContext) cppProtoPB(src VFS, spec *ProtoSpec) []VFS {
+	d := e.d
+
+	cfg := ProtoPBConfig{
+		cppOutRoot: protoCPPOutRoot(d),
+		grpc:       d.grpc && spec.modulePlugins,
 	}
 
-	e.filePending = append(e.filePending, func() {
-		imports := e.scanner.walkClosure(input, e.d.scanCtx, scanDomainProto)
-		inherited := e.codegen.generatorRefsFor(imports)
-		if len(inherited) == 0 {
-			return
-		}
+	pe := e.pbModuleEmission(cfg, spec)
 
-		refs := e.ctx.na.uniqueRefs(common.toolRefs, inherited)
-		for _, output := range outputs {
-			if info := e.codegen.lookup(output); info != nil && info.ProducerRef == producer {
-				info.GeneratorRefs = refs
-			}
-		}
-	})
+	return e.emitProtoPB(src, cfg, pe, spec)
 }
 
 func appendPbHCompanions(dst []IncludeDirective, pbhImports []IncludeDirective, ext string) []IncludeDirective {
@@ -517,14 +701,7 @@ func appendPbHCompanions(dst []IncludeDirective, pbhImports []IncludeDirective, 
 }
 
 func (e *EmitContext) emitCppProtoFamilySource(meta SrcMeta, spec *ProtoSpec) {
-	source := e.sourceForEmission(meta)
-	var sources []VFS
-	if command := e.configuredProtoCommand(spec); command != 0 {
-		sources = e.emitConfiguredProto(source, command)
-	} else {
-		sources = e.emitProtoPB(source, spec)
-	}
-	for _, cc := range sources {
+	for _, cc := range e.cppProtoPB(e.sourceForEmission(meta), spec) {
 		child := meta
 
 		child.Source = cc.any()
@@ -533,103 +710,6 @@ func (e *EmitContext) emitCppProtoFamilySource(meta SrcMeta, spec *ProtoSpec) {
 	}
 
 	e.markProtoPendingAR()
-}
-
-var (
-	envProtoCommand         = internEnv("_PROTO_CMDLINE")
-	envCppProtoCommand      = internEnv("_CPP_PROTO_CMDLINE")
-	strProtoCommandIncludes = internStr("_PROTO__INCLUDE")
-)
-
-func (e *EmitContext) configuredProtoCommand(spec *ProtoSpec) STR {
-	if e.instance.configuredVariant == 0 || spec.options != envCppProtoOpts {
-		return 0
-	}
-	env := e.d.cc.CompilerEnv
-	command := env.str(envProtoCommand)
-	if command == env.str(envCppProtoCommand) || command == internStr("$_CPP_PROTO_CMDLINE") {
-		return 0
-	}
-	return command
-}
-
-func (e *EmitContext) emitConfiguredProto(source VFS, command STR) []VFS {
-	ctx, conf := e.ctx, e.instance.Platform.conf
-	na := ctx.na
-	var includeScratch [12]ANY
-	include := append(includeScratch[:0], bldRootDirVFS.any(), srcRootDirVFS.any())
-	for _, dir := range e.commandScope().protoInclude {
-		include = append(include, dir.any())
-	}
-	locals := [...]confMacroBinding{
-		nativeCommandLocal("SRC", []ANY{source.any()}),
-		{name: strProtoCommandIncludes, values: include, bound: true},
-	}
-	var outputIncludes []IncludeDirective
-	var outputScratch [8]protoOutput
-	declared := outputScratch[:0]
-	main := -1
-	bindings := commandBindings{
-		env: e.d.cc.CompilerEnv, locals: locals[:], moduleVars: locals[1:], legacyCalls: true,
-		effects: &commandEffects{attribute: func(flags macroFlags, operand, value ANY) ANY {
-			if flags&modOutput != 0 {
-				out := javaProtoOutputPath(e.instance.Path.relString(), flags, operand, value.string())
-				if flags&modTmp == 0 {
-					if flags&modMain != 0 && main < 0 {
-						main = len(declared)
-					}
-					declared = append(declared, protoOutput{path: out, flags: flags})
-				}
-				return out.any()
-			}
-			if flags&modOutputInclude != 0 {
-				output := copyFileOutputVFS(e.instance.Path.relString(), value.string())
-				outputIncludes = append(outputIncludes, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(output.any())})
-			}
-			return value
-		}},
-	}
-	bound := e.bindNativeCommand(conf.state.structuredTemplate(command.string()), bindings, KV{})
-	if len(declared) == 0 {
-		throwFmt("gen: %s: no outputs in the configured protoc command", source.relString())
-	}
-	if main > 0 {
-		first := declared[main]
-		copy(declared[1:main+1], declared[:main])
-		declared[0] = first
-	}
-	outputs := na.vfs.alloc(len(declared))[:len(declared):len(declared)]
-	for i, out := range declared {
-		outputs[i] = out.path
-	}
-	na.vfs.commit(len(outputs))
-
-	ref := ctx.emit.reserve()
-	tools := na.vfsList(bound.tools...)
-	toolRefs := na.refList(bound.toolRefs...)
-	roots := na.rootInputList(bound.inputs)
-	commandEnv := bound.commandEnv(na, envVarsVCS)
-	pending := e.pendingEmit(func() {
-		imports := e.scanner.walkClosure(source, e.d.scanCtx, scanDomainProto)
-		inputs := na.inputList(tools, append(roots, imports.bucketList()...)...)
-		node := Node{Platform: e.instance.Platform, Env: commandEnv,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(bound.args), Cwd: bound.cwd, Env: commandEnv}),
-			KV:   &bound.kv, Extra: nodeExtraKVExts(bound.extra), Outputs: outputs,
-			Inputs: inputs, ForeignDepRefs: toolRefs, Resources: na.strs.list(bound.resources...),
-		}
-		e.emitReservedNode(NodeSpec{Node: node, input: InputSpec{roots: inputs[1:]}}, ref)
-	})
-	parsed := ParsedIncludeSet{parsedIncludesLocal: na.dirs.list(outputIncludes...)}
-	sources := e.orderedCC[:0]
-	for _, out := range declared {
-		e.register(GeneratedFileSpec{OutputPath: out.path, ProducerRef: ref, ProducerMainOut: outputs[0],
-			GeneratorRefs: toolRefs, ParsedIncludes: parsed, OnUse: pending})
-		if out.flags&modNoAuto == 0 && isCCSourceExt(out.path.relString()) {
-			sources = append(sources, out.path)
-		}
-	}
-	e.orderedCC = sources[:0]
-	return sources
 }
 
 func (e *EmitContext) markProtoPendingAR() {
@@ -700,11 +780,25 @@ func (e *EmitContext) emitPyProtoLibraryResult(resources *ObjcopyEmitResult) *Pr
 	return result
 }
 
+type ResolvedCPPProtoPlugin struct {
+	Spec   CppProtoPlugin
+	LDRef  NodeRef
+	Binary VFS
+}
+
 func (e *EmitContext) emitPB(
-	common *protoPBCommon,
 	protoRel STR,
 	srcVFS VFS,
+	cppStyleguideLDRef NodeRef,
+	protocLDRef NodeRef,
+	grpcCppLDRef NodeRef,
+	cppStyleguideBinary VFS,
+	protocBinary VFS,
+	grpcCppBinary VFS,
+	grpc bool,
+	extraPlugins []ResolvedCPPProtoPlugin,
 	transitiveProtoImports Closure,
+	blocks PbArgBlocks,
 	includes []ANY,
 	spec *ProtoSpec,
 	outputs []VFS,
@@ -714,10 +808,13 @@ func (e *EmitContext) emitPB(
 	na := e.ctx.na
 	outsChunk := na.anyChunkVFS(outputs)
 	relChunk := na.anyList(protoRel.any())
-	blocks := common.blocks
-	chunks := na.chunks.alloc(7)[:0]
+	chunks := na.chunks.alloc(8)[:0]
 
 	chunks = append(chunks, blocks.head, outsChunk, blocks.midHead, includes, blocks.midTail, relChunk)
+
+	if len(spec.optsTail) > 0 {
+		chunks = append(chunks, spec.optsTail)
+	}
 
 	if len(blocks.tail) > 0 {
 		chunks = append(chunks, blocks.tail)
@@ -727,6 +824,54 @@ func (e *EmitContext) emitPB(
 
 	cmdArgs := ArgChunks(chunks[:len(chunks):len(chunks)])
 	env := envVarsVCS
+	inputs := na.vfs.alloc(5 + len(extraPlugins))[:0]
+
+	inputs = append(inputs, cppStyleguideBinary)
+
+	if grpc {
+		inputs = append(inputs, grpcCppBinary)
+	}
+
+	inputs = append(inputs, protocBinary)
+
+	if spec.toolBinary != 0 {
+		inputs = append(inputs, spec.toolBinary)
+	}
+
+	for _, plugin := range extraPlugins {
+		inputs = append(inputs, plugin.Binary)
+	}
+
+	toolEnd := len(inputs)
+
+	inputs = append(inputs, pbWrapperVFS)
+	inputs = append(inputs, srcVFS)
+	na.vfs.commit(len(inputs))
+
+	inputs = inputs[:len(inputs):len(inputs)]
+
+	foreignDepRefs := na.noderefs.alloc(4 + len(extraPlugins))[:0]
+
+	for _, r := range [3]NodeRef{cppStyleguideLDRef, grpcCppLDRef, protocLDRef} {
+		if r != 0 {
+			foreignDepRefs = append(foreignDepRefs, r)
+		}
+	}
+
+	if spec.toolLDRef != 0 {
+		foreignDepRefs = append(foreignDepRefs, spec.toolLDRef)
+	}
+
+	for _, plugin := range extraPlugins {
+		if plugin.LDRef != 0 {
+			foreignDepRefs = append(foreignDepRefs, plugin.LDRef)
+		}
+	}
+
+	foreignDepRefs = dedupRefs(foreignDepRefs)
+	na.noderefs.commit(len(foreignDepRefs))
+
+	foreignDepRefs = foreignDepRefs[:len(foreignDepRefs):len(foreignDepRefs)]
 
 	protocCwd := srcRootDirVFS
 
@@ -737,16 +882,12 @@ func (e *EmitContext) emitPB(
 	transitiveBuckets := transitiveProtoImports.bucketList()
 	pbInputChunks := na.inputs.alloc(4 + len(transitiveBuckets))[:0]
 
-	pbInputChunks = append(pbInputChunks, common.tools)
+	pbInputChunks = append(pbInputChunks, inputs[:toolEnd:toolEnd])
 
 	if srcVFS.isBuild() {
-		pbInputChunks = append(pbInputChunks, na.vfsList(pbWrapperVFS), na.vfsList(srcVFS))
+		pbInputChunks = append(pbInputChunks, inputs[toolEnd:toolEnd+1:toolEnd+1], inputs[toolEnd+1:])
 	} else {
-		pbInputChunks = append(pbInputChunks, na.vfsList(pbWrapperVFS, srcVFS))
-	}
-
-	if len(common.inputs) != 0 {
-		pbInputChunks = append(pbInputChunks, common.inputs)
+		pbInputChunks = append(pbInputChunks, inputs[toolEnd:])
 	}
 
 	pbInputChunks = append(pbInputChunks, transitiveBuckets...)
@@ -758,11 +899,52 @@ func (e *EmitContext) emitPB(
 			Env: env}),
 		Env: env, Inputs: pbInputChunks, Outputs: outputs,
 		KV:             spec.kv,
-		ForeignDepRefs: common.toolRefs,
+		ForeignDepRefs: foreignDepRefs,
 		Resources:      usesPython3}, input: InputSpec{roots: pbInputChunks[1:]},
 	}
 
 	e.emitReservedNode(node, id)
+}
+
+func assembleProtoCmdOutputs(na *NodeArenas, protoBase string, pbH, pbCC, pbDepsH, grpcPbCC, grpcPbH VFS, pe *PbModuleEmission, grpc bool) []VFS {
+	bound := 5
+
+	for _, plugin := range pe.extraPlugins {
+		bound += len(plugin.Spec.OutputSuffixes)
+	}
+
+	outputs := na.vfs.alloc(bound)[:0]
+
+	outputs = append(outputs, pbH)
+
+	appendPlugins := func(beforeBase bool) {
+		for i := 0; i <= len(pe.extraPlugins); i++ {
+			if grpc && i == pe.grpcOutputIndex && pe.grpcOutputsBeforeBase == beforeBase {
+				outputs = append(outputs, grpcPbCC, grpcPbH)
+			}
+
+			if i == len(pe.extraPlugins) || pe.extraPlugins[i].Spec.OutputsBeforeBase != beforeBase {
+				continue
+			}
+
+			for _, suffix := range pe.extraPlugins[i].Spec.OutputSuffixes {
+				outputs = append(outputs, build(protoBase, suffix))
+			}
+		}
+	}
+
+	appendPlugins(true)
+	outputs = append(outputs, pbCC)
+
+	if pe.liteHeaders {
+		outputs = append(outputs, pbDepsH)
+	}
+
+	appendPlugins(false)
+
+	na.vfs.commit(len(outputs))
+
+	return outputs[:len(outputs):len(outputs)]
 }
 
 func protoCPPOutRootID(d *ModuleData) STR {
@@ -862,20 +1044,26 @@ type PbArgBlocks struct {
 	tail    []ANY
 }
 
-func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary VFS,
-	namespace string, liteHeaders bool,
-	extraProtocFlags, tail []ANY) PbArgBlocks {
+func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary, grpcCppBinary VFS,
+	grpc bool, cppOutRoot string, liteHeaders bool,
+	extraProtocFlags []ANY, extraPlugins []ResolvedCPPProtoPlugin) PbArgBlocks {
 	head := na.anyList(
 		tc.Python3,
 		pbWrapperVFS.any(),
 		argOutputs.any(),
 	)
 
+	includeRoot := ""
+
+	if cppOutRoot != "" {
+		includeRoot = cppOutRoot
+	}
+
 	midHead := na.anyList(
 		arg2.any(),
 		protocBinary.any(),
-		internV("-I=./", namespace).any(),
-		internV("-I=$(S)/", namespace).any(),
+		internV("-I=./", includeRoot).any(),
+		internV("-I=$(S)/", includeRoot).any(),
 		argIB2.any(),
 		argIS3.any(),
 	)
@@ -886,26 +1074,58 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 		mid = append(mid,
 			argIB2.any(),
 			argISContribLibsProtobufSrc.any(),
-			internV("--cpp_out=proto_h=true:$(B)/", namespace).any(),
+			internV("--cpp_out=proto_h=true:$(B)/", cppOutRoot).any(),
 		)
 	} else {
 		mid = append(mid,
 			argIB2.any(),
 			argISContribLibsProtobufSrc.any(),
-			internV("--cpp_out=:$(B)/", namespace).any(),
+			internV("--cpp_out=:$(B)/", cppOutRoot).any(),
 		)
 	}
 
 	mid = appendAnyLists(mid, extraProtocFlags)
 
 	mid = append(mid,
-		internV("--cpp_styleguide_out=:$(B)/", namespace).any(),
+		internV("--cpp_styleguide_out=:$(B)/", cppOutRoot).any(),
 		internV("--plugin=protoc-gen-cpp_styleguide=", cppStyleguideBinary.prefix(), cppStyleguideBinary.relString()).any(),
 	)
 
 	na.anys.commit(len(mid))
 
 	mid = mid[:len(mid):len(mid)]
+
+	tailBound := 2
+
+	for _, plugin := range extraPlugins {
+		tailBound += 2 + strings.Count(plugin.Spec.ExtraOutFlag, ",") + 1
+	}
+
+	tail := na.anys.alloc(tailBound)[:0]
+
+	if grpc {
+		tail = append(tail,
+			internV("--plugin=protoc-gen-grpc_cpp=", grpcCppBinary.prefix(), grpcCppBinary.relString()).any(),
+			internV("--grpc_cpp_out=$(B)/", cppOutRoot).any(),
+		)
+	}
+
+	for _, plugin := range extraPlugins {
+		tail = append(tail,
+			internV("--plugin=protoc-gen-", plugin.Spec.Name, "=", plugin.Binary.prefix(), plugin.Binary.relString()).any(),
+			internV("--", plugin.Spec.Name, "_out=$(B)/", cppOutRoot).any(),
+		)
+
+		for _, piece := range strings.Split(plugin.Spec.ExtraOutFlag, ",") {
+			if piece == "" {
+				continue
+			}
+
+			tail = append(tail, internV("--", plugin.Spec.Name, "_opt=", piece).any())
+		}
+	}
+
+	na.anys.commit(len(tail))
 
 	return PbArgBlocks{head: head, midHead: midHead, midTail: mid, tail: tail[:len(tail):len(tail)]}
 }

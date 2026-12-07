@@ -16,16 +16,17 @@ var (
 )
 
 const (
-	testToolHostPath        = "$(TEST_TOOL_HOST)/test_tool"
-	testBuildRoot           = "$(B)"
-	testSourceRoot          = "$(S)"
-	testPythonBin           = "$(PYTHON)/python"
-	testGDBPath             = "$(GDB)/gdb/bin/gdb"
-	testYMakePython3        = "$(YMAKE_PYTHON3)/bin/python3"
-	testClangSymbolizerPath = "$(CLANG)/bin/llvm-symbolizer"
-	testClangCCPath         = "$(CLANG)/bin/clang"
-	testClangCXXPath        = "$(CLANG)/bin/clang++"
-	testAppendFileScriptRel = "build/scripts/append_file.py"
+	testToolHostPath          = "$(TEST_TOOL_HOST)/test_tool"
+	testBuildRoot             = "$(B)"
+	testSourceRoot            = "$(S)"
+	testPythonBin             = "$(PYTHON)/python"
+	testGDBPath               = "$(GDB)/gdb/bin/gdb"
+	testYMakePython3          = "$(YMAKE_PYTHON3)/bin/python3"
+	testClangSymbolizerPath   = "$(CLANG)/bin/llvm-symbolizer"
+	testClangCCPath           = "$(CLANG)/bin/clang"
+	testClangCXXPath          = "$(CLANG)/bin/clang++"
+	testClangFormatWrapperRel = "tools/cpp_style_checker/wrapper.py"
+	testAppendFileScriptRel   = "build/scripts/append_file.py"
 )
 
 func (e *EmitContext) testRunSuites(binary VFS, ref NodeRef, globals []ResourceDecl) []*TestSuite {
@@ -116,14 +117,17 @@ func (e *EmitContext) testRunSuites(binary VFS, ref NodeRef, globals []ResourceD
 func (e *EmitContext) importTestSuites(binary VFS, globals []ResourceDecl) []*TestSuite {
 	d := e.d
 
-	if !e.ctx.testMode || d.pythonImportCheck < pythonImportSuite {
+	if !e.ctx.testMode || !isPyProgramType(d.moduleStmt.Name) && !d.pythonSourceProgram || d.noCheckImportsDisabled {
+		return nil
+	}
+
+	if e.instance.Platform.ifEnv.bool(envCppAnalysisMode) {
 		return nil
 	}
 
 	s := &TestSuite{p: e.ctx.target, projectPath: e.instance.Path.rel(), name: strImportTest, testType: strImportTest, ciType: strTest, size: strSmall,
 		timeout: 60, runInputs: []VFS{e.instance.Path.rel().source()}, checkFiles: []VFS{binary}, globals: globals,
 		env: d.test.env, supportsTestParameters: true, smoothShutdown: []string{"SIGUSR2"}, importCheckEnv: true, noRetries: true, projectBuildDeps: true}
-	s.skipped = d.pythonImportCheck == pythonImportSkipped
 
 	skips := slices.Clone(d.noCheckImports)
 

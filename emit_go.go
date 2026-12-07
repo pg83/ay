@@ -1,7 +1,6 @@
 package main
 
 import (
-	"go/version"
 	"path"
 	"slices"
 	"strings"
@@ -16,27 +15,32 @@ var (
 	strGoAsmTool          = internV("$(B)/resources/", "GO_TOOLS", "/pkg/tool/linux_amd64/asm")
 	strGoCgoTool          = internV("$(B)/resources/", "GO_TOOLS", "/pkg/tool/linux_amd64/cgo")
 	strGoToolsPkgInclude  = internV("$(B)/resources/", "GO_TOOLS", "/pkg/include")
+	strGoYolintTool       = internV("$(B)/resources/", "YOLINT", "/yolint")
 	strGoToolScript       = internV("$(S)/", "build/scripts/go_tool.py")
 	strGoVcsInfoScript    = internV("$(S)/", "build/scripts/vcs_info.py")
 	strGoVcsJson          = bldVcsJson.any()
+	strGoMigrationsCfg    = internV("-migration.config=", "$(S)/", "build/rules/go/migrations.yaml")
+	strGoScopelintCfg     = internV("-scopelint.config=", "$(S)/", "build/rules/go/extended_lint.yaml")
+	strGoRiskyCfg         = internV("-riskyimports.config=", "$(S)/", "build/rules/go/risky_imports.yaml")
 	goToolCmdFlags        = goToolCmdFlagsChunk(false)
 	goToolCmdFlagsPic     = goToolCmdFlagsChunk(true)
 	goToolCmdPeers        = []STR{internStr("++peers")}
 	goToolCmdEnd          = []ANY{strYaEndCommandFile.any()}
 	goExeCmdExtld         = []ANY{internStr("++extld").any(), strClang.any(), internStr("++extldflags").any()}
+	goToolCmdVet          = goToolCmdVetChunk("source=/-S;build=/-B;tools=/-T")
+	goToolCmdVetRelative  = goToolCmdVetChunk("source=;build=;tools=")
 	goSymabisHead         = goSymabisHeadChunk("$(S)=>/-S;$(B)=>/-B;$(TOOL_ROOT)=>/-T")
 	goSymabisHeadRelative = goSymabisHeadChunk("$(S)=>;$(B)=>;$(TOOL_ROOT)=>")
-	envGoAsmFlagsValue    = internEnv("GO_ASM_FLAGS_VALUE")
 	strGoArcPrefix        = internStr(goArcPrefix)
-
-	goToolCmdSources         = goToolCmdSourceChunk("source=/-S;build=/-B;tools=/-T")
-	goToolCmdSourcesRelative = goToolCmdSourceChunk("source=;build=;tools=")
 )
 
 var goToolScriptInputsChunk = []VFS{
 	source("build/scripts/go_tool.py"),
 	buildScriptsProcessCommandFilesPy,
 	source("build/scripts/process_whole_archive_option.py"),
+	source("build/rules/go/migrations.yaml"),
+	source("build/rules/go/extended_lint.yaml"),
+	source("build/rules/go/risky_imports.yaml"),
 }
 
 var goToolCmdMid = []ANY{
@@ -69,6 +73,7 @@ var goSymabisDefs = []ANY{
 	strI.any(), strGoToolsPkgInclude.any(),
 	strD2.any(), internStr("GOOS_linux").any(),
 	strD2.any(), internStr("GOARCH_amd64").any(),
+	strP2.any(),
 }
 
 const (
@@ -79,8 +84,13 @@ const (
 	goVendorPrefix  = "vendor"
 )
 
-func goToolCmdSourceChunk(debugRootMap string) []ANY {
+func goToolCmdVetChunk(debugRootMap string) []ANY {
 	return []ANY{
+		strVet.any(), strGoYolintTool.any(),
+		strVetFlags.any(),
+		strGoMigrationsCfg.any(),
+		strGoScopelintCfg.any(),
+		strGoRiskyCfg.any(),
 		strDebugRootMap.any(), internStr(debugRootMap).any(),
 		strToolsRoot.any(), strToolRoot.any(),
 		strSrcs.any(),
@@ -93,6 +103,14 @@ func goSymabisHeadChunk(trimpath string) []ANY {
 		strTrimpath.any(),
 		internStr(trimpath).any(),
 	}
+}
+
+func (e *EmitContext) goToolCmdVetFor() []ANY {
+	if (Environment{s: &e.frame.ifEnv}).bool(envGoDebugPathRelative) {
+		return goToolCmdVetRelative
+	}
+
+	return goToolCmdVet
 }
 
 func (e *EmitContext) goSymabisHeadFor() []ANY {
@@ -230,16 +248,6 @@ func (g *GoStd) importPath(dir string) string {
 	return goArcPrefix + dir
 }
 
-// goPackageImportPath follows gobuild.py's get_import_path for symabis and cgo.
-func (e *EmitContext) goPackageImportPath() string {
-	dir := e.instance.Path.relString()
-	if goPackageName(dir, e.d) == "main" {
-		return "main"
-	}
-
-	return strings.TrimSuffix(e.instance.Platform.Go.importPath(dir), "/gotest")
-}
-
 type goImportKey struct {
 	std   *GoStd
 	imp   STR
@@ -289,7 +297,7 @@ func goImportPath(stdPrefix string, inStd, inCmd bool, imp string) string {
 	return goVendorPrefix + "/" + imp
 }
 
-func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData, env Environment) {
+func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) {
 	dir := instance.Path.relString()
 	dirID := instance.Path.rel()
 	std := instance.Platform.Go
@@ -423,9 +431,7 @@ func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData
 		goIncl = append(goIncl, goFakeIncludeVFS)
 	}
 
-	usesCgo := goModuleUsesCgoC(d)
-
-	if usesCgo {
+	if goModuleUsesCgoC(d) {
 		if forDir := d.setVars.get(strGO_TEST_IMPORT_PATH); d.moduleStmt.Name == tokGoTest && forDir != 0 {
 			d.addIncl = append(d.addIncl, source(forDir.string()))
 		}
@@ -435,11 +441,7 @@ func applyGoImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData
 
 	d.addIncl = append(goIncl, d.addIncl...)
 
-	if !usesCgo {
-		return
-	}
-
-	cgoFlags := configuredCompilerFlags(env.string(envCgoCFlagsValue), env)
+	cgoFlags := goCgoCFlags(d)
 
 	for i := range d.srcs {
 		meta := &d.srcs[i]
@@ -516,10 +518,6 @@ func (e *EmitContext) goInclSplitArgs() []ANY {
 	return block[:k:k]
 }
 
-func (e *EmitContext) goAsmFlags() []ANY {
-	return commandVariableArgs(Environment{s: &e.frame.ifEnv}, envGoAsmFlagsValue)
-}
-
 func (e *EmitContext) flushGoSrcs() {
 	if e.goRes == nil || len(e.goRes.AsmFiles) == 0 {
 		return
@@ -529,18 +527,16 @@ func (e *EmitContext) flushGoSrcs() {
 	na := ctx.na
 	dir := instance.Path.relString()
 	out := build(dir, "/gen.symabis")
-	asmFlags := e.goAsmFlags()
-	tail := na.anys.alloc(5 + len(asmFlags) + len(e.goRes.AsmFiles))
+	tail := na.anys.alloc(5 + len(e.goRes.AsmFiles))
 	nt := 0
 	push := func(x STR) { tail[nt] = x.any(); nt++ }
 
-	goVersion, _, _ := strings.Cut(instance.Platform.Go.Version, "beta")
-	if version.Compare("go"+goVersion, "go1.16") >= 0 {
-		push(strP2)
-		push(internStr(e.goPackageImportPath()))
+	push(internStr(instance.Platform.Go.importPath(dir)))
+
+	if instance.Platform.PIC {
+		push(strShared)
 	}
 
-	nt += copy(tail[nt:], asmFlags)
 	push(strGensymabis)
 	push(argDashO.str())
 
@@ -565,8 +561,6 @@ func (e *EmitContext) flushGoSrcs() {
 
 	e.goRes.SymabisRef = e.emitNode(node)
 	e.goRes.SymabisOut = out
-	// Go links resolve the epilogue output alongside other generated inputs.
-	e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: e.goRes.SymabisRef})
 }
 
 func (e *EmitContext) goAsmIncludeSrcs() []VFS {
@@ -801,40 +795,15 @@ func (e *EmitContext) goToolchainSboms() ([]NodeRef, []VFS) {
 }
 
 func (e *EmitContext) goToolCmdFlagsFor() []ANY {
-	flags, asmEnd := goToolCmdFlags, 1
 	if e.instance.Platform.PIC {
-		flags, asmEnd = goToolCmdFlagsPic, 2
+		return goToolCmdFlagsPic
 	}
 
-	asmFlags := e.goAsmFlags()
-	if slices.Equal(asmFlags, flags[1:asmEnd]) {
-		return flags
-	}
-
-	return e.ctx.na.anyConcat(flags[:1], asmFlags, flags[asmEnd:])
+	return goToolCmdFlags
 }
 
 func (e *EmitContext) goIncludedSrcs(goRes *GoSrcsResult) []VFS {
 	return e.goCgoClosure(goRes.AsmInclSrcs)
-}
-
-func (e *EmitContext) goSourceIncludeRoots(files []VFS) InputChunks {
-	// The package's BuildFrom edges carry includes from regular Go sources.
-	var roots []VFS
-
-	for _, file := range files {
-		if file.isSource() && len(e.scanner.parsers.sourceParsedWalkable(file, nil)) != 0 {
-			roots = append(roots, file)
-		}
-	}
-
-	if len(roots) == 0 {
-		return nil
-	}
-
-	na := e.ctx.na
-
-	return na.inputList(na.vfsList(roots...))
 }
 
 func (e *EmitContext) goCgoClosure(includedSrcs []VFS) []VFS {
@@ -1017,7 +986,6 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	dir := instance.Path.relString()
 	outName := programBinaryName(instance, d.moduleStmt)
 	outPath := build(dir, "/", outName, ".a")
-	vet := e.goVetCommand()
 	goRes := e.goRes
 
 	if goRes == nil {
@@ -1093,7 +1061,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 			deduper.add(p.strID())
 		}
 
-		for _, p := range vet.sourceInputs {
+		for _, p := range goToolScriptInputsChunk {
 			deduper.add(p.strID())
 		}
 
@@ -1132,7 +1100,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 		extraBuilds = extraBuildBlock[:len(extraBuildBlock):len(extraBuildBlock)]
 	})
 
-	inputs := na.inputList(ownSourceInputs, ownBuildInputs, vet.sourceInputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds)
+	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds)
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
 	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged)
 	ndep := 0
@@ -1157,20 +1125,20 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 			na.anyList(instance.Path.rel().build().any()),
 			goToolCmdMid,
 			na.anyList(outPath.any()),
-			vet.args,
+			e.goToolCmdVetFor(),
 			srcArgs,
 			e.goToolCmdFlagsFor(),
 			tail[:nt:nt],
 			goToolCmdEnd,
 		), Env: env}),
 		Env: env, Inputs: inputs, KV: &goKV,
-		Outputs:   vet.moduleOutputs(e, outPath, 0),
+		Outputs:   na.vfsList(outPath, build(dir, "/", outName, ".a.vet.out"), build(dir, "/", outName, ".a.vet.txt")),
 		DepRefs:   depBlock[:ndep],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, roots: e.goSourceIncludeRoots(goRes.GoFiles)},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
 	}
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSourceInputs)}})
-	vet.bindInputs(e, &node, na.inputList(ownBuildInputs, embedInputs))
+	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuildInputs, embedInputs))
 
 	ref := e.emitModuleNode(node, false)
 
@@ -1193,7 +1161,6 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 	}
 
 	outPath := build(dir, "/", outName)
-	vet := e.goVetCommand()
 	goRes := e.goRes
 
 	if goRes == nil {
@@ -1338,7 +1305,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		e.goIncludedSrcs(goRes),
 		cgoBuilds,
 		embedInputs,
-		vet.sourceInputs,
+		goToolScriptInputsChunk,
 		dllInputs,
 		peerGlobalPaths,
 		ctx.scripts[ldVcsInfoVFS.rel()],
@@ -1384,7 +1351,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		na.anyList(instance.Path.rel().build().any()),
 		goToolCmdMid,
 		na.anyList(outPath.any()),
-		vet.args,
+		e.goToolCmdVetFor(),
 		srcArgs,
 		e.goToolCmdFlagsFor(),
 		na.anyConcat(goExeCmdLinkFlags[:2], d.goLinkFlags, goExeCmdLinkFlags[2:]),
@@ -1411,20 +1378,22 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		sbomObjcopyCmd = Cmd{CmdArgs: na.chunkList(composeLDCmdSbomObjcopy(na, d.tc, sbomJSON, outPath)), Env: goVcsEnv}
 	}
 
-	var header VFS
+	outputs := na.vfsList(outPath, build(dir, "/", outName, ".vet.txt"))
+
 	var copyHeaderCmd Cmd
 
 	if isDll {
-		header = build(dir, "/", strings.TrimSuffix(outName, ".so"), ".h")
+		header := build(dir, "/", strings.TrimSuffix(outName, ".so"), ".h")
 
 		copyHeaderCmd = Cmd{CmdArgs: na.chunkList(na.anyList(d.tc.Python3, copyFsToolsVFS.any(), strFsToolsCopy.any(), build(dir, "/_cgo_export.h").any(), header.any())), Env: goVcsEnv}
+		outputs = na.vfsList(outPath, build(dir, "/", outName, ".vet.txt"), header)
 	}
 
 	node := NodeSpec{Node: Node{Platform: instance.Platform,
 		Env: env, Inputs: inputs, KV: kv,
-		Outputs:   vet.moduleOutputs(e, outPath, header),
+		Outputs:   outputs,
 		DepRefs:   deps[:k:k],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, roots: e.goSourceIncludeRoots(goRes.GoFiles)},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
 	}
 
 	if !isTest {
@@ -1458,7 +1427,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 	node.Cmds = cmds[:kc:kc]
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSources)}})
-	vet.bindInputs(e, &node, na.inputList(ownBuilds, embedInputs))
+	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuilds, embedInputs))
 
 	return e.emitModuleNode(node, true), outPath
 }

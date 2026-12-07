@@ -3,7 +3,6 @@ package main
 func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 	if jm.unit.kind != juContrib {
 		add := func(res *ModuleEmitResult) {
-			// These producers were registered in the peer's configured scope.
 			if res.SbomComponentRef != nil {
 				b.input(*res.SbomComponentPath)
 				b.deps = append(b.deps, *res.SbomComponentRef)
@@ -21,20 +20,18 @@ func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 			add(peer.res)
 		}
 
-		for _, id := range b.ctx.javaManagedOf(jm).mods {
-			module := b.ctx.jc.byID[id]
+		for entry := range b.ctx.javaManagedPeersClosure(jm) {
+			if entry.java != nil {
+				entry.java.eachUnmanageable(func(peer javaForeignPeer) {
+					if output := moduleOutputPath(peer.res); output != 0 {
+						b.modulePeers = append(b.modulePeers, output)
+					}
 
-			module.eachUnmanageable(func(peer javaForeignPeer) {
-				if output := moduleOutputPath(peer.res); output != 0 {
-					b.modulePeers = append(b.modulePeers, output)
-				}
-
-				// A managed peer always supplies its jar. Its included
-				// toolchain metadata crosses the edge only with PASS_PEERS.
-				if module.passPeers {
 					add(peer.res)
-				}
-			})
+				})
+			} else {
+				add(entry.foreign)
+			}
 		}
 	}
 
