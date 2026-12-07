@@ -172,6 +172,53 @@ class JavaDependenciesTest(MakeTest):
                 self.node(graph, "smoke/test-results/py3test/meta.json")
                 self.assertEqual(commons_jars(graph["graph"]), set())
 
+    def check_filtered_java_depends(self, cases):
+        self.write("ya.make", "RECURSE(filtered smoke)\n")
+        self.write("filtered/ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nSIZE(MEDIUM)\nDEPENDS({PROJECT}/app)\nEND()\n")
+        self.write("smoke/ya.make", "PY3TEST()\nTEST_SRCS(test_answer.py)\nEND()\n")
+        for suite in ("filtered", "smoke"):
+            self.write(f"{suite}/test_answer.py", "def test_answer(): assert True\n")
+        self.write("app/ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nUBERJAR()\nJAVA_SRCS(Main.java)\n"
+                   f"PEERDIR({PROJECT}/lib {COMMONS}/3.12.0)\nEND()\n")
+        self.write("app/Main.java", "public class Main { public static void main(String[] args) {} }\n")
+        self.write("lib/ya.make", f"JAVA_CONTRIB(lib)\nLOCAL_JAR(lib.jar)\nPEERDIR({COMMONS}/3.10)\nEND()\n")
+        (self.project / "lib/lib.jar").write_bytes(b"PK\x05\x06" + bytes(18))
+
+        conf = (self.root / "ya.conf").read_text()
+        expected = {f"$(B)/{COMMONS}/3.12.0/commons-lang3-3.12.0{suffix}.jar" for suffix in ("", "-sources")}
+        flags = ("-t", "-k", "-DADD_PEERDIRS_GEN_TESTS=yes", "--target-platform=default-linux-x86_64",
+                 "--dist", "--cache-tests", "--output-only-tests", "--add-modules-to-results", "--test-size=small")
+        for config, env, args, keep in cases:
+            with self.subTest(config=config, env=env, args=args):
+                self.write_tree("ya.conf", f"strip_idle_build_results = {config}\n" + conf)
+                graph = self.graph(*flags, *args, env=env)
+                self.node(graph, "smoke/test-results/py3test/meta.json")
+                outputs = {output for node in graph["graph"] for output in node["outputs"]}
+                self.assertNotIn(f"$(B)/{PROJECT}/filtered/test-results/py3test/meta.json", outputs)
+                jars = {output for output in outputs if output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")}
+                self.assertEqual(jars, expected if keep else set())
+
+    def test_filtered_java_depends_uses_config_and_environment_precedence(self):
+        self.check_filtered_java_depends((
+            ("false", {}, (), True),
+            ("true", {}, (), False),
+            ("false", {"YA_STRIP_IDLE_BUILD_RESULTS": "1"}, (), False),
+            ("false", {"YA_STRIP_IDLE_BUILD_RESULTS": "T"}, (), False),
+            ("true", {"YA_STRIP_IDLE_BUILD_RESULTS": " true"}, (), True),
+        ))
+
+    def test_filtered_java_depends_uses_last_cli_option(self):
+        on = {"YA_STRIP_IDLE_BUILD_RESULTS": "1"}
+        off = {"YA_STRIP_IDLE_BUILD_RESULTS": "0"}
+        self.check_filtered_java_depends((
+            ("true", on, ("--build-all",), True),
+            ("true", on, ("-b",), True),
+            ("true", on, ("--no-strip-idle-build-results",), True),
+            ("false", off, ("--strip-idle-build-results",), False),
+            ("true", on, ("--strip-idle-build-results", "--build-all"), True),
+            ("false", off, ("--build-all", "--strip-idle-build-results"), False),
+        ))
+
     def test_java_depends_keeps_native_peers_of_selected_libraries(self):
         self.write("ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nDEPENDS({PROJECT}/root)\nEND()\n")
         self.write("test_answer.py", "def test_answer(): assert True\n")
