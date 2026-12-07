@@ -7,7 +7,6 @@ import (
 )
 
 const (
-	closureAllocHint  = 1 << 13
 	resolveNoRank     = int(^uint(0) >> 1)
 	searchTierHotMask = 1<<15 - 1
 )
@@ -85,7 +84,6 @@ type IncludeScanner struct {
 	sysincl        *SysinclCtx
 	parsers        *IncludeParserManager
 	buckets        *BucketCache
-	closureScratch []VFS
 	searchTierFlat *IntMap[VFS]
 	searchTierSeen BitSet
 	searchTierHot  [searchTierHotMask + 1]searchTierHotEntry
@@ -169,6 +167,10 @@ func (s *IncludeScanner) cachedChildren(v VFS) ([]VFS, bool) {
 }
 
 func (s *IncludeScanner) putChildren(v VFS, children []VFS, diagnostics []IncludeDiagnostic) ScannedChildren {
+	// TYMake::SortAllEdges orders resolved sibling file edges by target
+	// name before JSON visitation. Parsed directives retain their order.
+	slices.SortFunc(children, vfsCompare)
+
 	entry := ScannedChildren{Paths: children}
 
 	if len(diagnostics) > 0 {
@@ -253,6 +255,7 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 
 	if len(paths) != len(entry.Paths) {
 		entry.Paths = s.childArena.list(paths...)
+		slices.SortFunc(entry.Paths, vfsCompare)
 		entry.Deferred = true
 		s.codegen.files.put1(file, entry)
 	}
@@ -261,12 +264,6 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 	dedupers.put(seen)
 
 	return entry
-}
-
-func (s *IncludeScanner) hasOwnDiagnostics(v VFS) bool {
-	entry, _ := s.codegen.files.get1(v)
-
-	return entry.Diagnostics != nil
 }
 
 func (s *IncludeScanner) reportDiagnostics(diagnostics *IncludeDiagnostics) {
@@ -316,7 +313,6 @@ func newIncludeScannerWith(parsers *IncludeParserManager, sysincl *SysinclCtx, o
 		onWarn:  onWarn,
 
 		buckets:        buckets,
-		closureScratch: make([]VFS, closureAllocHint),
 		childArena:     newBumpAllocator[VFS](),
 		searchTierFlat: newIntMap[VFS](1 << 16),
 	}
@@ -795,19 +791,18 @@ func (sc *ScanCtx) forEachResolvedChildID(abs VFS, fn func(VFS)) {
 	}
 }
 
-func (sc *ScanCtx) dfs(abs VFS) {
+func (sc *ScanCtx) dfs(abs VFS) bool {
 	s := sc.scanner
+
+	if s.dfsActive.has(uint32(abs)) {
+		return false
+	}
+
 	previousParser, previousConfig := sc.parser, sc.cfg
 
 	sc.setFileParser(abs)
 
 	defer func() { sc.parser, sc.cfg = previousParser, previousConfig }()
-
-	if s.dfsActive.has(uint32(abs)) {
-		sc.tjc.runSCC(sc, abs)
-
-		return
-	}
 
 	s.dfsActive.add(uint32(abs))
 
@@ -823,7 +818,11 @@ func (sc *ScanCtx) dfs(abs VFS) {
 			continue
 		}
 
-		sc.ensureClosure(ch)
+		if _, cached := sc.cachedWindow(ch); !cached && !sc.dfs(ch) {
+			// A back edge can reach an interior vertex before the rest of
+			// its loop is known. Restart from the original visit root.
+			return false
+		}
 	}
 
 	opaque := sc.opaqueInputs(abs)
@@ -832,7 +831,7 @@ func (sc *ScanCtx) dfs(abs VFS) {
 		if len(children) == 0 {
 			s.putClosure(abs, Closure{self: abs, incomplete: incomplete, hasDiagnostics: hasDiagnostics})
 
-			return
+			return true
 		}
 
 		if len(children) == 1 && children[0].isSource() && children[0] != abs {
@@ -842,7 +841,7 @@ func (sc *ScanCtx) dfs(abs VFS) {
 					cl.incomplete = incomplete || child.incomplete
 					s.putClosure(abs, cl)
 
-					return
+					return true
 				}
 			}
 		}
@@ -870,11 +869,7 @@ func (sc *ScanCtx) dfs(abs VFS) {
 		hasDiagnostics = hasDiagnostics || cl.hasDiagnostics
 		incomplete = incomplete || cl.incomplete
 
-		s.buckets.spliceOne(&sc.tjc.closure, cl.self)
-
-		for _, bucket := range cl.bucketList() {
-			s.buckets.spliceBucket(&sc.tjc.closure, bucket)
-		}
+		sc.spliceClosure(cl)
 
 		if main := sc.opaqueMainOut(ch); main != 0 {
 			s.buckets.spliceOne(&sc.tjc.closure, main)
@@ -890,6 +885,17 @@ func (sc *ScanCtx) dfs(abs VFS) {
 	cl.hasDiagnostics = hasDiagnostics
 	cl.incomplete = incomplete
 	s.putClosure(abs, cl)
+
+	return true
+}
+
+func (sc *ScanCtx) spliceClosure(cl Closure) {
+	buckets, seen := sc.scanner.buckets, &sc.tjc.closure
+
+	buckets.spliceOne(seen, cl.self)
+	for _, bucket := range cl.bucketList() {
+		buckets.spliceBucket(seen, bucket)
+	}
 }
 
 func (sc *ScanCtx) opaqueMainOut(v VFS) VFS {
@@ -922,18 +928,14 @@ func (sc *ScanCtx) mainOut(v VFS) VFS {
 	return info.ProducerMainOut
 }
 
-func (sc *ScanCtx) ensureClosure(abs VFS) {
-	if _, ok := sc.cachedWindow(abs); !ok {
-		sc.dfs(abs)
-	}
-}
-
 func (sc *ScanCtx) closureOf(abs VFS) Closure {
 	s := sc.scanner
 	cl, ok := sc.cachedWindow(abs)
 
 	if !ok {
-		sc.dfs(abs)
+		if !sc.dfs(abs) {
+			sc.tjc.runSCC(sc, abs)
+		}
 
 		cl, _ = s.closure(abs)
 	}
@@ -941,22 +943,10 @@ func (sc *ScanCtx) closureOf(abs VFS) Closure {
 	return cl
 }
 
-func (sc *ScanCtx) windowSubsumed(ch VFS) bool {
-	return sc.tjc.closure.has(ch)
-}
-
-func (sc *ScanCtx) forEachChild(v VFS, fn func(VFS)) {
-	sc.forEachResolvedChildID(v, fn)
-}
-
 func (sc *ScanCtx) opaqueInputs(v VFS) []VFS {
 	inputs, _ := sc.scanner.codegen.opaqueIncludes.get(v)
 
 	return inputs
-}
-
-func (sc *ScanCtx) hasOwnDiagnostics(v VFS) bool {
-	return sc.scanner.hasOwnDiagnostics(v)
 }
 
 func (sc *ScanCtx) cachedWindow(v VFS) (Closure, bool) {
@@ -973,35 +963,11 @@ func (sc *ScanCtx) cachedWindow(v VFS) (Closure, bool) {
 	return cl, ok && (!cl.incomplete || sc.initialOnly)
 }
 
-func (sc *ScanCtx) emitClosure(members []VFS, fill func(block []VFS) (int, bool)) {
+func (sc *ScanCtx) storeLoopClosure(members []VFS, cl Closure) {
 	s := sc.scanner
 
 	if !sc.readOnly {
 		s.codegen.shareInputLoop(members)
-	}
-
-	block := s.closureScratch
-	k, hasDiagnostics := fill(block)
-	cl := s.buckets.storeBuckets(block[0], block[1:k])
-
-	cl.hasDiagnostics = hasDiagnostics
-
-	if !sc.readOnly {
-		for _, u := range members {
-			entry, _ := s.codegen.files.get1(u)
-
-			cl.incomplete = cl.incomplete || entry.Deferred
-
-			for _, child := range entry.Paths {
-				if sc.tjc.scratch.onStackHas(child) {
-					continue
-				}
-
-				childClosure, _ := s.closure(child)
-
-				cl.incomplete = cl.incomplete || childClosure.incomplete
-			}
-		}
 	}
 
 	for _, u := range members {

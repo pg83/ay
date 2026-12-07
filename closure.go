@@ -52,13 +52,3 @@ func (cl Closure) collect(na *NodeArenas, keep func(VFS) bool) []VFS {
 
 	return out[:len(out):len(out)]
 }
-
-func (cl Closure) spliceInto(cs *IdSet, block []VFS, k int) int {
-	k = cs.spliceOne(cl.self, block, k)
-
-	for _, b := range cl.bucketList() {
-		k = cs.spliceNew(b, block, k)
-	}
-
-	return k
-}

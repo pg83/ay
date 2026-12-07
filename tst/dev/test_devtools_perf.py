@@ -1,4 +1,3 @@
-import re
 import signal
 import subprocess
 import tempfile
@@ -91,10 +90,8 @@ class PerfTest(unittest.TestCase):
         )
         throughput = [line for line in seen if "ns/elem" in line]
         self.assertEqual(len(throughput), 6)
-        self.assertTrue(all(
-            re.search(r"sink=0x(dadddeab41ad8dcf|4be8c9084985e2e8)\)$", line.rstrip())
-            for line in throughput
-        ))
+        for line, sink in zip(throughput, ["0xdadddeab41ad8dcf", "0x97ce2878aa2b8498"] * 3, strict=True):
+            self.assertRegex(line.rstrip(), rf"sink={sink}\)$")
 
 
 if __name__ == "__main__":

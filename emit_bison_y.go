@@ -78,14 +78,19 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 
 	pe := func() {
 		var views []Closure
+		inputCount := 2
 
 		if preprocessHeader {
+			inputCount++
+
 			for _, sk := range bisonCppSkeletonInputs {
-				views = append(views, scanner.walkClosure(sk, scanCtx, scanDomainCC))
+				view := scanner.walkClosure(sk, scanCtx, scanDomainCC)
+				views = append(views, view)
+				inputCount += len(view.bucketList())
 			}
 		}
 
-		inputs := na.inputs.alloc(3 + len(bisonCppSkeletonInputs)*closureBuckets)[:0]
+		inputs := na.inputs.alloc(inputCount)[:0]
 
 		dedupers.with(func(deduper *DeDuper) {
 			tools := na.vfsList(bldContribToolsBisonBison, bldContribToolsM4M4)

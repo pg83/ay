@@ -131,7 +131,7 @@ func cmdPerfBucketHash(_ GlobalFlags, args []string) int {
 			id := uint32(next() % (maxVal + 1))
 
 			elems = append(elems, VFS(id)<<1)
-			ident += mix64(uint64(id))
+			ident = mix64(ident ^ uint64(id))
 		}
 
 		h1, h2 := bucketHash(elems)
