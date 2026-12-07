@@ -173,6 +173,7 @@ func expandSourceInputTokens(args []ANY, env Environment, phase TokenExpansion) 
 
 type sourceTextAppend struct {
 	id     ENV
+	args   []ANY
 	ranges []SourceTextRange
 }
 
@@ -181,13 +182,9 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 		return nil
 	}
 
-	id := internEnvSTR(v.Args[0].str())
-
-	if strHasDollar(v.Args[0].str().any()) {
-		id = internEnv(expandStmtToken(v.Args[0].string(), env))
-	}
-
-	out := &sourceTextAppend{id: id, ranges: append([]SourceTextRange(nil), env.s.textInputs[id]...)}
+	name, _ := derefOne(v.Args[0], env)
+	id := internEnvSTR(name.str())
+	out := &sourceTextAppend{id: id, args: append(make([]ANY, 0, len(v.Args)), name), ranges: append([]SourceTextRange(nil), env.s.textInputs[id]...)}
 	offset := 0
 
 	if n := env.stringLen(id); n != 0 {
@@ -198,6 +195,7 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 
 	for _, arg := range v.Args[1:] {
 		if !strHasDollar(arg.str().any()) {
+			out.args = append(out.args, arg)
 			offset += len(arg.string()) + 1
 
 			continue
@@ -205,10 +203,22 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 
 		var track SourceTextTracker
 
-		value := expandTokenTrackedView(arg.string(), env, tokenExpandLazy, &track)
+		value := expandTokenTrackedView(arg.string(), env, tokenExpandLazyKeepRoots, &track)
+		if len(track.ranges) == 0 {
+			// SET_APPEND evaluates a make expression once. An escaped command
+			// reference belongs to the later command expansion, even in a
+			// module that has declared source file lists.
+			words, _ := derefList([]ANY{arg}, env)
+			out.args = append(out.args, words...)
+			for _, word := range words {
+				offset += len(word.string()) + 1
+			}
+			continue
+		}
 
 		for _, span := range appendSourceWordSpans(spanBuf[:0], value, unicode.IsSpace) {
 			size := span.End - span.Start
+			out.args = append(out.args, internAny(value[span.Start:span.End]))
 
 			if track.contains(span.Start, span.End) {
 				out.ranges = append(out.ranges, SourceTextRange{offset, offset + size})

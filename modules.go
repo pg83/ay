@@ -14,7 +14,7 @@ import (
 var (
 	dontExpandVars      = [...]ENV{envARCADIA_BUILD_ROOT, envARCADIA_ROOT, envBINDIR, envCURDIR, envPythonBin, envTestCaseRoot, envTestOutRoot, envTestSourceRoot, envTestWorkRoot}
 	pbRuntimeBaseString = pbRuntimeBaseVFS.string()
-	strExpandsToSelf    [tokenExpandRoots + 1]BitSet
+	strExpandsToSelf    [tokenExpandLazyKeepRoots + 1]BitSet
 	tokenSubstBufs      [2][2][]byte
 	listPreSufScratch   []byte
 	trackedSubstBufs    [2][2][]byte
@@ -50,6 +50,7 @@ const (
 	tokenExpandPathArguments
 	tokenExpandStatement
 	tokenExpandRoots
+	tokenExpandLazyKeepRoots
 )
 
 type TestMeta struct {
@@ -3434,7 +3435,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					} else if v.Name == tokCopyFile || v.Name == tokCopyFileWithContext {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
 					} else if v.Name == tokSetAppend && textAppend != nil {
-						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
+						expanded.Args = textAppend.args
 					} else if v.Name == tokSetAppend {
 						expanded.Args, _ = derefList(v.Args, env)
 					} else if v.Name != tokEnable && v.Name != tokDisable {
@@ -6106,6 +6107,9 @@ func (phase TokenExpansion) policies(track *SourceTextTracker) (deref, render su
 	switch phase {
 	case tokenExpandLazy:
 		return deref, render
+	case tokenExpandLazyKeepRoots:
+		deref.literal, render.literal = rootVar, rootVar
+		return deref, render
 	case tokenExpandArguments:
 		deref.reserved, render.reserved = keepDeferredVar, keepDeferredVar
 	case tokenExpandAssignment:
@@ -6251,6 +6255,10 @@ func expandSingleRef(text string, env Environment, phase TokenExpansion) ([]ANY,
 	}
 
 	switch phase {
+	case tokenExpandLazyKeepRoots:
+		if rootVar(name) {
+			return nil, false
+		}
 	case tokenExpandStatement:
 		if pathArgumentsReservedVar(name) {
 			return nil, false

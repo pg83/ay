@@ -3185,7 +3185,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance, peerTags STR) (result *
 
 	var ownSbomRef *NodeRef
 	var ownSbomPath *VFS
-	keepArchive := len(local.refs) > 0 || len(d.pchFiles) > 0 && !env.bool(envNeedAddFakeSrc)
+	// Like ymake's HasBuildFrom, only own archive members prevent an
+	// otherwise empty library from being marked fake. The link command
+	// binds any additional inputs after that decision.
+	keepArchive := len(local.refs) > 0 || d.confModule.isStaticLibrary() && !utilIsTrue(env.string(envNeedAddFakeSrc))
 
 	if isGoModuleType(d.moduleStmt.Name) {
 		if sbomActive(ctx, instance) && sbomQualifies(d) {
