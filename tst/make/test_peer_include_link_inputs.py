@@ -4,6 +4,47 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 class PeerIncludeLinkInputsTest(MakeTest):
+    def test_search_only_headers_do_not_retry_initially_missing_generated_includes(self):
+        project = self.project_name
+        self.write("shared/public.h", f"#include <{project}/generated/value.h>\n")
+        for directory in ("first", "later"):
+            peers = f"PEERDIR({project}/generated)\n" if directory == "later" else ""
+            self.write(f"{directory}/ya.make", f"""LIBRARY()
+{peers}SRCS(native.cpp ${{ARCADIA_ROOT}}/{project}/shared/public.h)
+END()
+""")
+            self.write(f"{directory}/native.cpp", f"int {directory}() {{ return 42; }}\n")
+        self.write("generated/ya.make", """LIBRARY()
+COPY_FILE(seed.h value.h)
+SRCS(native.cpp)
+END()
+""")
+        self.write("generated/seed.h", "#pragma once\n")
+        self.write("generated/native.cpp", f"#include <{project}/generated/value.h>\nint generated;\n")
+        self.write("tool/ya.make", f"""PY3_PROGRAM(tool)
+PY_SRCS(MAIN main.py)
+PEERDIR({project}/first {project}/later)
+END()
+""")
+        self.write("tool/main.py", "print(42)\n")
+        self.write("consumer/ya.make", f"""LIBRARY()
+RUN_PROGRAM({project}/tool STDOUT generated.cpp)
+END()
+""")
+        self.write("ya.make", "RECURSE(consumer)\n")
+
+        graph = self.graph("-k", "--target-platform=default-linux-x86_64")
+        link = self.node(graph, "tool/tool")
+        consumer = self.node(graph, "consumer/generated.cpp")
+        self.assertIn(link["uid"], consumer["deps"])
+        header = self.node(graph, "generated/value.h")
+        compiled = self.node(graph, "generated/native.cpp.pic.o")
+        self.assertIn(header["uid"], compiled["deps"])
+        self.assertEqual(
+            (header["outputs"][0] in link["inputs"], header["uid"] in link["deps"]),
+            (False, False),
+        )
+
     def write_peers(self):
         self.write("middle/ya.make", f"""\
 LIBRARY()
