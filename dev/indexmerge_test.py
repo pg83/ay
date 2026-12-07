@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from index_test import KIND_UNRESOLVED_LINK, MAGIC_UNRESOLVED_LINKS, MODE_SYMLINK, IndexedReader
+from index_test import KIND_UNRESOLVED_LINK, MAGIC, MAGIC_UNRESOLVED_LINKS, MODE_SYMLINK, IndexedReader
 
 INDEX = os.environ["AY_INDEX_BINARY"]
 INDEXMERGE = os.environ["AY_INDEXMERGE_BINARY"]
@@ -63,6 +63,98 @@ class IndexMergeTest(unittest.TestCase):
         reader = IndexedReader(merged)
         self.assertEqual(reader.tree(), union.tree())
         self.assertEqual(len(reader.data), len(b"1sharedx22yy"))
+
+    def test_links_resolve_across_slices_like_the_physical_union(self):
+        slices = [
+            [
+                ("file-link", "sym", "real/value"),
+                ("dir-link", "sym", "real"),
+                ("nested/relative", "sym", "../dir-link/value"),
+                ("nested/canonical-parent", "sym", "local-dir/../value"),
+                ("nested/local-dir", "sym", "../real/subdir"),
+                ("chain", "sym", "nested/relative"),
+                ("empty-link", "sym", "empty/"),
+            ],
+            [
+                ("real/value", "file", b"payload", 0o640),
+                ("real/subdir/item", "file", b"item"),
+                ("empty", "dir", None),
+            ],
+        ]
+        reference = IndexedReader(self.index(slices[0] + slices[1]))
+        inputs = [self.index(members) for members in slices]
+        for order in (inputs, inputs[::-1]):
+            with self.subTest(order=order):
+                result, merged = self.merge(*order)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reader = IndexedReader(merged)
+                self.assertEqual(reader.tree(), reference.tree())
+                self.assertEqual(reader.magic, MAGIC)
+                for alias, target in (
+                    ("file-link", "real/value"), ("dir-link", "real"),
+                    ("nested/relative", "real/value"), ("nested/canonical-parent", "real/value"),
+                    ("nested/local-dir", "real/subdir"), ("chain", "real/value"),
+                    ("empty-link", "empty"),
+                ):
+                    i = reader.lookup(alias)
+                    ref = reference.lookup(alias)
+                    self.assertEqual(reader.entries[i][2:4], reference.entries[ref][2:4])
+                    self.assertEqual(reader.link_text(i), reference.link_text(ref))
+                    self.assertEqual(reader.entries[i][4:], reader.entries[reader.lookup(target)][4:])
+                self.assertEqual(len(reader.data), len(reference.data))
+
+    def test_link_walk_follows_existing_aliases_before_parent_components(self):
+        first = [("link", "sym", "nested/already/../value")]
+        second = [
+            ("nested/already", "sym", "../real/subdir"),
+            ("nested/value", "file", b"wrong"),
+            ("real/subdir/item", "file", b"item"),
+            ("real/value", "file", b"right"),
+        ]
+        reference = IndexedReader(self.index(first + second))
+        inputs = self.index(first), self.index(second)
+        for order in (inputs, inputs[::-1]):
+            with self.subTest(order=order):
+                result, merged = self.merge(*order)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(IndexedReader(merged).tree(), reference.tree())
+
+    def test_missing_cyclic_and_outside_links_stay_unresolved(self):
+        first = [
+            ("missing", "sym", "absent"),
+            ("left", "sym", "right"),
+            ("self", "sym", "self"),
+            ("absolute", "sym", "/value"),
+            ("outside", "sym", "../value"),
+            ("file-as-dir", "sym", "value/"),
+            ("missing-component", "sym", "absent/../value"),
+            ("empty-text", "sym", ""),
+        ]
+        second = [("right", "sym", "left"), ("value", "file", b"value")]
+        reference = IndexedReader(self.index(first + second))
+        inputs = self.index(first), self.index(second)
+        for order in (inputs, inputs[::-1]):
+            with self.subTest(order=order):
+                result, merged = self.merge(*order)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reader = IndexedReader(merged)
+                self.assertEqual(reader.magic, MAGIC_UNRESOLVED_LINKS)
+                self.assertEqual(reader.tree(), reference.tree())
+                for name, kind, text in first + second:
+                    if kind == "sym":
+                        i = reader.lookup(name)
+                        self.assertEqual(reader.entries[i][2:], reference.entries[reference.lookup(name)][2:])
+                        self.assertEqual(reader.link_text(i), text.encode())
+
+    def test_unresolved_links_with_different_destinations_disagree(self):
+        first = self.index([("dir/link", "sym", "first")])
+        second = self.index([("dir/link", "sym", "second")])
+        resolved = self.index([("dir/link", "sym", "first"), ("dir/first", "file", b"target")])
+        for order in ((first, second), (second, first), (first, resolved, second), (resolved, second, first)):
+            with self.subTest(order=order):
+                result, _ = self.merge(*order)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("dir/link disagrees with an earlier input", result.stderr)
 
     def test_empty_directory_gains_children_from_another_input(self):
         first = self.index([("e", "dir", None), ("f", "dir", None), ("g/z", "file", b"z")])
