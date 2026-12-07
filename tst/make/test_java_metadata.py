@@ -53,6 +53,49 @@ class JavaMetadataTest(MakeTest):
         self.assertFalse(any(path.endswith(".component.sbom") for path in contrib["outputs"]))
         self.assertFalse(any(path.endswith(".component.sbom") for path in jar["inputs"]))
 
+    def test_java_launcher_inherits_toolchain_metadata_from_peers_that_pass_it(self):
+        for tool in ("compiler", "runtime"):
+            self.write(f"{tool}/ya.make", f"RESOURCES_LIBRARY()\nTOOLCHAIN({tool})\nVERSION(1)\nEND()\n")
+        self.write("library/ya.make", "JAVA_LIBRARY_NON_SPLIT(library)\nJDK_VERSION(17)\nEND()\n")
+        cases = (
+            ("bundled", 21, "UBERJAR()", f"PEERDIR({PROJECT}/library)", False),
+            ("isolated", 17, "DISABLE(PASS_PEERS)", "", False),
+            ("forwarding", 21, "UBERJAR()\nENABLE(PASS_PEERS)", "", True),
+        )
+        self.write("ya.make", "RECURSE(" + " ".join(case[0] for case in cases) + ")\n")
+        for name, jdk, policy, extra_peer, _ in cases:
+            self.write(f"{name}/ya.make", f"""JAVA_PROGRAM(answer)
+JDK_VERSION({jdk})
+WITH_JDK()
+{policy}
+{extra_peer}
+JAVA_RUNTIME_PEERDIR({PROJECT}/runtime)
+IF (MODULE_TAG == "JAR_COMPILATION")
+    PEERDIR({PROJECT}/compiler)
+ENDIF()
+END()
+""")
+        graph = self.graph("--build=release")
+        producers = {output: node["uid"] for node in graph["graph"] for output in node["outputs"]}
+        for name, jdk, _, extra_peer, forwarding in cases:
+            own_jdk = f"$(B)/build/platform/java/jdk/jdk{jdk}/toolchain.component.sbom"
+            library_jdk = "$(B)/build/platform/java/jdk/jdk17/toolchain.component.sbom"
+            compiler = f"$(B)/{PROJECT}/compiler/toolchain.component.sbom"
+            runtime = f"$(B)/{PROJECT}/runtime/toolchain.component.sbom"
+            with self.subTest(program=name):
+                compilation = self.node(graph, f"{name}/answer.jar")
+                launcher = self.node(graph, f"{name}/answer.run.cp.jar")
+                for node, expected in (
+                    (compilation, {own_jdk: True, compiler: True, runtime: False}),
+                    (launcher, {own_jdk: forwarding, compiler: forwarding, runtime: True}),
+                ):
+                    for component, present in expected.items():
+                        self.assertEqual(component in node["inputs"], present, (node["outputs"][0], component))
+                        self.assertEqual(producers[component] in node["deps"], present, (node["outputs"][0], component))
+                if extra_peer:
+                    self.assertIn(library_jdk, launcher["inputs"])
+                    self.assertIn(producers[library_jdk], launcher["deps"])
+
     def test_kotlin_sbom_toolchain(self):
         self.write("ya.make", "JAVA_LIBRARY(answer)\nJDK_VERSION(17)\nWITH_KOTLIN()\nJAVA_SRCS(Answer.kt)\nEND()\n")
         self.write("Answer.kt", "class Answer\n")
