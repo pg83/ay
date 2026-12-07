@@ -1,17 +1,15 @@
 import io
 import os
-import struct
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from index_test import MODE_SYMLINK, IndexedReader
+from index_test import KIND_UNRESOLVED_LINK, MAGIC_UNRESOLVED_LINKS, MODE_SYMLINK, IndexedReader
 
 INDEX = os.environ["AY_INDEX_BINARY"]
 INDEXMERGE = os.environ["AY_INDEXMERGE_BINARY"]
-MODE_LINK_TEXT = 1 << 17
 
 
 class IndexMergeTest(unittest.TestCase):
@@ -106,11 +104,30 @@ class IndexMergeTest(unittest.TestCase):
         reader = IndexedReader(merged)
         for name, target in (("dir-link", b"nested/empty"), ("file-link", b"two.txt")):
             with self.subTest(name=name):
-                offset, length, _, mode, _, _ = reader.entries[reader.lookup(name)]
-                self.assertTrue(mode & MODE_LINK_TEXT)
-                end = offset + length
-                size, = struct.unpack_from("<I", reader.names, end)
-                self.assertEqual(reader.names[end + 4:end + 4 + size], target)
+                self.assertEqual(reader.link_text(reader.lookup(name)), target)
+
+    def test_unresolved_links_survive_unless_an_input_has_a_resolved_entry(self):
+        first = self.index([
+            ("dangling", "sym", "missing"),
+            ("file-link", "sym", "file.txt"),
+            ("dir-link", "sym", "dir"),
+        ])
+        second = self.index([
+            ("file.txt", "file", b"file"),
+            ("file-link", "sym", "file.txt"),
+            ("dir/value.txt", "file", b"value"),
+            ("dir-link", "sym", "dir"),
+        ])
+        for inputs in ((first, second), (second, first)):
+            result, merged = self.merge(*inputs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reader = IndexedReader(merged)
+            self.assertEqual(reader.magic, MAGIC_UNRESOLVED_LINKS)
+            dangling = reader.lookup("dangling")
+            self.assertEqual(reader.entries[dangling][2], KIND_UNRESOLVED_LINK)
+            self.assertEqual(reader.link_text(dangling), b"missing")
+            self.assertEqual(reader.read("file-link"), b"file")
+            self.assertEqual(reader.read("dir-link/value.txt"), b"value")
 
     def test_placeholders_yield_to_contents(self):
         placeholder = self.index([("a/ya.make", "file", b""), ("a/empty", "file", b"")])

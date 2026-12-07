@@ -9,17 +9,20 @@ from pathlib import Path
 
 INDEX = os.environ["AY_INDEX_BINARY"]
 MAGIC = b"AYIDX\x00\x00\x01"
+MAGIC_UNRESOLVED_LINKS = b"AYIDX\x00\x00\x02"
 HEADER = 64
 ENTRY = struct.Struct("<IIIIQQ")
-KIND_FILE, KIND_DIR = 1, 2
+KIND_FILE, KIND_DIR, KIND_UNRESOLVED_LINK = 1, 2, 3
 MODE_SYMLINK = 1 << 16
+MODE_LINK_TEXT = 1 << 17
 ALIGN = 4096
 
 
 class IndexedReader:
     def __init__(self, path: Path):
         self.raw = path.read_bytes()
-        assert self.raw[:8] == MAGIC
+        self.magic = self.raw[:8]
+        assert self.magic in (MAGIC, MAGIC_UNRESOLVED_LINKS)
         count, names_offset, names_size, data_offset, data_size = struct.unpack_from("<QQQQQ", self.raw, 8)
         self.entries = [ENTRY.unpack_from(self.raw, HEADER + i * ENTRY.size) for i in range(count)]
         self.names = self.raw[names_offset:names_offset + names_size]
@@ -34,6 +37,13 @@ class IndexedReader:
         _, _, kind, _, first, count = self.entries[i]
         assert kind == KIND_DIR
         return {self.name(j): j for j in range(first, first + count)}
+
+    def link_text(self, i):
+        offset, length, _, mode, _, _ = self.entries[i]
+        assert mode & MODE_LINK_TEXT
+        end = offset + length
+        size, = struct.unpack_from("<I", self.names, end)
+        return self.names[end + 4:end + 4 + size]
 
     def lookup(self, path):
         i = 0
@@ -50,10 +60,11 @@ class IndexedReader:
         out = {}
         for name, j in self.children(i).items():
             path = prefix + name
-            if self.entries[j][2] == KIND_DIR:
+            kind = self.entries[j][2]
+            if kind == KIND_DIR:
                 out[path + "/"] = None
                 out.update(self.tree(j, path + "/"))
-            else:
+            elif kind != KIND_UNRESOLVED_LINK:
                 out[path] = self.read(path)
         return out
 
@@ -107,6 +118,14 @@ class IndexedTest(unittest.TestCase):
         })
         self.assertEqual(list(reader.children(0)), sorted(reader.children(0)))
         self.assertEqual(len(reader.data), len(b"aazzsecond"))
+        self.assertEqual(reader.magic, MAGIC_UNRESOLVED_LINKS)
+        for name, target in (("dangling", b"missing"), ("outside", b"../etc/passwd")):
+            with self.subTest(name=name):
+                i = reader.lookup(name)
+                _, _, kind, mode, a, b = reader.entries[i]
+                self.assertEqual((kind, a, b), (KIND_UNRESOLVED_LINK, 0, 0))
+                self.assertTrue(mode & MODE_SYMLINK)
+                self.assertEqual(reader.link_text(i), target)
 
     def test_modes_follow_unpacking(self):
         reader = self.pack([
@@ -114,6 +133,7 @@ class IndexedTest(unittest.TestCase):
             ("d/link", "sym", "secret"),
         ])
         reader_entries = {reader.name(i): reader.entries[i] for i in range(len(reader.entries))}
+        self.assertEqual(reader.magic, MAGIC)
         self.assertEqual(reader_entries["d"][3], 0o755)
         self.assertEqual(reader_entries["secret"][3], 0o000)
         self.assertTrue(reader_entries["link"][3] & MODE_SYMLINK)

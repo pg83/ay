@@ -22,17 +22,18 @@ const usage = `usage: index [--root-marker <file>] < archive.tar > slice.indexed
 `
 
 const (
-	header       = 64
-	entrySize    = 32
-	kindFileOut  = 1
-	kindDirOut   = 2
-	modeSymlink  = 1 << 16
-	modeLinkText = 1 << 17
-	align        = 4096
-	maxLinkDepth = 40
+	header                = 64
+	entrySize             = 32
+	kindFileOut           = 1
+	kindDirOut            = 2
+	kindUnresolvedLinkOut = 3
+	modeSymlink           = 1 << 16
+	modeLinkText          = 1 << 17
+	align                 = 4096
+	maxLinkDepth          = 40
+	magic                 = "AYIDX\x00\x00\x01"
+	magicUnresolvedLinks  = "AYIDX\x00\x00\x02"
 )
-
-var magic = []byte("AYIDX\x00\x00\x01")
 
 type kind int
 
@@ -265,7 +266,10 @@ func (t *tree) resolveLinks(n *node, p string) {
 			target := t.lookup(here, 0)
 
 			if target == nil || target.kind != kindFile && target.kind != kindDir {
-				n.remove(name)
+				// A symlink has a directory entry even without a target.
+				if child.kind == kindHardlink {
+					n.remove(name)
+				}
 
 				continue
 			}
@@ -440,6 +444,7 @@ func main() {
 	}
 
 	var names []byte
+	version := magic
 
 	entries := make([]byte, 0, len(order)*entrySize)
 
@@ -458,17 +463,21 @@ func main() {
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(offset))
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(s.name)))
 
-		if n.kind == kindDir {
-			entries = binary.LittleEndian.AppendUint32(entries, kindDirOut)
-			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.first))
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.count))
-		} else {
-			entries = binary.LittleEndian.AppendUint32(entries, kindFileOut)
-			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.offset))
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(n.size))
+		kind, a, b := uint32(kindFileOut), uint64(n.offset), uint64(n.size)
+
+		switch n.kind {
+		case kindDir:
+			kind, a, b = kindDirOut, uint64(n.first), uint64(n.count)
+		case kindSymlink:
+			// Older readers interpret any non-directory kind as a file.
+			version = magicUnresolvedLinks
+			kind, a, b = kindUnresolvedLinkOut, 0, 0
 		}
+
+		entries = binary.LittleEndian.AppendUint32(entries, kind)
+		entries = binary.LittleEndian.AppendUint32(entries, mode)
+		entries = binary.LittleEndian.AppendUint64(entries, a)
+		entries = binary.LittleEndian.AppendUint64(entries, b)
 	}
 
 	namesOffset := int64(header + len(entries))
@@ -476,7 +485,7 @@ func main() {
 
 	head := make([]byte, header)
 
-	copy(head, magic)
+	copy(head, version)
 	binary.LittleEndian.PutUint64(head[8:], uint64(len(order)))
 	binary.LittleEndian.PutUint64(head[16:], uint64(namesOffset))
 	binary.LittleEndian.PutUint64(head[24:], uint64(len(names)))

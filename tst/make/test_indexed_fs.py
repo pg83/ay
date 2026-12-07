@@ -226,7 +226,7 @@ class IndexedSourceErrorsTest(MakeTest):
                 indexed = self.work / f"invalid{index}.indexed"
                 if contents is not None:
                     indexed.write_bytes(contents)
-                result = subprocess.run([self.binary, "make", "-j0", "-G",
+                result = subprocess.run([self.binary, "make", "-j0", "--sandboxing", "-G",
                                          "--source-root", str(indexed), PROJECT],
                                         cwd=self.root, text=True, capture_output=True, timeout=30)
                 self.assertNotEqual(result.returncode, 0)
@@ -235,7 +235,7 @@ class IndexedSourceErrorsTest(MakeTest):
     def test_file_that_cannot_be_memory_mapped_is_not_an_indexed_archive(self):
         indexed = Path("/sys/kernel/uevent_seqnum")
         self.assertGreaterEqual(indexed.stat().st_size, 64)
-        result = subprocess.run([self.binary, "make", "-j0", "-G",
+        result = subprocess.run([self.binary, "make", "-j0", "--sandboxing", "-G",
                                  "--source-root", str(indexed), PROJECT],
                                 cwd=self.root, text=True, capture_output=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)

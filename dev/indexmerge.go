@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -13,22 +12,23 @@ import (
 )
 
 const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
-  the union of .indexed archives (dev/index.go): a path present in several
-  inputs must agree on kind, mode and size and is taken from the first one;
-  an empty file is a slice placeholder and yields to a non-empty one
+  combines .indexed archives (dev/index.go). Shared paths must agree on kind,
+  mode and size and are taken from the first input. Empty file placeholders
+  yield to non-empty files. Unresolved symlinks yield to resolved entries.
 `
 
 const (
-	header       = 64
-	entrySize    = 32
-	kindFile     = 1
-	kindDir      = 2
-	modeSymlink  = 1 << 16
-	modeLinkText = 1 << 17
-	align        = 4096
+	header               = 64
+	entrySize            = 32
+	kindFile             = 1
+	kindDir              = 2
+	kindUnresolvedLink   = 3
+	modeSymlink          = 1 << 16
+	modeLinkText         = 1 << 17
+	align                = 4096
+	magic                = "AYIDX\x00\x00\x01"
+	magicUnresolvedLinks = "AYIDX\x00\x00\x02"
 )
-
-var magic = []byte("AYIDX\x00\x00\x01")
 
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "indexmerge: "+format+"\n", args...)
@@ -78,7 +78,9 @@ func (in *input) load() {
 		return
 	}
 
-	if !bytes.Equal(head[:len(magic)], magic) {
+	switch string(head[:len(magic)]) {
+	case magic, magicUnresolvedLinks:
+	default:
 		in.err = fmt.Errorf("%s: not an indexed archive", in.path)
 
 		return
@@ -225,15 +227,28 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 		var link uint32
 
 		if c.mode&modeSymlink != 0 {
-			if text := in.links[k]; text != "" {
+			if text, ok := in.links[k]; ok {
 				m.links = append(m.links, text)
 				link = uint32(len(m.links))
 			}
 		}
 
-		if c.kind != kindDir {
-			have, ok := into.children[c.name]
+		have, ok := into.children[c.name]
 
+		if c.kind == kindUnresolvedLink {
+			if !ok {
+				into.children[c.name] = child{mode: c.mode, link: link}
+			}
+
+			continue
+		}
+
+		if ok && have.file == nil && have.dir == nil {
+			delete(into.children, c.name)
+			have, ok = child{}, false
+		}
+
+		if c.kind != kindDir {
 			switch {
 			case !ok || have.file != nil && have.file.size == 0 && c.b > 0:
 				if link == 0 && have.mode == c.mode {
@@ -260,8 +275,6 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 
 			continue
 		}
-
-		have, ok := into.children[c.name]
 
 		switch {
 		case !ok:
@@ -458,6 +471,7 @@ func main() {
 	}
 
 	var names []byte
+	version := magic
 
 	entries := make([]byte, 0, len(order)*entrySize)
 
@@ -474,17 +488,23 @@ func main() {
 			names = append(names, text...)
 		}
 
-		if s.c.dir != nil {
-			entries = binary.LittleEndian.AppendUint32(entries, kindDir)
-			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.first))
-			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.c.dir.count))
-		} else {
-			entries = binary.LittleEndian.AppendUint32(entries, kindFile)
-			entries = binary.LittleEndian.AppendUint32(entries, mode)
-			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.outOff)
-			entries = binary.LittleEndian.AppendUint64(entries, s.c.file.size)
+		var kind uint32
+		var a, b uint64
+
+		switch {
+		case s.c.dir != nil:
+			kind, a, b = kindDir, uint64(s.c.dir.first), uint64(s.c.dir.count)
+		case s.c.file != nil:
+			kind, a, b = kindFile, s.c.file.outOff, s.c.file.size
+		default:
+			version = magicUnresolvedLinks
+			kind = kindUnresolvedLink
 		}
+
+		entries = binary.LittleEndian.AppendUint32(entries, kind)
+		entries = binary.LittleEndian.AppendUint32(entries, mode)
+		entries = binary.LittleEndian.AppendUint64(entries, a)
+		entries = binary.LittleEndian.AppendUint64(entries, b)
 	}
 
 	namesOff := uint64(header + len(entries))
@@ -492,7 +512,7 @@ func main() {
 
 	head := make([]byte, header)
 
-	copy(head, magic)
+	copy(head, version)
 	binary.LittleEndian.PutUint64(head[8:], uint64(len(order)))
 	binary.LittleEndian.PutUint64(head[16:], namesOff)
 	binary.LittleEndian.PutUint64(head[24:], uint64(len(names)))
