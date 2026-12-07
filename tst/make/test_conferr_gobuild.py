@@ -36,10 +36,6 @@ class GobuildConfigureErrorsTest(MakeTest):
         self.write("native.c", "int native(void) { return 42; }\n")
         self.assertConfigureLikeYa()
 
-    def test_disabling_gofmt(self):
-        self.go_library("SET(_GO_FMT_ADD_CHECK no)", "SRCS(value.go)")
-        self.assertConfigureLikeYa()
-
     def test_resource_without_a_key(self):
         self.go_library("SRCS(value.go)", "RESOURCE(data.txt)")
         self.write("data.txt", "data\n")

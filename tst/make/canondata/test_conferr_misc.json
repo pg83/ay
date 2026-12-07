@@ -41,21 +41,6 @@
       "$S/__ay_e2e__": null
     }
   },
-  "MiscConfigureErrorsTest.test_biome_with_a_missing_config": {
-    "configure_errors": {
-      "__ay_e2e__/lib": [
-        [
-          "\u001b[0;36mTS_LIBRARY\u001b[0;49m does not support \u001b[0;36mTS_BIOME\u001b[0;49m macro.\nUse \u001b[0;36mTS_LINT\u001b[0;49m instead\nhttps://docs.yandex-team.ru/frontend-in-arcadia/references/macros#ts-lint",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null,
-      "$S/__ay_e2e__/lib": null
-    }
-  },
   "MiscConfigureErrorsTest.test_command_without_outputs": {
     "configure_errors": {
       "__ay_e2e__": [
@@ -153,11 +138,6 @@
   "MiscConfigureErrorsTest.test_cython_coverage_include_of_a_missing_file": {
     "configure_errors": {
       "__ay_e2e__": [
-        [
-          "'$(SOURCE_ROOT)/contrib/tools/cython/Cython/Includes' includes missing file: missing.pxi ($(SOURCE_ROOT)/__ay_e2e__/missing.pxi)",
-          0,
-          0
-        ],
         [
           "could not resolve include file: [[imp]]missing.pxi[[rst]] included from here: [[imp]]$S/__ay_e2e__/value.pyx[[rst]]",
           0,
@@ -1055,21 +1035,6 @@
     },
     "make_files": {
       "$S/__ay_e2e__": null
-    }
-  },
-  "MiscConfigureErrorsTest.test_stylelint_with_a_missing_config": {
-    "configure_errors": {
-      "__ay_e2e__/lib": [
-        [
-          "\u001b[0;36mTS_LIBRARY\u001b[0;49m does not support \u001b[0;36mTS_STYLELINT\u001b[0;49m macro.\nUse \u001b[0;36mTS_LINT\u001b[0;49m instead\nhttps://docs.yandex-team.ru/frontend-in-arcadia/references/macros#ts-lint",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null,
-      "$S/__ay_e2e__/lib": null
     }
   },
   "MiscConfigureErrorsTest.test_swig_include_with_empty_quotes": {

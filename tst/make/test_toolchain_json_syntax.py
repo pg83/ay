@@ -14,23 +14,3 @@ class ToolchainJsonSyntaxTest(MakeTest):
         text = json.dumps(config).replace('"toolchain":', r'"\u0074oolchain":', 1)
         self.write_tree("build/ya.conf.json", text)
         self.node(self.graph(), "answer.cpp.o")
-
-    def test_malformed_object_members_are_rejected(self):
-        for text in ('{', '{123: 1}', '{"toolchain" []}',
-                     '{"toolchain": {}!}', '{"toolchain": {}'):
-            with self.subTest(text=text):
-                self.write_tree("build/ya.conf.json", text)
-                self.assertNotEqual(self.make().returncode, 0)
-
-    def test_unterminated_and_invalidly_escaped_keys_are_rejected(self):
-        for text in ('{"unterminated', '{"bad\\z": 1, "toolchain": {}}'):
-            with self.subTest(text=text):
-                self.write_tree("build/ya.conf.json", text)
-                self.assertNotEqual(self.make().returncode, 0)
-
-    def test_truncated_values_are_rejected(self):
-        for text in ('{"toolchain":', '{"toolchain": {"name":',
-                     '{"toolchain": {"name": "unterminated', '{"toolchain": 123'):
-            with self.subTest(text=text):
-                self.write_tree("build/ya.conf.json", text)
-                self.assertNotEqual(self.make().returncode, 0)

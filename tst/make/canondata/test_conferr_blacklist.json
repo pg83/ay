@@ -17,7 +17,7 @@
     "configure_errors": {
       "At top level": [
         [
-          "Conflicting blacklist rule for normalized path [[alt1]]__ay_e2e__/banned[[rst]]: [[imp]]build/rules/autocheck.blacklist:5207[[rst]] declares inverse rule [[alt1]]!__ay_e2e__/banned[[rst]]; earlier declaration at [[imp]]build/rules/autocheck.blacklist:5206[[rst]] is positive rule [[alt1]]__ay_e2e__/banned[[rst]]. The blacklist file will not be applied.",
+          "Conflicting blacklist rule for normalized path [[alt1]]__ay_e2e__/banned[[rst]]: [[imp]]build/rules/autocheck.blacklist:5376[[rst]] declares inverse rule [[alt1]]!__ay_e2e__/banned[[rst]]; earlier declaration at [[imp]]build/rules/autocheck.blacklist:5375[[rst]] is positive rule [[alt1]]__ay_e2e__/banned[[rst]]. The blacklist file will not be applied.",
           0,
           0
         ]

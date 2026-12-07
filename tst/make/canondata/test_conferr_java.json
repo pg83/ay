@@ -229,7 +229,7 @@
     "configure_errors": {
       "__ay_e2e__": [
         [
-          "Invalid jdk version: 12. ('11', '17', '21', '22', '23', '24', '25', '26') are available",
+          "Invalid jdk version: 12. ('11', '17', '21', '22', '23', '24', '25', '26', '27') are available",
           0,
           0
         ]

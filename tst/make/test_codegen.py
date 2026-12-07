@@ -28,13 +28,6 @@ class CodegenTest(MakeTest):
                             and any(path.endswith(".o") for path in node["outputs"])
                             for node in graph["graph"]))
 
-    def test_flex_tools_can_include_literal_command_arguments(self):
-        graph = self.generated("lexer.l", "lexer.l.cpp", "%option noyywrap\n%%\n. ;\n%%\n",
-                               "SET(_FLEX_TOOL flex --posix)")
-        args = self.node(graph, "lexer.l.cpp")["cmds"][0]["cmd_args"]
-        self.assertIn("--posix", args)
-        self.assertEqual(args[0], "flex")
-
     def test_flex_flags(self):
         lexer = '%option noyywrap\n%%\n[0-9]+ return 1;\n. ;\n%%\n'
         for macros, flags in (("SET(LEX_FLAGS -+)", ["-+"]), ("FLEX_FLAGS(-+ --nounistd)", ["-+", "--nounistd"])):

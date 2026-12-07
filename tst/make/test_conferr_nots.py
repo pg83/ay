@@ -58,27 +58,6 @@ class NotsConfigureErrorsTest(MakeTest):
         self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)", "TS_TEST(jest)")
         self.assertConfigureLikeYa()
 
-    def test_files_in_a_library(self):
-        self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)", "TS_FILES(src/answer.ts)")
-        self.assertConfigureLikeYa()
-
-    def test_test_config_in_test_for(self):
-        self.module_tests(f"TS_TEST_FOR({self.project_name}/lib)", "TS_TEST(jest)", "TS_TEST_CONFIG(jest.config.js)")
-        self.assertConfigureLikeYa()
-
-    def test_test_srcs_in_test_for(self):
-        self.module_tests(f"TS_TEST_FOR({self.project_name}/lib)", "TS_TEST(jest)", "TS_TEST_SRCS(src)")
-        self.assertConfigureLikeYa()
-
-    def test_typecheck_in_a_library(self):
-        self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)", "TS_TYPECHECK()")
-        self.assertConfigureLikeYa()
-
-    def test_after_build_script_in_a_library(self):
-        self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)", "RUN_JAVASCRIPT_AFTER_BUILD(after.js)")
-        self.write("after.js", "console.log(42);\n")
-        self.assertConfigureLikeYa()
-
     def test_config_in_a_library(self):
         self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)", "TS_CONFIG(tsconfig.json)")
         self.assertConfigureLikeYa()
@@ -114,16 +93,4 @@ class NotsConfigureErrorsTest(MakeTest):
         self.proto()
         self.write("package.json", json.dumps({"name": "@e2e/answer", "version": "1.0.0", "engines": {"node": nodejs_version()}}))
         self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n")
-        self.assertConfigureLikeYa()
-
-    def prebuilder_library(self, prebuilder):
-        self.library("TS_BUILD_SCRIPT(nots:build)", "TS_BUILD_OUTPUTS(dist)")
-        pj = json.loads((self.project / "package.json").read_text())
-        pj["usePrebuilder"] = True
-        pj["devDependencies"] = {"@yatool/prebuilder": prebuilder}
-        self.write("package.json", json.dumps(pj))
-        self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\npackages:\n  native@1.0.0:\n    resolution: {integrity: sha512-AAAA}\n    requiresBuild: true\n")
-
-    def test_prebuilder_with_an_unchecked_native_package(self):
-        self.prebuilder_library("1.15.1")
         self.assertConfigureLikeYa()

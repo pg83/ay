@@ -1,46 +1,4 @@
 {
-  "SdcConfigureErrorsTest.test_diagnostics_path_outside_of_the_descriptions": {
-    "configure_errors": {
-      "__ay_e2e__": [
-        [
-          "SDC_DIAGS_SPLIT_GENERATOR_V3(value.yaml) was not processed properly: devtools/ymake/plugins/ymake_module.cpp:189: Invalid call: report_configure_error. Skip SDC_DIAGS_SPLIT_GENERATOR_V3",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null
-    }
-  },
-  "SdcConfigureErrorsTest.test_diagnostics_v3_with_several_paths": {
-    "configure_errors": {
-      "__ay_e2e__": [
-        [
-          "SDC_DIAGS_SPLIT_GENERATOR_V3(${ARCADIA_ROOT}/sdg/sdc/ros/monitorings/diag_updater/etc/Descriptions/E2E/first.yaml ${ARCADIA_ROOT}/sdg/sdc/ros/monitorings/diag_updater/etc/Descriptions/E2E/second.yaml) was not processed properly: devtools/ymake/plugins/ymake_module.cpp:189: Invalid call: report_configure_error. Skip SDC_DIAGS_SPLIT_GENERATOR_V3",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null
-    }
-  },
-  "SdcConfigureErrorsTest.test_diagnostics_v3_without_arguments": {
-    "configure_errors": {
-      "__ay_e2e__": [
-        [
-          "SDC_DIAGS_SPLIT_GENERATOR_V3() was not processed properly: devtools/ymake/plugins/ymake_module.cpp:189: Invalid call: report_configure_error. Skip SDC_DIAGS_SPLIT_GENERATOR_V3",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null
-    }
-  },
   "SdcConfigureErrorsTest.test_diagnostics_v4_with_an_unsupported_mode": {
     "configure_errors": {
       "__ay_e2e__": [

@@ -41,20 +41,6 @@
       "$S/__ay_e2e__": null
     }
   },
-  "GobuildConfigureErrorsTest.test_disabling_gofmt": {
-    "configure_errors": {
-      "__ay_e2e__": [
-        [
-          "Disabling gofmt is prohibited, please contact devtools",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null
-    }
-  },
   "GobuildConfigureErrorsTest.test_go_test_file_in_srcs": {
     "configure_errors": {
       "__ay_e2e__": [

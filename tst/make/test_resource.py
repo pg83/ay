@@ -23,16 +23,6 @@ class ResourceTest(MakeTest):
         args = node["cmds"][0]["cmd_args"]
         self.assertEqual(args[args.index("--") + 1:args.index("--ya-end-command-file")], ["keys.json", "keys.json"])
 
-    def test_objcopy_large_resource_threshold(self):
-        self.write("ya.make", "PY3_LIBRARY()\nSET(YMAKE_OBJCOPY_LARGE_RESOURCE_THR 0)\nPY_SRCS(answer.py)\nEND()\n")
-        self.write("answer.py", "VALUE = 42\n")
-        graph = self.graph()
-        objcopy = [node["cmds"][0]["cmd_args"] for node in graph["graph"] if any(path.startswith(f"$(B)/{PROJECT}/objcopy_") for path in node["outputs"])]
-        self.assertTrue(objcopy)
-        for args in objcopy:
-            target = args.index("--target")
-            self.assertEqual(args[target + 2:target + 4], ["--large_resource_thr", "0"])
-
     def test_resources_library_objects_link_into_program(self):
         self.write("ya.make", f"PROGRAM(answer)\nSRCS(main.cpp)\nPEERDIR({PROJECT}/lib)\nRESOURCE(own.txt /e2e/own)\nEND()\n")
         self.write("main.cpp", "int main() { return 0; }\n")

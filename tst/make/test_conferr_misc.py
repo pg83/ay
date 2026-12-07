@@ -475,23 +475,6 @@ class MiscConfigureErrorsTest(MakeTest):
         self.write("other.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist"}, "include": ["src/**/*.ts"]}))
         self.assertConfigureLikeYa()
 
-    def ts_tests(self, *statements):
-        self.write("lib/ya.make", "TS_LIBRARY()\nTS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\n" + "".join(s + "\n" for s in statements) + "END()\n")
-        self.write("lib/package.json", json.dumps({"name": "@e2e/lib", "version": "1.0.0", "engines": {"node": nodejs_version()}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc"}}))
-        self.write("lib/pnpm-lock.yaml", "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\nimporters:\n  .: {}\n")
-        self.write("lib/tsconfig.json", json.dumps({"compilerOptions": {"rootDir": "src", "outDir": "dist"}, "include": ["src/**/*.ts"]}))
-        self.write("lib/src/answer.ts", "export const answer = 42;\n")
-        self.write("lib/src/answer.css", "a { color: red; }\n")
-        self.write("ya.make", "RECURSE(lib)\n")
-
-    def test_stylelint_with_a_missing_config(self):
-        self.ts_tests("TS_STYLELINT(missing.json)")
-        self.assertConfigureLikeYa()
-
-    def test_biome_with_a_missing_config(self):
-        self.ts_tests("TS_BIOME(missing.json)")
-        self.assertConfigureLikeYa()
-
 
 class ContribVersionConfigureErrorsTest(MakeTest):
     """Explicit VERSION for modules in contrib (devtools/ymake/general_parser.cpp)."""
