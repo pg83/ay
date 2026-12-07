@@ -1065,29 +1065,3 @@ func (ctx *GenCtx) javaRenderKotlinCommands(jm *JavaModule, host *JavaCmdHost) {
 		d.kapt = append(d.kapt, ctx.javaRenderVariable(host, strRunKapt), ctx.javaRenderVariable(host, strAppendKaptGeneratedSrcs))
 	}
 }
-
-func (b *javaNodeBuilder) renderKotlincOpts(globals map[STR]VFS, opts []string) []ANY {
-	out := make([]ANY, 0, len(opts))
-
-	for _, o := range opts {
-		if strings.Contains(o, javaKotlinCompilerGlobal) {
-			kc := b.resourcePath(globals, "KOTLIN_COMPILER", "")
-
-			o = strings.ReplaceAll(o, javaKotlinCompilerGlobal, kc.string())
-		}
-
-		if !strings.ContainsRune(o, '$') {
-			out = append(out, internStr(o).any())
-
-			continue
-		}
-
-		values, _ := commandArgumentExpression(o, func(name string, _ bool) ([]ANY, string) {
-			return nil, ""
-		})
-
-		out = append(out, values...)
-	}
-
-	return out
-}

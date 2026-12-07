@@ -8,10 +8,7 @@ import (
 	"strings"
 )
 
-var (
-	javaSrcsScriptsLazy []VFS
-	javacScriptsLazy    []VFS
-)
+var javaSrcsScriptsLazy []VFS
 
 type javaSrcsGlob struct {
 	spec    JavaSrcsSpec
@@ -519,16 +516,6 @@ func javaSrcsScriptsOf() []VFS {
 	}
 
 	return javaSrcsScriptsLazy
-}
-
-func javacScriptsOf() []VFS {
-	if javacScriptsLazy == nil {
-		for _, p := range []string{"build/scripts/build_java_with_error_prone2.py", "build/scripts/setup_java_tmpdir.py", "build/scripts/javac_daemon_client.py", "build/scripts/JavacDaemon.jar"} {
-			javacScriptsLazy = append(javacScriptsLazy, source(p))
-		}
-	}
-
-	return javacScriptsLazy
 }
 
 func (ctx *GenCtx) javaExternalDependencyError(dir, dep string) string {

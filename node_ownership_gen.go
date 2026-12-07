@@ -60,7 +60,6 @@ func registerKnownGlobalChunks() {
 	registerOwnedSlice(hostDefines)
 	registerOwnedSlice(includeScannerBasePathsSlice)
 	registerOwnedSlice(javaSrcsScriptsLazy)
-	registerOwnedSlice(javacScriptsLazy)
 	registerOwnedSlice(ldScriptInputs)
 	registerOwnedSlice(macroPrefixMapFlags)
 	registerOwnedSlice(noLibcWarningSuppressions)

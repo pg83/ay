@@ -277,15 +277,7 @@ type JavaData struct {
 	compileKt              *JavaCommand
 	compileJava            *JavaCommand
 	kapt                   []JavaCommand
-	allopen                bool
-	lombok                 bool
-	noarg                  bool
-	serialization          bool
-	detekt                 bool
-	kotlincOpts            javaCondVar
-	javacOpts              javaCondVar
 	abiJar                 bool
-	errorProne             bool
 	uberjar                bool
 	uberjarOpts            []string
 	javaSrcs               []JavaSrcsSpec
@@ -318,7 +310,6 @@ type JavaData struct {
 	noLint                 string
 	rawVars                map[STR]javaRawVar
 	rawBindings            []confMacroBinding
-	annotationProcs        []string
 	jarMainClass           string
 	jvmArgs                []string
 	runJavaPrograms        []JavaRunProgram
