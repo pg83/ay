@@ -301,29 +301,7 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 	b.javaSbom(jm, closure)
 	b.cmd(append(b.python(buildScriptsMakeManifestFromBfPy), bfg.any(), bldBfgJar.any()), 0)
 
-	javac := b.python(buildScriptsRunJavacPy)
-
-	for _, s := range javacScriptsOf() {
-		b.script(s)
-	}
-
-	javac = append(javac, strWithSetupJavaTmpdir.any(), strSourcesList.any(), srclst.any())
-
-	if d.errorProne {
-		javac = append(javac, strErrorProne.any(), b.resourcePath(globals, javaErrorProne(d.jdkReal).resource, "/error_prone.jar"))
-	}
-
-	javac = append(javac, b.resourcePath(globals, jdk, "/bin/javac"), internV("@", srclst.string()).any(), strClasspath.any(), bldBfgJar.any(), strXpkginfoAlways.any())
-	javac = append(javac, d.javacOpts.curIDs...)
-
-	if len(d.annotationProcs) > 0 {
-		javac = append(javac, strProcessor.any(), internStr(strings.Join(d.annotationProcs, ",")).any())
-	} else {
-		javac = append(javac, strProcNone.any())
-	}
-
-	javac = append(javac, strD.any(), cls.any(), strG.any(), strEncoding.any(), strUtf8.any())
-	b.cmd(javac, bldRootDirVFS, lcAll)
+	b.rendered(d.compileJava)
 
 	if abi {
 		abiDir := build(jm.dir, "/abi")

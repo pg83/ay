@@ -288,9 +288,9 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 	ctx.javaRegisterFiles(jm)
 
 	proto := jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0
-	kotlin := jm.unit.kind == juJar && jm.data.withKotlin
+	jar := jm.unit.kind == juJar
 
-	if proto || kotlin {
+	if proto || jar {
 		env := Environment{s: &frame.ifEnv}
 		host := &JavaCmdHost{ctx: ctx, jm: jm, env: env}
 
@@ -300,7 +300,13 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 			ctx.javaRenderProtoCommands(jm, host)
 		}
 
-		if kotlin {
+		if jar {
+			compile := ctx.javaRenderVariable(host, strCompileJavaSrclist)
+
+			jm.data.compileJava = &compile
+		}
+
+		if jar && jm.data.withKotlin {
 			ctx.javaRenderKotlinCommands(jm, host)
 		}
 	}

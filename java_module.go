@@ -275,6 +275,7 @@ type JavaData struct {
 	withKotlin             bool
 	withKapt               bool
 	compileKt              *JavaCommand
+	compileJava            *JavaCommand
 	kapt                   []JavaCommand
 	allopen                bool
 	lombok                 bool

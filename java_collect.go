@@ -522,7 +522,8 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 func javaConfBodyToo(name STR) bool {
 	switch name {
 	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR, kwKOTLINC_FLAGS, kwWITH_KOTLINC_ALLOPEN, kwWITH_KOTLINC_LOMBOK,
-		kwWITH_KOTLINC_NOARG, kwWITH_KOTLINC_SERIALIZATION, kwWITH_KOTLINC_DETEKT, kwENABLE_KOTLIN_ABI_JAR:
+		kwWITH_KOTLINC_NOARG, kwWITH_KOTLINC_SERIALIZATION, kwWITH_KOTLINC_DETEKT, kwENABLE_KOTLIN_ABI_JAR,
+		kwJAVAC_FLAGS, kwENABLE_PREVIEW, kwJAR_ANNOTATION_PROCESSOR, kwANNOTATION_PROCESSOR:
 		return true
 	}
 
@@ -582,7 +583,13 @@ func javaModuleBody(ctx *GenCtx, jm *JavaModule, d *JavaData, env Environment, e
 
 func expandJavaConfMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, v UnknownStmt, env Environment) {
 	platform := jm.instance.Platform
-	macro := platform.conf.alias(v.Raw)
+	name := v.Raw
+
+	if d.confModule != nil {
+		name = platform.conf.moduleAlias(d.confModule, name)
+	}
+
+	macro := platform.conf.alias(name)
 
 	if macro == nil {
 		return
@@ -765,7 +772,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwJDK_VERSION, kwDEFAULT_JDK_VERSION:
 		d.jdkChecks = append(d.jdkChecks, arg0)
 		javaSetJDK(d, env, arg0, javaArgSTR(ids, 0, arg0))
-		jm.instance.Platform.conf.set(env, envJdkRealVersion, nil)
+		jm.instance.Platform.conf.set(env, envJdkRealVersion, &d.setVars)
 
 		d.hasPerModuleJDK = true
 		d.recalcJavacOpts(jm)

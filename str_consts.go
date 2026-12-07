@@ -393,6 +393,7 @@ var (
 	strCollectCores                                                                          = internStr("--collect-cores")
 	strCommonLinkSettings                                                                    = internStr("COMMON_LINK_SETTINGS")
 	strCompileFlags                                                                          = internStr("++compile-flags")
+	strCompileJavaSrclist                                                                    = internStr("COMPILE_JAVA_SRCLIST")
 	strCompileKt                                                                             = internStr("COMPILE_KT")
 	strCompilerOptions                                                                       = internStr("--compiler-options")
 	strCompoundNodeBuilder                                                                   = internStr("COMPOUND_NODE_BUILDER")
