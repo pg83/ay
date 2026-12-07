@@ -65,6 +65,7 @@ type MakeFlags struct {
 	testLevel                int
 	runTests                 int
 	testSizes                []string
+	testTypes                []string
 	testTags                 []string
 	sandboxing               bool
 	dist                     bool
@@ -439,7 +440,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 	config := getopt.Config{
 		Opts: getopt.OptStr("GrdktThx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
-			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-traceback:," +
+			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-type:,test-tag:,test-traceback:," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
@@ -535,6 +536,8 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.testLevel = max(mf.testLevel, 1)
 		case opt.Name == "test-size":
 			mf.testSizes = append(mf.testSizes, strings.ToLower(opt.OptArg))
+		case opt.Name == "test-type":
+			mf.testTypes = append(mf.testTypes, opt.OptArg)
 		case opt.Name == "test-tag":
 			mf.testTags = append(mf.testTags, opt.OptArg)
 		case opt.Name == "dist":
@@ -725,6 +728,8 @@ target flags:
 ya compatibility flags:
   -x                            Accepted from ya command lines, not modeled.
   --test-size <size>            Emit only test suites of these sizes
+                                (repeatable).
+  --test-type <types>           Select test suite types. Prefix exclusions with -
                                 (repeatable).
   --test-tag <tags>             Select test tags; prefix exclusions with -
                                 (repeatable).
