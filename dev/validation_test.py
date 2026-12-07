@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import validate
 from fetch_validation_resource import download
 from provision import OAUTH_TOKEN_RE, parse_trace, parse_xfail
 from validate_case import CaseRunner
@@ -17,6 +18,73 @@ from validation_lib import (
     read_summary,
     write_json_atomic,
 )
+
+
+class ValidationCLITest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.config = self.root / "config.json"
+        self.cases = json.loads(validate.CONFIG_PATH.read_text())
+        self.build = self.root / "build"
+
+    def fake_build(self, build_root, cache_root, targets):
+        self.assertEqual(build_root, self.build)
+        results = []
+        for case in self.cases:
+            if targets != ["validation_results"] and f"validation_result_{case['id']}" not in targets:
+                continue
+            result = {"schema": 1, "case": case["id"], "status": "OK"}
+            write_json_atomic(build_root / "validation/cases" / case["id"] / "result.json", result)
+            results.append(result)
+        if targets == ["validation_results"]:
+            write_json_atomic(build_root / "validation/summary.json", make_summary(results))
+        return 0
+
+    def run_cli(self, *args):
+        self.config.write_text(json.dumps(self.cases))
+        with (
+            mock.patch.object(validate, "CONFIG_PATH", self.config),
+            mock.patch.object(validate, "run_build", side_effect=self.fake_build) as build,
+            mock.patch.object(validate.sys, "argv", ["validate.py", *args]),
+            mock.patch.dict(os.environ, AY_BUILD_ROOT=str(self.build), AY_BUILD_CACHE_DIR=str(self.build)),
+            mock.patch("builtins.print"),
+        ):
+            try:
+                result = validate.main()
+            finally:
+                self.dispatched = [call.args[-1] for call in build.call_args_list]
+        return result
+
+    def test_select_historical_merged_case_and_dispatch_the_whole_config(self):
+        p12 = next(case for case in self.cases if case["id"] == "p12_full")
+        self.assertIn("merge", p12)
+        self.assertNotIn("graph_projection", p12)
+        self.assertNotIn("--host-platform", p12["command"])
+        self.assertEqual(self.run_cli("p12_full"), 0)
+        self.assertEqual(self.dispatched, [["validation_result_p12_full"]])
+        self.assertEqual(self.run_cli(), 0)
+        self.assertEqual(self.dispatched, [["validation_results"]])
+
+    def test_malformed_platform_options_are_checked_for_requested_cases(self):
+        good, bad = self.cases[:2]
+        self.cases = [good, bad]
+        for options, message in (
+            (["--target-platform=default-linux-aarch64", "--host-platform="], "value for --host-platform"),
+            (["--target-platform", "--sandboxing"], "value for --target-platform"),
+            (["--target-platform="], "value for --target-platform"),
+            (["--host-platform=default-linux-x86_64"], "missing --target-platform"),
+            (["--target-platform-flag", "A=yes"], "missing --target-platform"),
+        ):
+            with self.subTest(options=options):
+                bad["command"] = ["ya", "make", *options, bad["target"]]
+                self.assertEqual(self.run_cli(good["id"]), 0)
+                self.assertEqual(self.dispatched, [[f"validation_result_{good['id']}"]])
+                for args in ((bad["id"],), ()):
+                    with self.assertRaisesRegex(SystemExit, message):
+                        self.run_cli(*args)
+                    self.assertEqual(self.dispatched, [])
 
 
 FAKE_AY = r'''#!/usr/bin/env python3

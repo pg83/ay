@@ -216,7 +216,8 @@ class FullMergedValidationTest(unittest.TestCase):
         shutil.copy2(repo / "build.py", self.root / "stand.py")
         for name in (
             "config.json", "fetch_validation_resource.py", "provision.py", "validate_case.py",
-            "check_validation_result.py", "validation_lib.py", "index.go", "indexmerge.go", "graph.go",
+            "validate.py", "check_validation_result.py", "validation_lib.py",
+            "index.go", "indexmerge.go", "graph.go",
             "graphmerge.go", "sort.go", "norm/go.mod", "norm/go.sum", "norm/normalize.go",
         ):
             destination = self.root / "dev" / name
@@ -324,6 +325,59 @@ print(json.dumps(graphs[os.environ["FIXTURE_GRAPH"]]))
     def result(self, directory):
         return json.loads((self.root / ".build/validation/cases" / directory / "result.json").read_text())
 
+    def cli(self, *args):
+        return subprocess.run(
+            ["python3", self.root / "dev/validate.py", *args], cwd=self.root,
+            capture_output=True, text=True, timeout=120,
+            env={**os.environ, "AY_BUILD_ROOT": str(self.root / ".cli"),
+                 "AY_BUILD_CACHE_DIR": str(self.root / ".build")},
+        )
+
+    def test_public_cli_replays_recorded_commands(self):
+        case_ids = ("p12_codegen_tail", "devtools_ymake_bin")
+        cases = {case["id"]: case for case in self.cases if case["id"] in case_ids}
+        native, cross = (cases[case_id]["command"] for case_id in case_ids)
+        self.assertIn("--dist", native)
+        self.assertNotIn("--host-platform", native)
+        self.assertEqual(native[native.index("--target-platform") + 1], "default-linux-x86_64")
+        self.assertEqual(cross[cross.index("--target-platform") + 1], "default-linux-aarch64")
+        self.assertEqual(cross[cross.index("--host-platform") + 1], "default-linux-x86_64")
+
+        # Replay real command and environment records against local archives.
+        commands = [(case["command"][1:], case.get("env", {})) for case in cases.values()]
+        stock = {"graph": [action("1", "$(BUILD_ROOT)/pkg/program", "LD")], "result": ["1"]}
+        candidate = self.root / "fixture_ay.py"
+        candidate.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+records = {commands!r}
+env = dict((tuple(argv), env) for argv, env in records)[tuple(sys.argv[1:-2])]
+assert all(os.environ.get(key) == value for key, value in env.items())
+assert sys.argv[-2] == "--source-root"
+assert Path(sys.argv[-1]).read_bytes().startswith(b"AYIDX\\0\\0\\1")
+print(json.dumps({stock!r}))
+""")
+        source = self.archive("recorded-source", "pkg/source", "fixture", source=True)
+        graph = self.archive("recorded-stock", "graph.fuse.json", json.dumps(stock))
+        for case in cases.values():
+            case.update(self.resource("slice", source), **self.resource("graph", graph))
+
+        direct = self.build(
+            *(f"validate_{case_id}" for case_id in case_ids),
+            *(f"validation_result_{case_id}" for case_id in case_ids),
+        )
+        self.assertEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        for case_id in case_ids:
+            with self.subTest(case=case_id):
+                self.assertEqual(self.result(case_id)["status"], "OK")
+                self.assertTrue((self.root / ".build/validation/gates" / f"{case_id}.stamp").is_file())
+                cli = self.cli(case_id)
+                self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+                self.assertIn(f"[{case_id}] OK (byte-exact)", cli.stdout)
+
     def test_build_uses_authoritative_combined_graph(self):
         resource_fields = ("graph_url", "graph_sha256", "graph_projection")
         template = {key: value for key, value in self.full.items() if key not in resource_fields}
@@ -387,6 +441,10 @@ print(json.dumps(graphs[os.environ["FIXTURE_GRAPH"]]))
         self.assertEqual(run.stderr.count("$(B)/validation/graphs/combined-stock.tar.zst.json"), 1)
         self.assertEqual(self.result("legacy_merge")["status"], "OK")
         self.assertNotIn("result_parity", self.result("legacy_merge"))
+        cli = self.cli("legacy_merge", "combined_ok")
+        self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+        self.assertIn("[legacy_merge] OK (byte-exact)", cli.stdout)
+        self.assertIn("[combined_ok] canonical result parity: matched=3", cli.stdout)
 
     def test_full_merge_requires_a_pinned_raw_archive(self):
         for key, value in (("graph_url", None), ("graph_sha256", None), ("graph_sha256", "-")):
