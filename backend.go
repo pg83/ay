@@ -7,6 +7,8 @@ var errTargetOutsideRoot = errors.New("target is outside the source root")
 type Backend interface {
 	readFile(rel string) [][]byte
 	readDir(dir STR, rel string) DirView
+	witnessPath(rel string) (exists, regular bool)
+	witnessEntries(rel string) []witnessEntry // sorted by name, including symlinks
 	targetPath(rel string) (string, error)
 	isSymlink(rel string) bool
 	pathExists(rel string) bool

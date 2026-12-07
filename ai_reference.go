@@ -2,29 +2,34 @@ package main
 
 import (
 	"path"
-	"slices"
 	"strings"
 )
+
+type witnessEntry struct {
+	name      string
+	directory bool
+	symlink   bool
+}
 
 func applyAIReference(fs *Tree, modulePath string, stmt UnknownStmt, meta *TestMeta, env Environment, onWarn func(Warn)) {
 	var files []ANY
 	for _, arg := range stmt.Args {
 		name := pluginArgLiteral(arg)
 		rel := path.Clean(name)
-		present, directory := false, false
+		present, regular := false, false
 		if !strings.HasPrefix(rel, "/") && !pathEscapesRoot(rel) {
-			present, directory = fs.exists(srcRootRel, rel)
+			present, regular = fs.backend.witnessPath(rel)
 		}
 		if !present {
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "AI_REFERENCE: " + name + " does not exist in Arcadia"})
 			continue
 		}
-		if !directory {
+		if regular {
 			files = append(files, arg)
 			continue
 		}
 		var fallback string
-		witness := aiReferenceDirWitness(fs, rel, &fallback)
+		witness := aiReferenceDirWitness(fs.backend, rel, &fallback)
 		if witness == "" {
 			witness = fallback
 		}
@@ -37,32 +42,33 @@ func applyAIReference(fs *Tree, modulePath string, stmt UnknownStmt, meta *TestM
 
 // Match the plugin's sorted, top-down walk. A preferred file anywhere in
 // the tree takes precedence over the first ordinary file encountered.
-func aiReferenceDirWitness(fs *Tree, rel string, fallback *string) string {
-	view := fs.listdirRel(rel)
-	for _, name := range [...]string{"ya.make", "a.yaml"} {
-		if present, directory := fs.dirHas(view, name); present && !directory {
-			return path.Join(rel, name)
+func aiReferenceDirWitness(backend Backend, rel string, fallback *string) string {
+	entries := backend.witnessEntries(rel)
+	var firstFile string
+	var hasYAML bool
+	for _, entry := range entries {
+		if entry.directory {
+			continue
+		}
+		switch entry.name {
+		case "ya.make":
+			return path.Join(rel, entry.name)
+		case "a.yaml":
+			hasYAML = true
+		}
+		if firstFile == "" {
+			firstFile = entry.name
 		}
 	}
-
-	var dirs []string
-	var firstFile string
-	for _, entry := range view.names {
-		name := STR(entry >> 1).string()
-		if entry&1 != 0 {
-			dirs = append(dirs, name)
-		} else if firstFile == "" || name < firstFile {
-			firstFile = name
-		}
+	if hasYAML {
+		return path.Join(rel, "a.yaml")
 	}
 	if *fallback == "" && firstFile != "" {
 		*fallback = path.Join(rel, firstFile)
 	}
-	slices.Sort(dirs)
-	for _, name := range dirs {
-		child := path.Join(rel, name)
-		if !fs.backend.isSymlink(child) {
-			if witness := aiReferenceDirWitness(fs, child, fallback); witness != "" {
+	for _, entry := range entries {
+		if entry.directory && !entry.symlink {
+			if witness := aiReferenceDirWitness(backend, path.Join(rel, entry.name), fallback); witness != "" {
 				return witness
 			}
 		}

@@ -167,6 +167,26 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
 }
 
+func (b *ArchiveBackend) witnessPath(rel string) (exists, regular bool) {
+	node := b.lookupRel(rel)
+	return node >= 0, node >= 0 && !b.tree.isDir(node)
+}
+
+func (b *ArchiveBackend) witnessEntries(rel string) []witnessEntry {
+	node := b.lookupRel(rel)
+	if node < 0 || !b.tree.isDir(node) || b.tree.mode(node)&ownerRead == 0 {
+		return nil
+	}
+	first, count := b.tree.children(node)
+	entries := make([]witnessEntry, 0, count)
+	for child := first; child < first+count; child++ {
+		entries = append(entries, witnessEntry{
+			name: b.tree.name(child), directory: b.tree.isDir(child), symlink: b.tree.mode(child)&indexedModeLink != 0,
+		})
+	}
+	return entries
+}
+
 func (b *ArchiveBackend) nonSymlinkExists(rel string) bool {
 	return b.pathExists(rel)
 }

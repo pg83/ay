@@ -150,6 +150,32 @@ func (b *DirBackend) pathExists(rel string) bool {
 	return statSourcePath(filepath.Join(b.fs.srcRoot, rel)) != nil
 }
 
+func (b *DirBackend) witnessPath(rel string) (exists, regular bool) {
+	info, err := os.Stat(filepath.Join(b.fs.srcRoot, rel))
+	return err == nil, err == nil && info.Mode().IsRegular()
+}
+
+func (b *DirBackend) witnessEntries(rel string) []witnessEntry {
+	dir := filepath.Join(b.fs.srcRoot, rel)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	result := make([]witnessEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		isDir := entry.IsDir()
+		link := entry.Type()&os.ModeSymlink != 0
+		if link {
+			// os.walk classifies an unresolved link as a file entry.
+			info, err := os.Stat(filepath.Join(dir, name))
+			isDir = err == nil && info.IsDir()
+		}
+		result = append(result, witnessEntry{name: name, directory: isDir, symlink: link})
+	}
+	return result
+}
+
 func (b *DirBackend) readableFile(rel string) bool {
 	name := filepath.Join(b.fs.srcRoot, rel)
 	info := statSourcePath(name)
