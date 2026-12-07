@@ -1184,6 +1184,7 @@ type confProgram struct {
 	emptyFormals    map[STR]STR
 	specializations map[STR]map[ANY]STR
 	expandBodies    BitSet
+	sourceBodies    BitSet
 	guardBodies     BitSet
 	dispatchCalls   BitSet
 	outputBindings  BitSet
@@ -1246,6 +1247,7 @@ func (t *confTables) matches(program *confProgram) bool {
 
 	return i == len(t.source) &&
 		slices.Equal(t.program.expandBodies.words.s, program.expandBodies.words.s) &&
+		slices.Equal(t.program.sourceBodies.words.s, program.sourceBodies.words.s) &&
 		slices.Equal(t.program.dispatchCalls.words.s, program.dispatchCalls.words.s) &&
 		maps.Equal(t.program.inits, program.inits)
 }
@@ -1513,6 +1515,10 @@ func scanCommandRefs(text string, visit func(ident string, call bool)) {
 func (p *confProgram) markMacroBodies() {
 	var policyBodies []STR
 
+	// Module definitions register SRCS statements through their config calls.
+	// Other expansion paths handle sources at their own statement boundaries.
+	p.sourceBodies.add(uint32(kwSRCS))
+
 	// Find assignments to command output variables in modeled macro bodies.
 	for _, macro := range p.macros {
 		if macro == nil {
@@ -1574,6 +1580,15 @@ func (p *confProgram) markMacroBodies() {
 		grown = false
 
 		for name, versions := range p.specializations {
+			if !p.sourceBodies.has(uint32(name)) {
+				for _, body := range versions {
+					if p.sourceBodies.has(uint32(body)) {
+						p.sourceBodies.add(uint32(name))
+						grown = true
+						break
+					}
+				}
+			}
 			if !p.outputBodies.has(uint32(name)) {
 				for _, body := range versions {
 					if p.outputBodies.has(uint32(body)) {
@@ -1612,12 +1627,18 @@ func (p *confProgram) markMacroBodies() {
 			}
 
 			expands := p.expandBodies.has(uint32(name))
+			addsSources := p.sourceBodies.has(uint32(name))
 			guards := p.guardBodies.has(uint32(name))
 			bindsOutputs := p.outputBodies.has(uint32(name))
 
 			for _, call := range macro.calls {
-				if expands && guards && bindsOutputs {
+				if expands && addsSources && guards && bindsOutputs {
 					break
+				}
+				if !addsSources && p.sourceBodies.has(uint32(call.name)) {
+					p.sourceBodies.add(uint32(name))
+					addsSources = true
+					grown = true
 				}
 				if !bindsOutputs && p.outputBodies.has(uint32(call.name)) {
 					p.outputBodies.add(uint32(name))
@@ -2030,7 +2051,8 @@ func (t *confTables) bodyDirs(module *confModule) []ConfMacroCall {
 
 	for i := len(chain) - 1; i >= 0; i-- {
 		for _, call := range chain[i].body {
-			if call.name != strGhostPeerdir && !module.limits.ignored.has(call.name) && t.program.callNeedsExpansion(call.name) {
+			if call.name != strGhostPeerdir &&
+				(t.program.sourceBodies.has(uint32(call.name)) || t.program.callNeedsExpansion(call.name)) {
 				dirs = append(dirs, call)
 			}
 		}

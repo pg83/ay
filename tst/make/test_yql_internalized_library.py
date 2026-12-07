@@ -89,6 +89,117 @@ END()
         outputs = [out.removeprefix(prefix) for n in graph["graph"] for out in n["outputs"] if out.startswith(prefix)]
         self.assertFalse(any(out.startswith(("middle/", "leaf/")) or out.startswith("wrapper/wrapper.cpp.") for out in outputs))
 
+    def test_fat_archive_compiles_its_inherited_source(self):
+        project = self.project_name
+        cases = [("abi/fat", "__/__/__/"), ("alternate/abi/fat", "__/__/__/__/")]
+        self.write("ya.make", "RECURSE(abi/fat alternate/abi/fat)\n")
+        for directory, _ in cases:
+            self.write(f"{directory}/ya.make", f"""YQL_INTERNALIZED_LIBRARY_FAT(abi)
+YQL_EXPORT_SYMBOLS(first)
+PEERDIR({project}/leaf)
+END()
+""")
+        self.library("leaf")
+        graph = self.graph("-DNOUTIL=yes")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        source = "$(S)/build/scripts/_fake_src.cpp"
+        for directory, up in cases:
+            with self.subTest(directory=directory):
+                obj = self.node(graph, f"{directory}/{up}build/scripts/_fake_src.cpp.pic.o")
+                self.assertCountEqual(obj["inputs"], ["$(S)/build/scripts/wrapcc.py", source])
+                args = command_args(obj, "wrapcc.py")
+                self.assertEqual(args[args.index("--source-file") + 1], source)
+                self.assertEqual(args[args.index("-o") + 1], obj["outputs"][0])
+                self.assertIn("-fPIC", args)
+
+                fat = self.node(graph, f"{directory}/abi.a")
+                output_dir = f"$(B)/{project}/{directory}"
+                self.assertEqual(fat["outputs"], [f"{output_dir}/abi.a", f"{output_dir}/abi_internalized.a"])
+                self.assert_inputs_from(fat, obj, leaf)
+                args = command_args(fat, "internalize_library.py")
+                self.assertEqual(args[args.index("--global-inputs") + 1:args.index("--dependency-inputs")],
+                                 [obj["outputs"][0], f"{output_dir}/__vcs_version__.c.pic.o"])
+
+    def test_fat_archive_replays_nested_inherited_sources_in_order(self):
+        core = "build/ymake.core.conf"
+        config = (self.root / core).read_text()
+        start = config.index("module FAT_OBJECT: LIBRARY {")
+        source = config.index("    SRCS(build/scripts/_fake_src.cpp)\n", start)
+        end = config.index("\n", source)
+        self.write_tree(core, config[:source] + """\
+    when ($OS_LINUX == "yes") {
+        _E2E_INHERITED_MODE=compile
+        _E2E_INHERITED_SOURCE=build/scripts/_fake_src.cpp
+    }
+    SRCS(first.cpp)
+    _E2E_INHERITED_ROUTE($_E2E_INHERITED_MODE $_E2E_INHERITED_SOURCE)
+    _E2E_INHERITED_ROUTE(empty unused.cpp)
+    _E2E_INHERITED_ADD(second.cpp)
+    SRCS(last.cpp)""" + config[end:] + """
+macro _E2E_INHERITED_ROUTE(Mode, File) {
+    _E2E_INHERITED_SELECT($Mode $File)
+}
+
+macro _E2E_INHERITED_SELECT(Mode, File) {
+}
+
+macro _E2E_INHERITED_SELECT("compile", File) {
+    SRCS($File)
+}
+
+macro _E2E_INHERITED_SELECT("empty", File) {
+    SET(_E2E_INHERITED_EMPTY yes)
+}
+
+macro _E2E_INHERITED_ADD(File) {
+    SRCS($File)
+}
+
+module E2E_INHERITED_IGNORE_SRCS: YQL_INTERNALIZED_LIBRARY_FAT {
+    .IGNORED=SRCS
+}
+
+module E2E_INHERITED_IGNORE_ROUTE: YQL_INTERNALIZED_LIBRARY_FAT {
+    .IGNORED=_E2E_INHERITED_ROUTE
+}
+
+module E2E_INHERITED_IGNORE_GENERIC: YQL_INTERNALIZED_LIBRARY_FAT {
+    .IGNORED=_E2E_INHERITED_SELECT
+}
+""")
+        nested = "__/__/build/scripts/_fake_src.cpp"
+        all_sources = ["first.cpp", nested, "second.cpp", "last.cpp", "listed.cpp"]
+        cases = {
+            "one": ("YQL_INTERNALIZED_LIBRARY_FAT", all_sources),
+            "two": ("YQL_INTERNALIZED_LIBRARY_FAT", all_sources),
+            "ignored": ("E2E_INHERITED_IGNORE_SRCS", []),
+            "ignore_route": ("E2E_INHERITED_IGNORE_ROUTE", ["first.cpp", "second.cpp", "last.cpp", "listed.cpp"]),
+            "ignore_generic": ("E2E_INHERITED_IGNORE_GENERIC", all_sources),
+        }
+        self.write("ya.make", f"RECURSE({' '.join(cases)})\n")
+        for directory, (module, _) in cases.items():
+            self.write(f"{directory}/ya.make", f"{module}(abi)\nYQL_EXPORT_SYMBOLS(first)\nSRCS(listed.cpp)\nEND()\n")
+            for name in ("first", "second", "last", "listed", "unused"):
+                self.write(f"{directory}/{name}.cpp", f"int {name}() {{ return 1; }}\n")
+
+        graph = self.graph("-DNOUTIL=yes", "--target-platform=default-linux-x86_64")
+        for directory, (_, sources) in cases.items():
+            with self.subTest(directory=directory):
+                archive = self.node(graph, f"{directory}/abi.a")
+                objects = [self.node(graph, f"{directory}/{name}.pic.o") for name in sources]
+                self.assert_inputs_from(archive, *objects)
+                args = command_args(archive, "internalize_library.py")
+                global_inputs = args[args.index("--global-inputs") + 1:args.index("--dependency-inputs")]
+                self.assertEqual(global_inputs, [obj["outputs"][0] for obj in objects] + [
+                    f"$(B)/{self.project_name}/{directory}/__vcs_version__.c.pic.o",
+                ])
+                prefix = f"$(B)/{self.project_name}/{directory}/"
+                self.assertCountEqual(
+                    [out for node in graph["graph"] for out in node["outputs"]
+                     if out.startswith(prefix) and out.endswith(".cpp.pic.o")],
+                    [prefix + f"{name}.pic.o" for name in sources],
+                )
+
     def test_fat_archive_exports_and_bundles_both_outputs(self):
         project = self.project_name
         self.write("ya.make", f"""PACKAGE()
