@@ -126,9 +126,10 @@ func (p PeerPolicyPattern) matches(dir string) bool {
 }
 
 type PeerPolicyRule struct {
-	from  PeerPolicyPattern
-	to    PeerPolicyPattern
-	allow bool
+	from     PeerPolicyPattern
+	to       PeerPolicyPattern
+	allow    bool
+	fallback bool
 }
 
 type peerPolicySide struct {
@@ -203,10 +204,11 @@ func (b *peerPolicySideBuilder) side() peerPolicySide {
 }
 
 type PeerPolicies struct {
-	rules  []PeerPolicyRule
-	from   peerPolicySide
-	to     peerPolicySide
-	errors []string
+	rules    []PeerPolicyRule
+	priority int
+	from     peerPolicySide
+	to       peerPolicySide
+	errors   []string
 }
 
 func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
@@ -239,6 +241,8 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 		return compiled
 	}
 
+	var all []PeerPolicyRule
+
 	for _, file := range paths {
 		var rules []PeerPolicyRule
 
@@ -258,13 +262,15 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 				policy, fields = fields[0], fields[1:]
 			}
 
-			if len(fields) != 3 || fields[1] != "->" || (policy != "ALLOW" && policy != "DENY" && policy != "DEFAULT") {
+			policy, fallback := strings.CutPrefix(policy, "FALLBACK_")
+
+			if len(fields) != 3 || fields[1] != "->" || (policy != "ALLOW" && policy != "DENY" && (policy != "DEFAULT" || fallback)) {
 				bad = "Syntax error at line " + strconv.Itoa(line+1) + " in " + pm.fs.root() + "/" + file + ": " + strings.TrimRight(raw, "\r")
 
 				break
 			}
 
-			rules = append(rules, PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), allow: policy == "ALLOW"})
+			rules = append(rules, PeerPolicyRule{from: compile(fields[0]), to: compile(fields[2]), allow: policy == "ALLOW", fallback: fallback})
 		}
 
 		if bad != "" {
@@ -273,11 +279,28 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 			continue
 		}
 
-		for _, rule := range rules {
-			from.place(len(policies.rules), rule.from)
-			to.place(len(policies.rules), rule.to)
-			policies.rules = append(policies.rules, rule)
+		all = append(all, rules...)
+	}
+
+	slices.SortStableFunc(all, func(a, b PeerPolicyRule) int {
+		switch {
+		case a.fallback == b.fallback:
+			return 0
+		case b.fallback:
+			return -1
 		}
+
+		return 1
+	})
+
+	for _, rule := range all {
+		if !rule.fallback {
+			policies.priority++
+		}
+
+		from.place(len(policies.rules), rule.from)
+		to.place(len(policies.rules), rule.to)
+		policies.rules = append(policies.rules, rule)
 	}
 
 	policies.from = from.side()
@@ -343,9 +366,19 @@ func ruleTo(rule PeerPolicyRule) PeerPolicyPattern {
 	return rule.to
 }
 
-func (p *PeerPolicies) allows(from, to STR) bool {
+func (p *PeerPolicies) match(from, to STR, fallback bool) (allow, matched bool) {
 	if p == nil {
-		return true
+		return false, false
+	}
+
+	lo, hi := 0, p.priority
+
+	if fallback {
+		lo, hi = p.priority, len(p.rules)
+	}
+
+	if lo == hi {
+		return false, false
 	}
 
 	froms := p.from.matching(p.rules, from, ruleFrom)
@@ -361,20 +394,28 @@ func (p *PeerPolicies) allows(from, to STR) bool {
 			index, anyTo = anyTo[0], anyTo[1:]
 		}
 
+		if index < lo {
+			continue
+		}
+
+		if index >= hi {
+			break
+		}
+
 		if p.from.anySet.has(uint32(index)) {
-			return p.rules[index].allow
+			return p.rules[index].allow, true
 		}
 
 		if _, ok := slices.BinarySearch(froms, index); ok {
-			return p.rules[index].allow
+			return p.rules[index].allow, true
 		}
 	}
 
-	return true
+	return false, false
 }
 
 func (p *Platform) allowPeer(from, to STR, onWarn func(Warn)) bool {
-	if p.peerPolicies.allows(from, to) {
+	if allow, matched := p.peerPolicies.match(from, to, false); allow || !matched {
 		return true
 	}
 
