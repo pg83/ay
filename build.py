@@ -639,7 +639,6 @@ def trunk_case(case):
         graph_sha256=graph_sha256,
         slice_url=TRUNK_RESOURCE + source,
         slice_sha256=source_sha256,
-        graph_projection=FULL_GRAPH_PROJECTION,
     )
 
 
