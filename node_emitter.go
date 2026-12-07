@@ -139,7 +139,7 @@ func (e *StreamingEmitter) result(r NodeRef) {
 	e.results = append(e.results, r)
 }
 
-func (ctx *GenCtx) activateSelectedInputs(selected BitSet, stack []NodeRef) BitSet {
+func (ctx *GenCtx) activateSelectedInputs(selected *BitSet, stack []NodeRef) []NodeRef {
 	e := ctx.emit
 
 	selectProducer := func(ref NodeRef) {
@@ -180,7 +180,7 @@ func (ctx *GenCtx) activateSelectedInputs(selected BitSet, stack []NodeRef) BitS
 		}
 	}
 
-	return selected
+	return stack
 }
 
 func (e *StreamingEmitter) finish() []NodeRef {

@@ -255,8 +255,10 @@ func (f *IncludeFixer) finish(e *StreamingEmitter) {
 			continue
 		}
 
-		n, nr := 0, len(node.DepRefs)
-		var buildFrom []VFS
+		n := 0
+		var inputGroups [4][]VFS
+		var refGroups [4][]NodeRef
+		buildFrom, refs := inputGroups[:0], refGroups[:0]
 
 		for _, id := range node.inputFixes() {
 			entry := &f.entries.s[id-1]
@@ -265,11 +267,15 @@ func (f *IncludeFixer) finish(e *StreamingEmitter) {
 				f.resolveSearch(entry, e.na)
 			}
 			if entry.kind.buildFrom() {
-				buildFrom = append(buildFrom, entry.inputs...)
+				if len(entry.inputs) != 0 {
+					buildFrom = append(buildFrom, entry.inputs)
+				}
 			} else {
 				n += len(entry.inputs)
 			}
-			nr += len(entry.refs)
+			if len(entry.refs) != 0 {
+				refs = append(refs, entry.refs)
+			}
 		}
 
 		if n > 0 {
@@ -292,27 +298,54 @@ func (f *IncludeFixer) finish(e *StreamingEmitter) {
 						seen.addStable(input.strID())
 					}
 				}
-				if added := e.na.filterSeen(seen, buildFrom); len(added) > 0 {
-					node.Inputs = appendInputChunks(e.na, node.Inputs, e.na.inputList(added))
+				added := vfsScratches.get()
+				for _, chunk := range buildFrom {
+					for _, input := range chunk {
+						if seen.addStable(input.strID()) {
+							added = append(added, input)
+						}
+					}
 				}
+				if len(added) > 0 {
+					node.Inputs = appendInputChunks(e.na, node.Inputs, e.na.inputList(e.na.vfsList(added...)))
+				}
+				vfsScratches.put(added)
 			})
 		}
 
-		if nr > len(node.DepRefs) {
-			refs := nodeRefScratches.get()
-
-			refs = append(refs, node.DepRefs...)
-
-			for _, id := range node.inputFixes() {
-				for _, ref := range f.entries.s[id-1].refs {
-					if ref != node.Ref {
-						refs = append(refs, ref)
-					}
-				}
-			}
-
-			node.DepRefs = e.na.uniqueRefs(refs)
-			nodeRefScratches.put(refs)
+		if len(refs) > 0 {
+			appendResolvedRefs(e.na, node, refs)
 		}
 	}
+}
+
+func appendResolvedRefs(na *NodeArenas, node *Node, refs [][]NodeRef) {
+	added := nodeRefScratches.get()
+	base := node.DepRefs
+	seen := dedupers.get()
+
+	for i, old := range base {
+		if !seen.addStable(old.strID()) {
+			base = base[:i]
+			for _, rest := range node.DepRefs[i+1:] {
+				if seen.addStable(rest.strID()) {
+					added = append(added, rest)
+				}
+			}
+			break
+		}
+	}
+	for _, group := range refs {
+		for _, ref := range group {
+			if ref != node.Ref && seen.addStable(ref.strID()) {
+				added = append(added, ref)
+			}
+		}
+	}
+	dedupers.put(seen)
+
+	if len(added) != 0 || len(base) != len(node.DepRefs) {
+		node.DepRefs = na.refsJoined(base, added)
+	}
+	nodeRefScratches.put(added)
 }
