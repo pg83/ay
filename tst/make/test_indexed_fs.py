@@ -51,6 +51,29 @@ class IndexedTargetLinkSelectionTest(test_target_selection.TargetLinkSelectionTe
 
 
 class IndexedGraphTest(IndexedMakeTest):
+    def test_ai_reference_uses_file_links_and_only_follows_an_explicit_directory_link(self):
+        self.write("ya.make", f"""\
+EXECTEST()
+RUN(python3 --version)
+AI_REFERENCE({PROJECT}/file-link {PROJECT}/directory-link {PROJECT}/data)
+END()
+""")
+        self.write("file.txt", "Direct reference\n")
+        self.write("witness/a.yaml", "Preferred witness\n")
+        self.write("data/fallback.txt", "Fallback candidate\n")
+        (self.project / "file-link").symlink_to("file.txt")
+        (self.project / "directory-link").symlink_to("witness")
+        (self.project / "data/child").symlink_to("../witness")
+        (self.project / "data/a.yaml").symlink_to("../file.txt")
+        (self.project / "data/ya.make").symlink_to("../witness")
+
+        test = self.node(self.graph("-t", "--cache-tests"), "test-results/exectest/meta.json")
+        self.assertEqual({arg for arg in test["inputs"] if arg.startswith(f"$(S)/{PROJECT}/")}, {
+            f"$(S)/{PROJECT}/file-link",
+            f"$(S)/{PROJECT}/directory-link/a.yaml",
+            f"$(S)/{PROJECT}/data/a.yaml",
+        })
+
     def test_missing_frontend_resource_configuration_is_reported(self):
         self.write("ya.make", "TS_PACKAGE()\nEND()\n")
         self.write("package.json", '{"name":"@e2e/missing-resources","version":"1.0.0","engines":{"node":"' + nodejs_version() + '"}}\n')

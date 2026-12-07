@@ -28,3 +28,17 @@ END()
             f"$(S)/{PROJECT}/preferred/child/ya.make",
             f"$(S)/{PROJECT}/fallback/a.txt",
         })
+
+    def test_directory_can_choose_a_dangling_symlink_as_its_witness(self):
+        self.write("ya.make", f"""\
+EXECTEST()
+RUN(python3 --version)
+AI_REFERENCE({PROJECT}/data)
+END()
+""")
+        self.write("data/fallback.txt", "Fallback candidate\n")
+        (self.project / "data/ya.make").symlink_to("missing")
+
+        test = self.node(self.graph("-t", "--cache-tests"), "test-results/exectest/meta.json")
+        self.assertIn(f"$(S)/{PROJECT}/data/ya.make", test["inputs"])
+        self.assertNotIn(f"$(S)/{PROJECT}/data/fallback.txt", test["inputs"])
