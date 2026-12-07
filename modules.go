@@ -4849,21 +4849,21 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			ToolPath: event2cppToolPath,
 			Deps:     []string{strLibraryCppEventlog.string()},
 		})
-	case tokYaff:
-		conf := confProtoPlugin(fs, yabsConfRel, "YAFF")
-		plugin := parseYAFF(v, conf.namespace)
+	case tokYaff, tokYaffSchema:
+		var plugin CppProtoPlugin
+		var cpp bool
 
-		plugin.Deps = conf.deps
-
-		if !isGoModuleType(d.unit.Type) {
-			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
+		if v.Name == tokYaff {
+			plugin, cpp = parseYAFF(v, confProtoPlugin(fs, yabsConfRel, "YAFF").namespace)
+		} else {
+			plugin, cpp = parseYAFFSchema(v)
 		}
 
-		d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
-	case tokYaffSchema:
-		plugin := parseYAFFSchema(v)
+		if !cpp {
+			break
+		}
 
-		plugin.Deps = confPluginDeps(fs, yabsConfRel, "YAFF_SCHEMA")
+		plugin.Deps = confPluginDeps(fs, yabsConfRel, "_YAFF_CPP_PLUGIN")
 
 		if !isGoModuleType(d.unit.Type) {
 			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
@@ -5174,6 +5174,12 @@ type YaffSections struct {
 	namespace    string
 	files        []string
 	experimental []string
+	cpp          bool
+	java         bool
+}
+
+func (s YaffSections) generatesCpp() bool {
+	return s.cpp || !s.java
 }
 
 func parseYAFFSections(v UnknownStmt) YaffSections {
@@ -5199,6 +5205,12 @@ func parseYAFFSections(v UnknownStmt) YaffSections {
 			section = kwFILES
 		case kwEXPERIMENTAL.any():
 			section = kwEXPERIMENTAL
+		case moduleLangTokenCpp.any():
+			s.cpp = true
+			section = STR(0)
+		case strJava4.any():
+			s.java = true
+			section = STR(0)
 		default:
 			markUserArg(a)
 
@@ -5226,7 +5238,7 @@ func yaffExtraOutFlag(lead string, s YaffSections) string {
 	return strings.Join(groups, ",")
 }
 
-func parseYAFF(v UnknownStmt, defaultNamespace string) CppProtoPlugin {
+func parseYAFF(v UnknownStmt, defaultNamespace string) (CppProtoPlugin, bool) {
 	s := parseYAFFSections(v)
 
 	if !slices.Contains(v.Args, kwNAMESPACE.any()) {
@@ -5242,10 +5254,10 @@ func parseYAFF(v UnknownStmt, defaultNamespace string) CppProtoPlugin {
 		ToolPath:       yaffPluginPath,
 		OutputSuffixes: []string{".yaff.h", ".yaff.cpp"},
 		ExtraOutFlag:   yaffExtraOutFlag("namespace="+s.namespace, s),
-	}
+	}, s.generatesCpp()
 }
 
-func parseYAFFSchema(v UnknownStmt) CppProtoPlugin {
+func parseYAFFSchema(v UnknownStmt) (CppProtoPlugin, bool) {
 	s := parseYAFFSections(v)
 
 	if len(s.positional) < 1 {
@@ -5270,7 +5282,7 @@ func parseYAFFSchema(v UnknownStmt) CppProtoPlugin {
 		ToolPath:       yaffPluginPath,
 		OutputSuffixes: []string{"_" + schemaName + ".yaff.h", "_" + schemaName + ".yaff.cpp"},
 		ExtraOutFlag:   yaffExtraOutFlag(lead, s),
-	}
+	}, s.generatesCpp()
 }
 
 func moduleAssignsLang(name TOK) bool {
