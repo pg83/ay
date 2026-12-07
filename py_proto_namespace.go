@@ -2,10 +2,10 @@ package main
 
 import "strings"
 
-func applyInlinePySrcs(fs *Tree, modulePath string, args []ANY, d *ModuleData, env Environment, onWarn func(Warn)) {
+func applyInlinePySrcs(fs *Tree, modulePath string, args, lexical []ANY, d *ModuleData, env Environment, onWarn func(Warn)) {
 	before := len(d.pySrcGroups)
 
-	applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: args}, d, env, onWarn)
+	applyUnknownStmt(fs, modulePath, UnknownStmt{Name: tokPySrcs, Args: args, LexicalArgs: lexical}, d, env, onWarn)
 
 	for i := before; i < len(d.pySrcGroups); i++ {
 		d.pySrcGroups[i].Prio = stmtPrioDefault
@@ -82,6 +82,6 @@ func collectProtoToNamespace(fs *Tree, modulePath string, stmt UnknownStmt, d *M
 	}
 
 	if len(pys) > 0 {
-		applyInlinePySrcs(fs, modulePath, pys, d, env, onWarn)
+		applyInlinePySrcs(fs, modulePath, pys, nil, d, env, onWarn)
 	}
 }

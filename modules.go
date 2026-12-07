@@ -489,6 +489,7 @@ type PyFbsSource struct {
 type PySrcGroup struct {
 	Lint           bool
 	SourceRoot     bool
+	Selective      bool
 	DeclSeq        int
 	Fbs            []PyFbsSource
 	Srcs           []DeclaredSource
@@ -1110,6 +1111,8 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	d.flags.NoWShadow = env.bool(envNoWshadow)
 	d.flags.NoExportDynSymbols = env.bool(envNoExportDynamicSymbols)
 	d.noExtendedPySearch = env.is(envNoExtendedSourceSearch, strYes)
+	d.pyBuildNoPY = d.pyBuildNoPY || env.string(internEnvSTR(strPybuildNoPy)) != ""
+	d.pyBuildNoPYC = d.pyBuildNoPYC || env.string(internEnvSTR(strPybuildNoPyc)) != ""
 	d.noOptimize = env.bool(envNoOptimize)
 	d.primaryOutput = env.string(envPrimaryOutputValue)
 
@@ -4703,7 +4706,13 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		before := len(d.pySrcGroups)
 
-		applyInlinePySrcs(fs, modulePath, append([]ANY{kwNAMESPACE.any(), strTests.any()}, args...), d, env, onWarn)
+		var lexical []ANY
+
+		if !moduleRelative && len(v.LexicalArgs) == len(args) {
+			lexical = append([]ANY{kwNAMESPACE.any(), strTests.any()}, v.LexicalArgs...)
+		}
+
+		applyInlinePySrcs(fs, modulePath, append([]ANY{kwNAMESPACE.any(), strTests.any()}, args...), lexical, d, env, onWarn)
 
 		if moduleRelative {
 			for i := before; i < len(d.pySrcGroups); i++ {
@@ -5458,7 +5467,13 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 	reportPythonVersion(modulePath, "PY_SRCS", env, onWarn)
 
+	written := v.LexicalArgs
+
 	v.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
+
+	if len(written) != len(v.Args) {
+		written = v.Args
+	}
 
 	report := func(message string) {
 		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: message})
@@ -5524,6 +5539,10 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			continue
 		case kwCYTHONIZE_PY.any():
 			cythonizePy = true
+
+			continue
+		case kwSELECTIVE_INPUTS.any():
+			d.pySrcGroups[group].Selective = true
 
 			continue
 		case kwCYTHON_CPP.any():
@@ -5777,12 +5796,11 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 		d.pyGroupScopes = append(d.pyGroupScopes, scope)
 
-		if srcID != 0 && a.string() == literal {
+		if raw := written[i].string(); srcID != 0 && a.string() == raw {
 			d.pyGroupArgs = append(d.pyGroupArgs, srcID.any())
 		} else {
-			written, _, _ := strings.Cut(literal, "=")
-
-			d.pyGroupArgs = append(d.pyGroupArgs, internStr(written).any())
+			raw, _, _ = strings.Cut(raw, "=")
+			d.pyGroupArgs = append(d.pyGroupArgs, internStr(raw).any())
 		}
 	}
 

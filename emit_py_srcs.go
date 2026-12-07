@@ -566,6 +566,10 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 		Resources:      tool.resources}, input: InputSpec{roots: nodeInputs[1:], root: closure.self, existingSource: existingSource},
 	}
 
+	if ps.Kind != pySourceProto && ps.Group < len(e.d.pySrcGroups) && e.d.pySrcGroups[ps.Group].Selective {
+		node.Extra = nodeExtraKVExts([]KVExt{{Key: "selective_inputs", Val: "yes"}})
+	}
+
 	pyRef := e.emitNode(node)
 
 	e.register(GeneratedFileSpec{

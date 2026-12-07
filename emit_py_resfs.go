@@ -192,16 +192,16 @@ func (e *EmitContext) pyNamespaceRecords(namespaces []pyNamespaceEntry) []string
 func (e *EmitContext) emitPyPacks(group int, records []string) bool {
 	return e.emitPyPackItems(e.pyPackItems(group, func(ps PySrc) bool {
 		return ps.Kind == pySourcePlain || ps.Kind == pySourceGenerated
-	}), records)
+	}), records, e.d.pySrcGroups[group].Selective)
 }
 
 func (e *EmitContext) emitPyProtoPacks(group int, event bool) {
 	e.emitPyPackItems(e.pyPackItems(group, func(ps PySrc) bool {
 		return ps.Kind == pySourceProto && ps.Event == event
-	}), nil)
+	}), nil, false)
 }
 
-func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool {
+func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string, selective bool) bool {
 	d := e.d
 
 	if d.pyBuildNoPY && d.pyBuildNoPYC {
@@ -265,7 +265,11 @@ func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool
 			}
 		}
 
-		e.emitConfCommand(strPy3ResfsPack, args)
+		if selective {
+			e.emitConfCommand(strPy3ResfsPackSelective, args)
+		} else {
+			e.emitConfCommand(strPy3ResfsPack, args)
+		}
 	}
 
 	return true
