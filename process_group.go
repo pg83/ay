@@ -7,7 +7,8 @@ import (
 	"golang.org/x/term"
 )
 
-func setupTestProcessGroup(disabled bool) {
+// Match the launcher policy in devtools/ya/cpp/lib/pgroup.cpp.
+func setupYaProcessGroup(disabled bool) {
 	const variable = "YA_NEW_PGROUP"
 
 	switch os.Getenv(variable) {

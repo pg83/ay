@@ -24,7 +24,7 @@ var commands = []Command{
 			"unauthenticated fetch_from_sandbox.py; untar/copy outputs into the build dir.",
 	},
 	{
-		path: []string{"make"}, run: cmdMake,
+		path: []string{"make"}, run: cmdMake, yaCompatible: true,
 		help: "🔨 Generate the build graph for the given targets and write it as JSON.\n" +
 			"Mirrors ymake: --source-root, --sandboxing, -G, -j.",
 	},
@@ -170,10 +170,11 @@ func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
 }
 
 type Command struct {
-	path []string
-	run  func(g GlobalFlags, args []string) int
-	help string
-	hide bool
+	path         []string
+	run          func(g GlobalFlags, args []string) int
+	help         string
+	hide         bool
+	yaCompatible bool
 }
 
 func clHeader(s string) string {
@@ -257,7 +258,13 @@ func runCommand(argv []string, g GlobalFlags) int {
 	}
 
 	if best >= 0 {
-		return commands[best].run(g, argv[bestLen:])
+		command := commands[best]
+
+		if command.yaCompatible {
+			setupYaProcessGroup(g.NoNewPgroup)
+		}
+
+		return command.run(g, argv[bestLen:])
 	}
 
 	for _, c := range commands {

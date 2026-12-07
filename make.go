@@ -170,10 +170,6 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	mf := parseMakeFlags(args)
 
-	if mf.testLevel > 0 {
-		setupTestProcessGroup(g.NoNewPgroup)
-	}
-
 	mf.verbose = mf.verbose || g.Verbose
 
 	if len(mf.targets) == 0 {
