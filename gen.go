@@ -442,9 +442,15 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets Ma
 		ctx.emit.results = ctx.emit.results[:0]
 	}
 
-	ctx.emitDiscoveredModuleTests(suites)
+	firstTestResult := len(emitter.results)
+	required := ctx.emitDiscoveredModuleTests(suites)
+	endTestResults := len(emitter.results)
 	ctx.scannerTarget.fixer.finish(ctx.emit)
 	ctx.selectFileTargets(targets.fileArgs)
+
+	if tests != nil && tests.stripIdleBuildResults {
+		emitter.stripIdleResults(firstTestResult, endTestResults, required)
+	}
 
 	if ctx.buckets.h1Mismatches > 0 {
 		onWarn(Warn{

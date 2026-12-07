@@ -43,6 +43,7 @@ type MakeFlags struct {
 
 	addModulesToResults      bool
 	stripPackagesFromResults bool
+	stripIdleBuildResults    *bool
 	srcRoot                  string
 	bldRoot                  string
 	outRoot                  string
@@ -444,9 +445,9 @@ func parseMakeFlags(args []string) *MakeFlags {
 	state := getopt.NewState(append([]string{"ay-make"}, args...))
 
 	config := getopt.Config{
-		Opts: getopt.OptStr("GrdktThx:D:j:B:o:I:C:"),
+		Opts: getopt.OptStr("GrdktbThx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
-			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-type:,test-tag:,test-traceback:," +
+			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-type:,test-tag:,test-traceback:,build-all,strip-idle-build-results,no-strip-idle-build-results," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
@@ -490,6 +491,10 @@ func parseMakeFlags(args []string) *MakeFlags {
 		case opt.Char == 't':
 			mf.testLevel++
 			mf.runTests++
+		case opt.Char == 'b' || opt.Name == "build-all" || opt.Name == "no-strip-idle-build-results":
+			mf.stripIdleBuildResults = ptr(false)
+		case opt.Name == "strip-idle-build-results":
+			mf.stripIdleBuildResults = ptr(true)
 		case opt.Char == 'o' || opt.Name == "output":
 			mf.outRoot = opt.OptArg
 		case opt.Char == 'I' || opt.Name == "install":
@@ -746,6 +751,7 @@ ya compatibility flags:
   --ignore-nodes-exit-code      Accepted, not modeled.
   --warning-mode <modes>        Accepted, not modeled.
   --cache-tests                 Test outputs are tarred (no dir outputs).
+  -b, --build-all               Keep idle build results when running tests.
   --output-only-tests           Accepted, not modeled.
   --cache-namespace <name>      Accepted, not modeled.
   --report-skipped-suites       Accepted, not modeled.

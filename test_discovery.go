@@ -152,7 +152,7 @@ func (ctx *GenCtx) prepareDiscoveredModuleTests(discovered []DiscoveredTargets) 
 	return prepared
 }
 
-func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) {
+func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) (required BitSet) {
 	if len(suites) == 0 {
 		return
 	}
@@ -176,10 +176,19 @@ func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) {
 			suite.deps = append(suite.deps, outputs[suite.projectPath.source()]...)
 		}
 
-		for _, ref := range ctx.emitTestSuite(suite) {
+		tests := ctx.emitTestSuite(suite)
+		for _, ref := range tests {
 			ctx.emit.result(ref)
 		}
+
+		if len(tests) != 0 && ctx.tests.stripIdleBuildResults {
+			for _, ref := range suite.deps {
+				required.add(uint32(ref))
+			}
+		}
 	}
+
+	return required
 }
 
 func (ctx *GenCtx) resolvedTestSuites(suites []*TestSuite) []*TestSuite {

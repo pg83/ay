@@ -108,8 +108,21 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 
 	opts.stripIdleBuildResults = true
 
+	if v, ok := yaConf["strip_idle_build_results"].(bool); ok {
+		opts.stripIdleBuildResults = v
+	}
+
+	makeYaConf, _ := yaConf["make"].(map[string]any)
+	if v, ok := makeYaConf["strip_idle_build_results"].(bool); ok {
+		opts.stripIdleBuildResults = v
+	}
+
 	if v, ok := os.LookupEnv("YA_STRIP_IDLE_BUILD_RESULTS"); ok {
 		opts.stripIdleBuildResults = envEnabled(v)
+	}
+
+	if mf.stripIdleBuildResults != nil {
+		opts.stripIdleBuildResults = *mf.stripIdleBuildResults
 	}
 
 	opts.dirOutputsInNodes = yaConf["dir_outputs_in_nodes"] == true

@@ -284,6 +284,20 @@ func (e *StreamingEmitter) dropUnresolvable(stuck []NodeRef) {
 	e.results = results
 }
 
+func (e *StreamingEmitter) stripIdleResults(firstTestResult, endTestResults int, required BitSet) {
+	results := e.results[:0]
+
+	for i, ref := range e.results {
+		if i >= firstTestResult && i < endTestResults || required.has(uint32(ref)) {
+			results = append(results, ref)
+		}
+	}
+
+	e.results = results
+	// Prune the graph from the retained results before promoting its modules.
+	e.publicationRoots = e.publicationRoots[:0]
+}
+
 func (e *StreamingEmitter) stripPackageResults() {
 	results := e.results[:0]
 
