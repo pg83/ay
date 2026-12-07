@@ -681,6 +681,13 @@ func (e *EmitContext) emitPyProtoGroupResources(group int) ([]NodeRef, []VFS) {
 	var refs []NodeRef
 	var outputs []VFS
 
+	if e.pyStaticPacks() {
+		e.emitPyProtoPacks(group, false)
+		e.emitPyProtoPacks(group, true)
+
+		return nil, nil
+	}
+
 	for _, event := range []bool{false, true} {
 		entries, ends := e.collectPyProtoGroupResEntries(group, event)
 		lo := 0

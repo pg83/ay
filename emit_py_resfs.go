@@ -41,16 +41,20 @@ func (e *EmitContext) pyPackGroupSize() int {
 	return pyPackGroupSize
 }
 
-func (e *EmitContext) pyPackItems(group int) []PyPackItem {
+func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackItem {
 	var items []PyPackItem
 
 	for _, ps := range e.pySrcsReg {
-		if ps.Group != group || ps.Kind != pySourcePlain && ps.Kind != pySourceGenerated {
+		if ps.Group != group || !wanted(ps) {
 			continue
 		}
 
 		module := strings.TrimSuffix(ps.Module.sharedString(), ".py")
 		arg := ps.Arg.string()
+
+		if ps.Kind == pySourceProto {
+			arg = ps.Token.string()
+		}
 
 		if rest, ok := strings.CutPrefix(arg, "$(S)/"); ok {
 			arg = "${ARCADIA_ROOT}/" + rest
@@ -186,13 +190,23 @@ func (e *EmitContext) pyNamespaceRecords(namespaces []pyNamespaceEntry) []string
 }
 
 func (e *EmitContext) emitPyPacks(group int, records []string) bool {
+	return e.emitPyPackItems(e.pyPackItems(group, func(ps PySrc) bool {
+		return ps.Kind == pySourcePlain || ps.Kind == pySourceGenerated
+	}), records)
+}
+
+func (e *EmitContext) emitPyProtoPacks(group int, event bool) {
+	e.emitPyPackItems(e.pyPackItems(group, func(ps PySrc) bool {
+		return ps.Kind == pySourceProto && ps.Event == event
+	}), nil)
+}
+
+func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool {
 	d := e.d
 
 	if d.pyBuildNoPY && d.pyBuildNoPYC {
 		return false
 	}
-
-	items := e.pyPackItems(group)
 
 	if len(items) == 0 {
 		return false

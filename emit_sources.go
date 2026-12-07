@@ -25,7 +25,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module)
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
-			packed := py.Kind != pySourceProto && e.pyStaticPacks()
+			packed := e.pyStaticPacks()
 			yapyc := !packed && (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
 
 			if yapyc {
