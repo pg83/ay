@@ -412,7 +412,7 @@ func debugInfoFlags(env Environment, flags map[string]string) []ANY {
 	case env.is(envNO_DEBUGINFO, strYes):
 		return nil
 	case env.bool(envCLANG) && env.is(envDEBUGINFO_LINES_ONLY, strYes):
-		return []ANY{argGlineTablesOnly.any()}
+		return append(shellWordANYs(flags["_DWARF_VERSION_FLAGS"]), argGlineTablesOnly.any())
 	}
 
 	return shellWordANYs(flags["_DEBUG_INFO_FLAGS"])

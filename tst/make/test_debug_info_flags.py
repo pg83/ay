@@ -29,11 +29,6 @@ END()
         self.write("generator/ya.make", "PROGRAM(generator)\nSRCS(main.cpp)\nEND()\n")
         self.write("generator/main.cpp", "int main() { return 0; }\n")
 
-    def line_debug_flags(self, *dwarf_flags):
-        core = (self.root / "build/ymake.core.conf").read_text()
-        # The legacy line-tables rule uses only -gline-tables-only.
-        return (*dwarf_flags, LINE_TABLES) if "$_DWARF_VERSION_FLAGS" in core else (LINE_TABLES,)
-
     def assert_debug_flags(self, graph, output, *expected):
         args = self.node(graph, output)["cmds"][0]["cmd_args"]
         start = args.index("-O3") + 1
@@ -42,7 +37,7 @@ END()
 
     def test_line_tables_keep_the_configured_dwarf_version(self):
         graph = self.graph(*self.linux_flags)
-        expected = self.line_debug_flags(DWARF_DEFAULT)
+        expected = (DWARF_DEFAULT, LINE_TABLES)
         for output in ("answer.c.o", "answer.cpp.o", "entry.S.o", "kernel.cu.o",
                        "split.75.cubin", "split.ii", "split.cudafe1.cpp.o"):
             with self.subTest(output=output):
@@ -53,7 +48,7 @@ END()
         dwarf_flags = ("-gdwarf-5", "-fdebug-default-version=5")
         graph = self.graph(*self.linux_flags, "--target-platform-flag=_DWARF_VERSION_FLAGS=" + " ".join(dwarf_flags),
                            "--host-platform-flag=NO_DEBUGINFO=no")
-        expected = self.line_debug_flags(*dwarf_flags)
+        expected = (*dwarf_flags, LINE_TABLES)
         for output in ("answer.cpp.o", "kernel.cu.o"):
             with self.subTest(output=output):
                 self.assert_debug_flags(graph, output, *expected)
