@@ -37,8 +37,6 @@ type CmdMod struct {
 type CmdXfm struct {
 	mods []CmdMod
 	body CmdTerm
-	slot int32
-	cut  int
 }
 
 type CmdCall struct {
@@ -48,7 +46,6 @@ type CmdCall struct {
 
 type CmdTemplate struct {
 	script CmdScript
-	slots  int32
 }
 
 type CmdParser struct {
@@ -57,14 +54,13 @@ type CmdParser struct {
 	text  string
 	has   bool
 	depth int
-	slots int32
 }
 
 func parseCmdTemplate(src string) *CmdTemplate {
 	p := CmdParser{lex: CmdLexer{src: src}}
 	script := p.script()
 
-	return &CmdTemplate{script: script, slots: p.slots}
+	return &CmdTemplate{script: script}
 }
 
 func (p *CmdParser) peek() CmdTok {
@@ -232,9 +228,7 @@ func (p *CmdParser) quoted(arg CmdArg, quote CmdTok) CmdArg {
 }
 
 func (p *CmdParser) transformation() CmdTerm {
-	xfm := &CmdXfm{slot: p.slots}
-
-	p.slots++
+	xfm := &CmdXfm{}
 
 	if p.peek() == cmdTokIdentifier {
 		name := p.take()
@@ -289,16 +283,6 @@ func (p *CmdParser) transformation() CmdTerm {
 		}
 
 		p.expect(cmdTokModEnd)
-	}
-
-	xfm.cut = len(xfm.mods)
-
-	for i, mod := range xfm.mods {
-		if mod.fn.preevaluated() {
-			xfm.cut = i
-
-			break
-		}
 	}
 
 	switch p.peek() {

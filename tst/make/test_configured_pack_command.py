@@ -49,3 +49,13 @@ class ConfiguredPackCommandTest(MakeTest):
         args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in self.pack()["cmds"][0]["cmd_args"]]
         self.assertNotIn("--srcpath", args)
         self.assertEqual(args[args.index("--src") + 1], f"$(S)/{PROJECT}/answer.py")
+
+    def test_configuration_variables_are_inlined(self):
+        conf = (self.root / CORE_CONF).read_text()
+        self.write_tree(CORE_CONF, conf + '\nE2E_PACK_FLAGS=--e2e-a --e2e-b\nE2E_PACK_ENV=${env:"E2E_VAR=2"}\n')
+        self.edit_command(('${tool:"tools/pyres_pack"} --output',
+                           '${tool:"tools/pyres_pack"} $E2E_PACK_FLAGS $E2E_PACK_ENV --e2e-out=$ARCADIA_BUILD_ROOT/e2e --output'))
+        command, = self.pack()["cmds"]
+        args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
+        self.assertEqual(args[1:5], ["--e2e-a", "--e2e-b", "--e2e-out=$(B)/e2e", "--output"])
+        self.assertEqual(command["env"]["E2E_VAR"], "2")

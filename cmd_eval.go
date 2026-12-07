@@ -5,12 +5,6 @@ import (
 	"strings"
 )
 
-const (
-	cmdValueInputs CmdValueKind = iota + 1
-	cmdValueOutputs
-	cmdValueTools
-)
-
 type CmdInput struct {
 	path VFS
 	text bool
@@ -27,31 +21,23 @@ type CmdTool struct {
 	binary VFS
 }
 
-type CmdValueKind uint8
-
-type CmdValue struct {
-	kind  CmdValueKind
-	first int32
-	count int32
-}
-
 type CmdEval struct {
-	e        *EmitContext
-	name     STR
-	locals   []confMacroBinding
-	bindings BumpAllocator[confMacroBinding]
-	inputs   []CmdInput
-	outputs  []CmdOutput
-	tools    []CmdTool
-	coords   []int32
-	values   []CmdValue
-	words    []ANY
-	args     []ANY
-	text     []byte
-	cmds     []Cmd
-	env      EnvVars
-	kv       KV
-	kvExts   []KVExt
+	e         *EmitContext
+	name      STR
+	locals    []confMacroBinding
+	bindings  BumpAllocator[confMacroBinding]
+	vars      Environment
+	expanding []ENV
+	inputs    []CmdInput
+	outputs   []CmdOutput
+	tools     []CmdTool
+	words     []ANY
+	args      []ANY
+	cmds      []Cmd
+	cmdEnv    EnvVars
+	resources []STR
+	kv        KV
+	kvExts    []KVExt
 }
 
 func (ctx *GenCtx) takeCmdEval() *CmdEval {
@@ -74,6 +60,22 @@ func (c *confCommand) template() *CmdTemplate {
 	return c.tpl
 }
 
+func (ctx *GenCtx) cmdFragment(text STR) *CmdTemplate {
+	if tpl, ok := ctx.cmdFragments[text]; ok {
+		return tpl
+	}
+
+	if ctx.cmdFragments == nil {
+		ctx.cmdFragments = map[STR]*CmdTemplate{}
+	}
+
+	tpl := parseCmdTemplate(text.string())
+
+	ctx.cmdFragments[text] = tpl
+
+	return tpl
+}
+
 func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	program := e.instance.Platform.conf.program
 	command := program.commands[name.string()]
@@ -92,7 +94,7 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
 
-	ev.start(e, name, tpl)
+	ev.start(e, name)
 
 	locals, failure := macro.sig.bind(args, &ev.bindings)
 
@@ -101,17 +103,16 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	}
 
 	ev.locals = locals
-	ev.preevaluate(tpl.script)
 	ev.render(tpl.script)
 	ev.emit()
 }
 
-func (ev *CmdEval) start(e *EmitContext, name STR, tpl *CmdTemplate) {
+func (ev *CmdEval) start(e *EmitContext, name STR) {
 	ev.e, ev.name = e, name
-	ev.inputs, ev.outputs, ev.tools, ev.coords = ev.inputs[:0], ev.outputs[:0], ev.tools[:0], ev.coords[:0]
-	ev.values = slices.Grow(ev.values[:0], int(tpl.slots))[:tpl.slots]
-	clear(ev.values)
-	ev.cmds, ev.env, ev.kvExts = ev.cmds[:0], ev.env[:0], ev.kvExts[:0]
+	ev.vars = Environment{s: &e.frame.ifEnv, resourceUses: &ev.resources}
+	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
+	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
+	ev.resources, ev.kvExts = ev.resources[:0], ev.kvExts[:0]
 	ev.kv = KV{}
 }
 
@@ -134,13 +135,7 @@ func (ev *CmdEval) termWords(t CmdTerm, out []ANY) []ANY {
 	case cmdTermText:
 		return append(out, t.text)
 	case cmdTermVar:
-		values, ok := ev.local(t.name)
-
-		if !ok {
-			ev.unsupported("variable $" + t.name.string())
-		}
-
-		return append(out, values...)
+		return ev.varWords(t, out)
 	case cmdTermXfm:
 		return ev.renderXfm(t.xfm, out)
 	}
@@ -150,8 +145,91 @@ func (ev *CmdEval) termWords(t CmdTerm, out []ANY) []ANY {
 	return out
 }
 
+func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
+	if values, ok := ev.local(t.name); ok {
+		return append(out, values...)
+	}
+
+	id := t.env
+	kind, value := ev.vars.s.lookup(id)
+
+	switch kind {
+	case envAbsent:
+		return out
+	case envVFS:
+		ev.vars.recordResourceUse(id)
+
+		return append(out, VFS(uint32(value)).any())
+	}
+
+	ev.vars.recordResourceUse(id)
+
+	if kind != envStr {
+		value = internStr(ev.vars.string(id))
+	}
+
+	if value == 0 || value == strEmpty {
+		return out
+	}
+
+	if slices.Contains(ev.expanding, id) {
+		ev.unsupported("variable $" + t.name.string() + " that refers to itself")
+	}
+
+	fragment := ev.e.ctx.cmdFragment(value)
+
+	switch len(fragment.script) {
+	case 0:
+		return out
+	case 1:
+	default:
+		throwFmt("%s: unexpected multicommand substitution: %s", ev.name.string(), t.name.string())
+	}
+
+	ev.expanding = append(ev.expanding, id)
+
+	for _, arg := range fragment.script[0] {
+		out = ev.renderArg(arg, out)
+	}
+
+	ev.expanding = ev.expanding[:len(ev.expanding)-1]
+
+	return out
+}
+
+func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
+	if len(arg) == 1 {
+		return ev.termWords(arg[0], out)
+	}
+
+	var buf [128]byte
+
+	text := buf[:0]
+	mark := len(out)
+
+	for _, t := range arg {
+		out = ev.termWords(t, out)
+
+		switch n := len(out) - mark; {
+		case n > 1:
+			ev.unsupported("a list inside a concatenated argument")
+		case n == 1:
+			text = appendANYText(text, out[mark])
+			out = out[:mark]
+		}
+	}
+
+	if s := bytesString(text); vfsHasPrefix(s) {
+		return append(out, intern(s).any())
+	}
+
+	return append(out, internBytes(text).any())
+}
+
 func (ev *CmdEval) modText(arg CmdArg) string {
-	ev.text = ev.text[:0]
+	var buf [64]byte
+
+	text := buf[:0]
 
 	for _, t := range arg {
 		mark := len(ev.words)
@@ -159,38 +237,23 @@ func (ev *CmdEval) modText(arg CmdArg) string {
 		ev.words = ev.termWords(t, ev.words)
 
 		for _, w := range ev.words[mark:] {
-			ev.text = append(ev.text, w.string()...)
+			text = appendANYText(text, w)
 		}
 
 		ev.words = ev.words[:mark]
 	}
 
-	return string(ev.text)
+	return string(text)
 }
 
-func (ev *CmdEval) preevaluate(script CmdScript) {
-	for _, command := range script {
-		for _, arg := range command {
-			for _, t := range arg {
-				if t.kind == cmdTermXfm && t.xfm.cut < len(t.xfm.mods) {
-					ev.preevaluateXfm(t.xfm)
-				}
-			}
-		}
-	}
-}
+func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
+	mark := len(out)
 
-func (ev *CmdEval) preevaluateXfm(x *CmdXfm) {
-	mark := len(ev.words)
+	out = ev.termWords(x.body, out)
 
-	ev.words = ev.termWords(x.body, ev.words)
-
-	words := ev.words[mark:]
-
-	var value CmdValue
-
-	for i := len(x.mods) - 1; i >= x.cut; i-- {
+	for i := len(x.mods) - 1; i >= 0; i-- {
 		mod := &x.mods[i]
+		words := out[mark:]
 
 		switch mod.fn {
 		case cmdFnInput:
@@ -198,150 +261,40 @@ func (ev *CmdEval) preevaluateXfm(x *CmdXfm) {
 				ev.unsupported("an input without the TEXT context")
 			}
 
-			value = ev.addInputs(words, true)
-		case cmdFnOutput:
-			value = ev.addOutputs(words)
-		case cmdFnTool:
-			value = ev.addTools(words)
-		case cmdFnGlobal, cmdFnNoAutoSrc:
-			if value.kind != cmdValueOutputs {
-				throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
-			}
+			for j, w := range words {
+				path := ev.inputPath(w)
 
-			for _, c := range ev.coords[value.first : value.first+value.count] {
+				ev.addInput(CmdInput{path: path, text: true})
+				words[j] = path.any()
+			}
+		case cmdFnOutput:
+			for j, w := range words {
+				path := ev.outputPath(w)
+
+				ev.addOutput(path)
+				words[j] = path.any()
+			}
+		case cmdFnTool:
+			for j, w := range words {
+				ref, binary := ev.e.tool(internArg(w.string()))
+
+				ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
+				words[j] = binary.any()
+			}
+		case cmdFnGlobal, cmdFnNoAutoSrc:
+			for _, w := range words {
+				k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
+
+				if k < 0 {
+					throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
+				}
+
 				if mod.fn == cmdFnGlobal {
-					ev.outputs[c].global = true
+					ev.outputs[k].global = true
 				} else {
-					ev.outputs[c].noauto = true
+					ev.outputs[k].noauto = true
 				}
 			}
-		default:
-			ev.unsupported("modifier " + mod.fn.name())
-		}
-	}
-
-	ev.words = ev.words[:mark]
-	ev.values[x.slot] = value
-}
-
-func (ev *CmdEval) addInputs(words []ANY, text bool) CmdValue {
-	value := CmdValue{kind: cmdValueInputs, first: int32(len(ev.coords))}
-
-	for _, w := range words {
-		path := w.vfs()
-
-		if path == 0 {
-			ev.unsupported("an input that is not a resolved path")
-		}
-
-		c := len(ev.inputs)
-
-		for i := range ev.inputs {
-			if ev.inputs[i] == (CmdInput{path: path, text: text}) {
-				c = i
-
-				break
-			}
-		}
-
-		if c == len(ev.inputs) {
-			ev.inputs = append(ev.inputs, CmdInput{path: path, text: text})
-		}
-
-		ev.coords = append(ev.coords, int32(c))
-	}
-
-	value.count = int32(len(ev.coords)) - value.first
-
-	return value
-}
-
-func (ev *CmdEval) addOutputs(words []ANY) CmdValue {
-	value := CmdValue{kind: cmdValueOutputs, first: int32(len(ev.coords))}
-
-	for _, w := range words {
-		path := w.vfs()
-
-		if path == 0 {
-			name := w.string()
-
-			if name == "" {
-				throwFmt("%s: unexpected empty path", ev.name.string())
-			}
-
-			if strings.ContainsRune(name, '$') {
-				ev.unsupported("an output under a root variable")
-			}
-
-			path = build(ev.e.instance.Path.relString(), "/", name)
-		}
-
-		c := len(ev.outputs)
-
-		for i := range ev.outputs {
-			if ev.outputs[i].path == path {
-				c = i
-
-				break
-			}
-		}
-
-		if c == len(ev.outputs) {
-			ev.outputs = append(ev.outputs, CmdOutput{path: path})
-		}
-
-		ev.coords = append(ev.coords, int32(c))
-	}
-
-	value.count = int32(len(ev.coords)) - value.first
-
-	return value
-}
-
-func (ev *CmdEval) addTools(words []ANY) CmdValue {
-	value := CmdValue{kind: cmdValueTools, first: int32(len(ev.coords))}
-
-	for _, w := range words {
-		ref, binary := ev.e.tool(internArg(w.string()))
-
-		ev.coords = append(ev.coords, int32(len(ev.tools)))
-		ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
-	}
-
-	value.count = int32(len(ev.coords)) - value.first
-
-	return value
-}
-
-func (ev *CmdEval) valueWords(value CmdValue, out []ANY) []ANY {
-	for _, c := range ev.coords[value.first : value.first+value.count] {
-		switch value.kind {
-		case cmdValueInputs:
-			out = append(out, ev.inputs[c].path.any())
-		case cmdValueOutputs:
-			out = append(out, ev.outputs[c].path.any())
-		default:
-			out = append(out, ev.tools[c].binary.any())
-		}
-	}
-
-	return out
-}
-
-func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
-	mark := len(out)
-
-	if x.cut < len(x.mods) {
-		out = ev.valueWords(ev.values[x.slot], out)
-	} else {
-		out = ev.termWords(x.body, out)
-	}
-
-	for i := x.cut - 1; i >= 0; i-- {
-		mod := &x.mods[i]
-		words := out[mark:]
-
-		switch mod.fn {
 		case cmdFnHide:
 			out = out[:mark]
 		case cmdFnKeyValue:
@@ -380,6 +333,46 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 	}
 
 	return out
+}
+
+func (ev *CmdEval) inputPath(w ANY) VFS {
+	path := w.vfs()
+
+	if path == 0 {
+		ev.unsupported("an input that is not a resolved path")
+	}
+
+	return path
+}
+
+func (ev *CmdEval) addInput(input CmdInput) {
+	if !slices.Contains(ev.inputs, input) {
+		ev.inputs = append(ev.inputs, input)
+	}
+}
+
+func (ev *CmdEval) outputPath(w ANY) VFS {
+	if path := w.vfs(); path != 0 {
+		return path
+	}
+
+	name := w.string()
+
+	if name == "" {
+		throwFmt("%s: unexpected empty path", ev.name.string())
+	}
+
+	if strings.ContainsRune(name, '$') {
+		ev.unsupported("an output under a root variable")
+	}
+
+	return build(ev.e.instance.Path.relString(), "/", name)
+}
+
+func (ev *CmdEval) addOutput(path VFS) {
+	if !slices.ContainsFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path }) {
+		ev.outputs = append(ev.outputs, CmdOutput{path: path})
+	}
 }
 
 func (ev *CmdEval) setKV(words []ANY) {
@@ -457,15 +450,15 @@ func (ev *CmdEval) setEnv(def string) {
 
 	id := internEnv(name)
 
-	for i := range ev.env {
-		if ev.env[i].Name == id {
-			ev.env[i].Value = internAny(value)
+	for i := range ev.cmdEnv {
+		if ev.cmdEnv[i].Name == id {
+			ev.cmdEnv[i].Value = internAny(value)
 
 			return
 		}
 	}
 
-	ev.env = append(ev.env, EnvVar{Name: id, Value: internAny(value)})
+	ev.cmdEnv = append(ev.cmdEnv, EnvVar{Name: id, Value: internAny(value)})
 }
 
 func (ev *CmdEval) render(script CmdScript) {
@@ -473,36 +466,20 @@ func (ev *CmdEval) render(script CmdScript) {
 
 	for _, command := range script {
 		ev.args = ev.args[:0]
-		ev.env = append(ev.env[:0], envVarsVCS...)
+		ev.cmdEnv = append(ev.cmdEnv[:0], envVarsVCS...)
+		ev.resources = ev.resources[:0]
 
 		for _, arg := range command {
-			if len(arg) == 1 {
-				ev.args = ev.termWords(arg[0], ev.args)
-
-				continue
-			}
-
-			mark := len(ev.args)
-
-			ev.text = ev.text[:0]
-
-			for _, t := range arg {
-				ev.args = ev.termWords(t, ev.args)
-
-				if len(ev.args)-mark > 1 {
-					ev.unsupported("a list inside a concatenated argument")
-				}
-
-				if len(ev.args) > mark {
-					ev.text = append(ev.text, ev.args[mark].string()...)
-					ev.args = ev.args[:mark]
-				}
-			}
-
-			ev.args = append(ev.args, internBytes(ev.text).any())
+			ev.args = ev.renderArg(arg, ev.args)
 		}
 
-		ev.cmds = append(ev.cmds, Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.env...)})
+		cmd := Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.cmdEnv...)}
+
+		if len(ev.resources) > 0 {
+			cmd.Resources = na.strs.list(ev.resources...)
+		}
+
+		ev.cmds = append(ev.cmds, cmd)
 	}
 }
 
@@ -523,10 +500,6 @@ func (ev *CmdEval) emit() {
 	}
 
 	for _, input := range ev.inputs {
-		if !input.text {
-			ev.unsupported("an input that is scanned for includes")
-		}
-
 		if input.path.isBuild() && e.codegen.use(input.path) == nil {
 			throwFmt("%s: no producer for %s", ev.name.string(), input.path.string())
 		}
@@ -548,14 +521,13 @@ func (ev *CmdEval) emit() {
 	na.vfs.commit(len(outputs))
 
 	toolRefs := na.refList(refs...)
-	kv := ev.e.ctx.sharedKV(ev.kv)
 	cmd := ev.cmds[0]
 
 	node := NodeSpec{Node: Node{Platform: e.instance.Platform,
 		Cmds: na.cmdList(cmd), Env: cmd.Env,
 		Inputs:         na.rootInputList(na.vfsList(binaries...), appendRootInputRuns(nil, sources)...),
 		Outputs:        outputs[:len(outputs):len(outputs)],
-		KV:             kv,
+		KV:             e.ctx.sharedKV(ev.kv),
 		ForeignDepRefs: toolRefs}, input: InputSpec{text: text},
 	}
 

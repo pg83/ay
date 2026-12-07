@@ -82,17 +82,6 @@ const (
 
 type CmdFunc uint8
 
-func (fn CmdFunc) preevaluated() bool {
-	switch fn {
-	case cmdFnInput, cmdFnOutput, cmdFnTmp, cmdFnTool, cmdFnResult, cmdFnOutputInclude, cmdFnOutInclsFromInput,
-		cmdFnInducedDeps, cmdFnContext, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir,
-		cmdFnNoTransformRelativeBuildDir, cmdFnDirAllowed, cmdFnAddToIncl, cmdFnGlobal, cmdFnMain, cmdFnAddToModOutputs:
-		return true
-	}
-
-	return false
-}
-
 func (fn CmdFunc) name() string {
 	for name, id := range cmdFuncByName {
 		if id == fn {
