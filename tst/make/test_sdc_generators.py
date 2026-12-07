@@ -166,6 +166,42 @@ class SdcGeneratorsTest(SdcDiagnosticsFixture):
                 self.write("answer.h", "#pragma once\nnamespace e2e { class Answer {}; class Wrapper {}; }\n")
                 self.node(self.graph(), "answer.task.cpp")
 
+    def test_header_only_archive_reaches_generated_pch_and_its_tool(self):
+        header = f"'${{ARCADIA_BUILD_ROOT}}/{PROJECT}/generated/diagnostics_impl.h'"
+        pch = header.removesuffix("'") + ".pch'"
+        self.write("ya.make", (
+            "LIBRARY(diagnostics)\n"
+            "CFLAGS(-DDIAGNOSTICS_OWNER)\n"
+            f"DECLARE_IN_DIRS(DESCRIPTOR *.yaml SRCDIR ${{ARCADIA_ROOT}}/{PROJECT} DIRS descriptions RECURSIVE)\n"
+            f"RUN_PROGRAM({PROJECT}/generator --cpp {header} IN ${{DESCRIPTOR_FILES}} OUT {header})\n"
+            f"GEN_PCH_FILE({header} {pch})\n"
+            "END()\n"
+        ))
+        self.write("descriptions/nested/ready.yaml", "ready: true\n")
+        self.write("generator/ya.make", "PROGRAM()\nSRCS(main.cpp)\nEND()\n")
+        self.write("generator/main.cpp", "int main() { return 0; }\n")
+
+        graph = self.graph("--dist", "-DUSE_PREBUILT_TOOLS=no")
+        archive = self.node(graph, "libdiagnostics.a")
+        header_path = f"$(B)/{PROJECT}/generated/diagnostics_impl.h"
+        pch_path = header_path + ".pch"
+        self.assertIn(archive["uid"], graph["result"])
+        self.assertEqual(archive["inputs"].count(pch_path), 1)
+        self.assertNotIn(pch_path, args(archive))
+
+        pch = self.node(graph, "generated/diagnostics_impl.h.pch")
+        header_node = self.node(graph, "generated/diagnostics_impl.h")
+        generator = self.node(graph, "generator/generator")
+        project_nodes = {node["uid"] for node in graph["graph"]
+                         if any(path.startswith(f"$(B)/{PROJECT}/") for path in node["outputs"])}
+        self.assertEqual([uid for uid in archive["deps"] if uid in project_nodes], [pch["uid"]])
+        self.assertIn(header_node["uid"], pch["deps"])
+        self.assertIn(header_path, pch["inputs"])
+        self.assertIn("-DDIAGNOSTICS_OWNER", args(pch))
+        self.assertEqual([uid for uid in header_node["deps"] if uid in project_nodes], [generator["uid"]])
+        self.assertEqual(args(header_node), [f"$(B)/{PROJECT}/generator/generator", "--cpp", header_path])
+        self.assertIn(f"$(S)/{PROJECT}/descriptions/nested/ready.yaml", header_node["inputs"])
+
     def test_gen_pch_file_first_consumer_context(self):
         self.write("lib/ya.make", f"LIBRARY()\nADDINCL(GLOBAL ${{ARCADIA_BUILD_ROOT}}/{PROJECT} {PROJECT}/lib/private)\nCFLAGS(-DLIB_FLAG GLOBAL -DLIB_GLOBAL)\nGEN_PCH_FILE({PROJECT}/lib/b_impl.h ${{ARCADIA_BUILD_ROOT}}/{PROJECT}/lib/b_impl.h.pch)\nSRCS(lib.cpp)\nEND()\n")
         self.write("lib/private/p.h", "#pragma once\n")
