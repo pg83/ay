@@ -49,7 +49,7 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 		}
 
 		module := strings.TrimSuffix(ps.Module.sharedString(), ".py")
-		arg := ps.Arg.string()
+		arg := ps.written().string()
 
 		if ps.Kind == pySourceProto {
 			arg = ps.Token.string()
@@ -62,7 +62,7 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 		}
 
 		items = append(items, PyPackItem{
-			srcx: ps.Path.relString() + "-",
+			srcx: e.pyRootRelative(arg) + "-",
 			dest: "py/" + strings.ReplaceAll(module, ".", "/") + ".py",
 			arg:  arg,
 			path: ps.Path,
@@ -73,6 +73,126 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 	slices.SortStableFunc(items, func(a, b PyPackItem) int { return strings.Compare(a.dest, b.dest) })
 
 	return items
+}
+
+func (ps PySrc) written() ANY {
+	if ps.Arg == 0 {
+		return ps.Token
+	}
+
+	return ps.Arg
+}
+
+func (e *EmitContext) pyBytecodeSourceName(ps PySrc) string {
+	return renderResourceKvCmd(e.pyRootrelArcSrc(ps.written().string()), e.instance.Path.relString())
+}
+
+func (e *EmitContext) pyRootRelative(path string) string {
+	rel := e.pyRootrelArcSrc(path)
+
+	if rest, ok := strings.CutPrefix(rel, "${BINDIR}/"); ok {
+		return e.instance.Path.relString() + "/" + rest
+	}
+
+	if resolved, root := e.pyArcPath(rel); root != 0 {
+		return resolved
+	}
+
+	return rel
+}
+
+func (e *EmitContext) pyRootrelArcSrc(src string) string {
+	if rest, ok := strings.CutPrefix(src, "${ARCADIA_ROOT}/"); ok {
+		return rest
+	}
+
+	if rest, ok := strings.CutPrefix(src, "${ARCADIA_BUILD_ROOT}/"); ok {
+		return rest
+	}
+
+	if rest, ok := strings.CutPrefix(src, "${CURDIR}/"); ok {
+		return e.instance.Path.relString() + "/" + rest
+	}
+
+	if resolved, root := e.pyArcPath(src); root == 'S' {
+		return resolved
+	}
+
+	return src
+}
+
+func (e *EmitContext) pyArcPath(name string) (string, byte) {
+	if name == "" || name[0] == '/' {
+		return "", 0
+	}
+
+	module := e.instance.Path.relString()
+
+	if vfsHasPrefix(name) {
+		v := internClean(name)
+
+		if v.isBuild() {
+			return v.relString(), 'B'
+		}
+
+		return v.relString(), 'S'
+	}
+
+	if v, known := moduleRootedVFS(module, name); known {
+		if v.isSource() && e.pySourceExists(v) {
+			return v.relString(), 'S'
+		}
+
+		if v.isBuild() && e.pyPluginSees(v) {
+			return v.relString(), 'B'
+		}
+
+		return "", 0
+	}
+
+	dirs := e.d.srcDirs
+
+	if len(dirs) > 0 {
+		dirs = dirs[1:]
+	}
+
+	if e.pySourceExists(sourceJoinClean(module, name)) {
+		return sourceJoinClean(module, name).relString(), 'S'
+	}
+
+	for _, dir := range dirs {
+		if dir.isBuild() {
+			if candidate := buildJoinClean(dir.relString(), name); e.pyPluginSees(candidate) {
+				return candidate.relString(), 'B'
+			}
+		} else if candidate := sourceJoinClean(dir.relString(), name); e.pySourceExists(candidate) {
+			return candidate.relString(), 'S'
+		}
+	}
+
+	if candidate := sourceClean(name); e.pySourceExists(candidate) {
+		return candidate.relString(), 'S'
+	}
+
+	for _, candidate := range []VFS{buildJoinClean(module, name), buildClean(name)} {
+		if e.pyPluginSees(candidate) {
+			return candidate.relString(), 'B'
+		}
+	}
+
+	return "", 0
+}
+
+func (e *EmitContext) pySourceExists(path VFS) bool {
+	rel := path.relString()
+
+	return rel != "" && rel != ".." && !strings.HasPrefix(rel, "../") && e.ctx.fs.isFileVFS(path)
+}
+
+func (e *EmitContext) pyPluginSees(path VFS) bool {
+	info := e.codegen.lookup(path)
+
+	return info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial != e.frame.serial
 }
 
 func pyPackGroups(items []PyPackItem, size int) [][]PyPackItem {

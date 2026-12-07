@@ -514,16 +514,14 @@ func (e *EmitContext) emitPyYapyc(ps PySrc, tool PyccTool) {
 				throwFmt("emitPyYapyc: unregistered generated producer for %q", ps.Path.string())
 			}
 
-			moduleName = e.resStr2(srcAbs.relString(), "-")
+			moduleName = e.resStr2(e.pyBytecodeSourceName(ps), "-")
 		} else {
 			genInfo = e.pySourceProducer(ps)
 
 			if e.d.usePython2 {
 				moduleName = e.resStr2(e.py2BytecodeSourceName(ps), "-")
-			} else if genInfo != nil {
-				moduleName = e.resStr2(ps.Token.string(), "-")
 			} else {
-				moduleName = e.resStr2(srcAbs.relString(), "-")
+				moduleName = e.resStr2(e.pyBytecodeSourceName(ps), "-")
 			}
 		}
 
