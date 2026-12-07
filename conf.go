@@ -1248,7 +1248,9 @@ func (t *confTables) build() {
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
 
-	var owners []*ConfFile
+	var owners []string
+
+	variants := map[string][]string{}
 
 	var counts DenseMap[ENV, int]
 	var dependencies []confDependency
@@ -1264,14 +1266,28 @@ func (t *confTables) build() {
 				t.modules.put(internStr(name), module)
 			}
 
-			for name, variants := range r.file.variants {
-				ids := make([]ConfVariant, len(variants))
+			for owner, own := range r.file.variants {
+				all, known := variants[owner]
 
-				for i, variant := range variants {
+				if !known {
+					owners = append(owners, owner)
+				}
+
+				for _, variant := range own {
+					if !slices.Contains(all, variant) {
+						all = append(all, variant)
+					}
+				}
+
+				variants[owner] = all
+
+				ids := make([]ConfVariant, len(all))
+
+				for i, variant := range all {
 					ids[i] = ConfVariant{name: internStr(variant), value: variant}
 				}
 
-				t.variants.put(internStr(name), ids)
+				t.variants.put(internStr(owner), ids)
 			}
 
 			for guard, names := range r.file.calls {
@@ -1292,10 +1308,6 @@ func (t *confTables) build() {
 
 			for guard, own := range r.file.limits {
 				limits[guard] = own
-			}
-
-			if len(r.file.variants) != 0 {
-				owners = append(owners, r.file)
 			}
 
 			seen[r.file] = true
@@ -1431,10 +1443,10 @@ func (t *confTables) build() {
 		}
 	}
 
-	for _, file := range owners {
-		for _, variants := range file.variants {
-			t.uniteLimits(variants)
-		}
+	slices.Sort(owners)
+
+	for _, owner := range owners {
+		t.uniteLimits(variants[owner])
 	}
 
 	for _, module := range t.modules.vals.s {
@@ -1449,24 +1461,20 @@ func (t *confTables) build() {
 		}
 	}
 
-	for _, file := range owners {
-		for owner, variants := range file.variants {
-			t.orderVariants(owner, variants, selfPeers)
-		}
+	for _, owner := range owners {
+		t.orderVariants(owner, variants[owner], selfPeers)
 	}
 
-	for _, file := range owners {
-		for owner, variants := range file.variants {
-			t.peers.put(internStr(owner), t.peerVariants(owner, variants))
+	for _, owner := range owners {
+		t.peers.put(internStr(owner), t.peerVariants(owner, variants[owner]))
 
-			for _, name := range variants {
-				if module, _ := t.modules.get(internStr(name)); module != nil {
-					module.owner = internStr(owner)
-					module.sub = internStr(strings.TrimSuffix(name, "__from__"+owner))
+		for _, name := range variants[owner] {
+			if module, _ := t.modules.get(internStr(name)); module != nil {
+				module.owner = internStr(owner)
+				module.sub = internStr(strings.TrimSuffix(name, "__from__"+owner))
 
-					for _, sub := range selfPeers[module.variable.str()] {
-						module.selfPeers = append(module.selfPeers, internStr(sub))
-					}
+				for _, sub := range selfPeers[module.variable.str()] {
+					module.selfPeers = append(module.selfPeers, internStr(sub))
 				}
 			}
 		}
