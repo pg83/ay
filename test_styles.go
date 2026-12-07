@@ -39,17 +39,9 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 		return
 	}
 
-	var name STR
-
 	switch d.moduleStmt.Name {
-	case tokPy2Program, tokPy2Library, tokPy2Test, tokPytestBin:
-		name = strPy2Flake8
 	case tokPy3Program, tokPy3ProgramBin, tokPy3Library, tokPy23Library, tokPy3Test, tokPy3TestBin, tokYqlUdfMinitest:
-		name = strFlake8
-	}
-
-	if name != 0 {
-		d.styleChecks = append(d.styleChecks, pythonStyleCheck(name, env))
+		d.styleChecks = append(d.styleChecks, pythonStyleCheck(strFlake8, env))
 	}
 
 	checks := d.styleChecks[:0]
@@ -84,15 +76,9 @@ func pythonStyleCheck(name STR, env Environment) StyleCheck {
 	timeVar := envFlake8FileProcessingTime
 
 	switch name {
-	case strFlake8, strPy2Flake8:
+	case strFlake8:
 		check.Peer = "build/external_resources/flake8_py3"
 		check.Resource = strFlake8Py3ResourceGlobal
-
-		if name == strPy2Flake8 {
-			check.Peer = "build/external_resources/flake8_py2"
-			check.Resource = strFlake8Py2ResourceGlobal
-		}
-
 		check.Wrapper = strToolsFlake8LinterMainPy
 
 		if env.bool(envDisableFlake8Migrations) {
@@ -369,7 +355,7 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 
 		e.ctx.resolveStyleConfig(&check, project)
 
-		if check.Python && (check.Name == strFlake8 || check.Name == strPy2Flake8) && e.d.pythonLint.disableF8 {
+		if check.Python && check.Name == strFlake8 && e.d.pythonLint.disableF8 {
 			continue
 		}
 
