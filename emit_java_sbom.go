@@ -2,21 +2,15 @@ package main
 
 func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 	if jm.unit.kind != juContrib {
-		addComponent := func(component VFS) {
-			if ref := b.use(component); ref != 0 {
-				b.input(component)
-				b.deps = append(b.deps, ref)
-			}
-		}
-
 		add := func(res *ModuleEmitResult) {
-			if res.SbomComponentPath != nil {
-				addComponent(*res.SbomComponentPath)
+			// These producers were registered in the peer's configured scope.
+			if res.SbomComponentRef != nil {
+				b.input(*res.SbomComponentPath)
+				b.deps = append(b.deps, *res.SbomComponentRef)
 			}
 
-			for _, component := range res.PeerSbomClosurePaths {
-				addComponent(component)
-			}
+			b.input(res.PeerSbomClosurePaths...)
+			b.deps = append(b.deps, res.PeerSbomClosureRefs...)
 		}
 
 		for _, peer := range jm.unmanageable {
