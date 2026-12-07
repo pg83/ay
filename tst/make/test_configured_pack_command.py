@@ -130,3 +130,24 @@ class ConfiguredPackCommandTest(MakeTest):
             "--e2e-on", "a", "b", "--e2e-else", "--e2e-mode=off", "--e2e-list", "--e2e-undefined",
         ])
         self.assertFalse(any(path.endswith("/build/scripts/tared_protoc.py") for path in node["inputs"]))
+
+    def test_macro_calls_in_macro_bodies_are_expanded(self):
+        conf = (self.root / CORE_CONF).read_text()
+        self.write_tree(CORE_CONF, conf + (
+            '\nmacro _E2E_PACK_SCRIPT(Name, Script) {\n'
+            '    .CMD=--e2e-$Name=\\${input:"$Script"}\n}\n'
+            'macro _E2E_PACK_ITEMS(Prefix, Items...) {\n'
+            '    .CMD=${pre=$Prefix:Items}\n}\n'
+            'macro E2E_PACK_OPTION(NAME, SCRIPT) {\n'
+            '    SET_APPEND(E2E_PACK_OPTIONS $_E2E_PACK_SCRIPT($NAME $SCRIPT) $_E2E_PACK_ITEMS(--e2e-item= x y))\n}\n'
+        ))
+        self.write("ya.make", (
+            "PY3_LIBRARY()\nE2E_PACK_OPTION(first build/scripts/tared_protoc.py)\nPY_SRCS(TOP_LEVEL answer.py)\nEND()\n"
+        ))
+        self.edit_command(('${tool:"tools/pyres_pack"} --output', '${tool:"tools/pyres_pack"} $E2E_PACK_OPTIONS --output'))
+        node = self.pack()
+        args = [graph_path(arg) for arg in node["cmds"][0]["cmd_args"]]
+        self.assertEqual(args[1:args.index("--output")], [
+            "--e2e-first=$(S)/build/scripts/tared_protoc.py", "--e2e-item=x", "--e2e-item=y",
+        ])
+        self.assertIn("$(S)/build/scripts/tared_protoc.py", [graph_path(path) for path in node["inputs"]])

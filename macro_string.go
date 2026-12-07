@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/md5"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -92,6 +93,8 @@ type substPolicy struct {
 	literal       func(name string) bool
 	reserved      func(name string) bool
 	track         *SourceTextTracker
+	conf          *Conf
+	callDepth     int
 }
 
 func rootVar(name string) bool {
@@ -566,6 +569,19 @@ func substMacroAppend(out []byte, text string, locals []confMacroBinding, env En
 
 		i = ref.end
 
+		if policy.conf != nil && text[ref.start+1] != '{' && ref.end < len(text) && text[ref.end] == '(' {
+			if expansion, end, ok := policy.conf.oldMacroCall(text, ref, locals, env, constant, policy); ok {
+				if copied == 0 {
+					out = slices.Grow(out, len(text)+len(text)/2+32)
+				}
+
+				out = append(append(out, text[copied:ref.start]...), expansion...)
+				copied, i = end, end
+
+				continue
+			}
+		}
+
 		if ref.raw || policy.keepModifiers && ref.flags != 0 {
 			continue
 		}
@@ -839,4 +855,181 @@ func commandVariableArgs(env Environment, name ENV) []ANY {
 	}
 
 	return shellWordANYs(env.expand(value))
+}
+
+func macroCallArgsEnd(text string, open int) (int, bool) {
+	for i := open + 1; i < len(text); {
+		switch c := text[i]; {
+		case c == '\\':
+			i += 2
+		case c == ')':
+			return i + 1, true
+		case c == '$' && i+1 < len(text) && text[i+1] == '(':
+			if n := cmdIdentLen(text[i+2:]); n > 0 && i+2+n < len(text) && text[i+2+n] == ')' {
+				i += n + 3
+
+				continue
+			}
+
+			i++
+		default:
+			i++
+		}
+	}
+
+	return 0, false
+}
+
+func (c *Conf) oldMacroCall(text string, ref macroRef, locals []confMacroBinding, env Environment, constant *bool, policy *substPolicy) (string, int, bool) {
+	name := interned(ref.name)
+	macro := c.program.macros[name]
+
+	if name == 0 || macro == nil || len(macro.sig.keywords) != 0 {
+		return "", 0, false
+	}
+
+	end, ok := macroCallArgsEnd(text, ref.end)
+
+	if !ok {
+		return "", 0, false
+	}
+
+	if policy.callDepth >= confMacroCallStackSize {
+		throwFmt("Macro call stack exceeded the limit")
+	}
+
+	inner := *policy
+
+	inner.callDepth++
+
+	args := substMacroDeeply(text[ref.end+1:end-1], locals, env, constant, &inner)
+	own, failure := mapMacroVars(strings.FieldsFunc(args, func(r rune) bool { return r == ',' || r == ' ' }), &macro.sig)
+
+	if failure != "" {
+		throwFmt("macro '%s': %s\n\tArgs: (%s)", ref.name, failure, args)
+	}
+
+	command := c.program.commands[ref.name]
+
+	if command == nil || strings.IndexByte(command.cmd, '$') < 0 {
+		if command == nil {
+			return "", end, true
+		}
+
+		return command.cmd, end, true
+	}
+
+	return substMacro(command.cmd, append(own, locals...), env, constant, &inner), end, true
+}
+
+func mapMacroVars(args []string, sig *ConfMacroSignature) ([]confMacroBinding, string) {
+	n := len(sig.positional)
+	vararg := sig.vararg != 0
+
+	if vararg {
+		n++
+	}
+
+	if len(args) == 0 && n == 0 {
+		return nil, ""
+	}
+
+	wrong := func() string { return fmt.Sprintf("Wrong number of arguments: %d != %d", n, len(args)) }
+	lastMayBeEmpty := n-len(args) == 1 && vararg
+
+	if n != len(args) && (n == 0 || n > len(args) && !lastMayBeEmpty) {
+		return nil, wrong()
+	}
+
+	locals := make([]confMacroBinding, n)
+
+	for k := range locals {
+		if k < len(sig.positional) {
+			locals[k].name = sig.positional[k]
+		} else {
+			locals[k].name = sig.vararg
+		}
+	}
+
+	last, emptyArray, inArray := false, false, false
+	next := 0
+
+	for _, arg := range args {
+		if next >= n && !vararg {
+			return nil, wrong()
+		}
+
+		last = next >= n-1
+
+		k := next
+
+		if last {
+			k = n - 1
+		}
+
+		if !last && inArray {
+			return nil, "Passed array but expected element " + locals[k].name.string()
+		}
+
+		if arg == "SKIPPED" {
+			locals[k].bound = true
+			next++
+
+			continue
+		}
+
+		if rest, ok := strings.CutPrefix(arg, "["); ok {
+			if inArray {
+				return nil, "'[' inside '[ ]'"
+			}
+
+			inArray, emptyArray, arg = true, true, rest
+
+			if arg == "" {
+				continue
+			}
+		}
+
+		if rest, ok := strings.CutSuffix(arg, "]"); ok {
+			if !inArray {
+				return nil, "Expected '[' before ']'"
+			}
+
+			inArray, arg = false, rest
+
+			if arg == "" {
+				if emptyArray {
+					locals[k].bound = true
+				}
+
+				next++
+
+				continue
+			}
+		}
+
+		locals[k].values = append(locals[k].values, internAny(arg))
+		locals[k].bound = true
+
+		emptyArray = false
+
+		if !inArray {
+			next++
+		}
+	}
+
+	if next == n-1 && lastMayBeEmpty {
+		locals[n-1].bound = true
+		last = true
+	}
+
+	if inArray {
+		return nil, "Expected ']'"
+	}
+
+	if !last {
+		return nil, wrong()
+	}
+
+	return locals, ""
 }

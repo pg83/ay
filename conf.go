@@ -2007,6 +2007,7 @@ type Conf struct {
 	noCommandDirs BitSet
 	argMemo       map[STR][]*confArgsMemo
 	argVolatile   map[STR]bool
+	bodySubst     substPolicy
 }
 
 type confArgsMemo struct {
@@ -2224,6 +2225,7 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 	tables := pm.cache.conf.tablesFor(program)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
 
+	c.bodySubst = substPolicy{literal: rootVar, conf: c}
 	c.sysinclList = strings.Fields(env.expandVariable(env.string(envSYSINCL)))
 
 	tables.byTarget.idx.each(func(key, _ uint32) {
@@ -3323,7 +3325,7 @@ func (c *Conf) macroCalls(macro *ConfMacro, v UnknownStmt, env Environment, dept
 			constant := true
 
 			if strHasDollar(text.any()) {
-				text = internStr(env.subst(text.string(), locals, &constant))
+				text = internStr(substMacroDeeply(text.string(), locals, env, &constant, &c.bodySubst))
 			}
 
 			args = state.macroArgs(text)
