@@ -629,11 +629,26 @@ TRUNK_REFERENCES = {
 }
 
 
+# Targets of the old groups that the new revision does not build any more.
+TRUNK_DROPPED_TARGETS = {
+    "p12_group_04": ["rtmapreduce/mrtasks"],
+    "p12_group_05": ["market/tg_bots", "sandbox/projects/YabsDownloadHostOptions"],
+}
+
+
 def trunk_case(case):
     graph, graph_sha256, source, source_sha256 = TRUNK_REFERENCES[case["id"]]
+    dropped = TRUNK_DROPPED_TARGETS.get(case["id"], [])
+    if any(name not in case["command"] for name in dropped):
+        raise RuntimeError(f"{case['id']}: a dropped target is not in the command")
+    target = case["target"]
+    if isinstance(target, list):
+        target = [name for name in target if name not in dropped]
     return dict(
         case,
         id=case["id"].replace("p12_group_", "trunk_group_"),
+        target=target,
+        command=[arg for arg in case["command"] if arg not in dropped],
         sha=TRUNK_REVISION,
         graph_url=TRUNK_RESOURCE + graph,
         graph_sha256=graph_sha256,
