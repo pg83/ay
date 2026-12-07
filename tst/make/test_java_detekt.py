@@ -4,6 +4,30 @@ from tst.make.lib import MakeTest, PROJECT
 
 
 class JavaDetektTest(MakeTest):
+    def test_detekt_uses_the_configured_registry_resource(self):
+        registry = "build/plugins/lib/test_const/__init__.py"
+        constants = (self.root / registry).read_text()
+        self.write_tree(registry, constants + """
+LINTER_TO_GLOBAL_RESOURCES[CustomExplicitLinterName.Detekt] = (
+    ('build/external_resources/black', BLACK_RESOURCE),
+)
+""")
+        self.write("ya.make", """\
+JAVA_LIBRARY(answer)
+JDK_VERSION(17)
+WITH_KOTLIN()
+JAVA_SRCS(Answer.kt)
+PEERDIR(build/external_resources/yql-lint)
+COLLECT_KOTLIN_LINT_SRCS()
+STYLE_DETEKT()
+END()
+""")
+        self.write("Answer.kt", "class Answer\n")
+        node = self.node(self.graph("-t"), "test-results/detekt/meta.json")
+        keys = [b.split("::")[0] for cmd in node["cmds"]
+                for a, b in zip(cmd["cmd_args"], cmd["cmd_args"][1:]) if a == "--global-resource"]
+        self.assertEqual(keys, ["BLACK_RESOURCE_GLOBAL"] * 2)
+
     def test_detekt_from_linters_include_with_rooted_sources(self):
         self.write_tree("build/conf/autoincludes.json", json.dumps([PROJECT]))
         self.write("linters.make.inc", "STYLE_DETEKT(CONFIG_TYPE detekt-config.yml detekt-baseline.xml)\n")

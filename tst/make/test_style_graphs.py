@@ -226,15 +226,91 @@ class StyleGraphsTest(MakeTest):
         self.assertNotIn("ignored.yaml", commands)
 
     def test_yql_style(self):
-        self.write("ya.make", "LIBRARY()\nRESOURCE(value.yql /query)\nSTYLE_YQL(DIRS_RECURSE queries)\nEND()\n")
+        self.write("ya.make", "LIBRARY()\nNO_RUNTIME()\nSTYLE_YQL(DIRS_RECURSE queries)\nEND()\n")
         self.write("value.yql", "SELECT 42;\n")
         self.write("queries/nested/answer.yql", "SELECT 42;\n")
         self.write("queries/nested/ignored.json", "{}\n")
-        graph = self.graph("-t")
-        commands = json.dumps([node.get("cmds", []) for node in graph["graph"] if "yqlfmt" in json.dumps(node.get("cmds", []))])
+        node = self.node(self.graph("-t"), "test-results/yqlfmt/meta.json")
+        resources = lint_option(node, "--global-resource")
+        self.assertEqual([resource.split("::")[0] for resource in resources], ["YQL_LINT_RESOURCE_GLOBAL"] * 2)
+        commands = json.dumps(node["cmds"])
         self.assertIn(f"/{PROJECT}/value.yql", commands)
         self.assertIn(f"/{PROJECT}/queries/nested/answer.yql", commands)
         self.assertNotIn("ignored.json", commands)
+
+    def test_explicit_lint_uses_registry_peers_and_filters_module_resources(self):
+        constants = (self.root / LINT_CONSTANTS).read_text()
+        self.write_tree(LINT_CONSTANTS, constants + """
+LINTER_TO_GLOBAL_RESOURCES[CustomExplicitLinterName.Yqlfmt] = (
+    ('build/external_resources/ruff', RUFF_RESOURCE),
+    ('build/external_resources/black', BLACK_RESOURCE),
+)
+""")
+        core = "build/ymake.core.conf"
+        self.write_tree(core, (self.root / core).read_text() + """
+macro E2E_CUSTOM_LINT() {
+    _ADD_CUSTOM_EXPLICIT_LINTER_CHECK(NAME yqlfmt WRAPPER_SCRIPT tools/yqlfmt_linter/wrapper.py FILES value.yql)
+}
+""")
+        self.write_tree("build/conf/autoincludes.json", json.dumps([f"{PROJECT}/auto"]))
+        self.write("auto/linters.make.inc", "USRV_STYLE_YQL_CURRENT_DIRECTORY()\n")
+        self.write("ya.make", "RECURSE(direct custom auto)\n")
+        for directory, style in (("direct", "STYLE_YQL()"), ("custom", "E2E_CUSTOM_LINT()"), ("auto", "")):
+            self.write(f"{directory}/ya.make", f"LIBRARY()\nNO_RUNTIME()\nPEERDIR(build/external_resources/yql-lint)\n{style}\nEND()\n")
+            self.write(f"{directory}/value.yql", "SELECT 42;\n")
+
+        graph = self.graph("-t", "--dist", "--target-platform=default-linux-x86_64",
+                           "--target-platform-build-type=relwithdebinfo", "--target-platform-tests")
+        for directory in ("direct", "custom", "auto"):
+            with self.subTest(directory=directory):
+                node = self.node(graph, f"{directory}/test-results/yqlfmt/meta.json")
+                resources = lint_option(node, "--global-resource")
+                self.assertEqual([resource.split("::")[0] for resource in resources],
+                                 ["BLACK_RESOURCE_GLOBAL", "RUFF_RESOURCE_GLOBAL"] * 2)
+
+    def test_explicit_lint_registry_accepts_custom_names_and_empty_resource_lists(self):
+        constants = (self.root / LINT_CONSTANTS).read_text()
+        self.write_tree(LINT_CONSTANTS, constants + """
+LINTER_TO_GLOBAL_RESOURCES.update({
+    CustomExplicitLinterName.ClangFormatJson: (('build/external_resources/black', BLACK_RESOURCE),),
+    'e2e_custom': (('build/external_resources/ruff', RUFF_RESOURCE),),
+    'e2e_no_resources': (),
+})
+""")
+        core = "build/ymake.core.conf"
+        self.write_tree(core, (self.root / core).read_text() + f"""
+macro E2E_RESOURCE_LINT(Name) {{
+    _ADD_CUSTOM_EXPLICIT_LINTER_CHECK(NAME $Name WRAPPER_SCRIPT {PROJECT}/lint.py FILES value.json)
+}}
+""")
+        self.write("ya.make", """\
+LIBRARY()
+NO_RUNTIME()
+PEERDIR(build/external_resources/yql-lint)
+STYLE_JSON()
+E2E_RESOURCE_LINT(e2e_custom)
+E2E_RESOURCE_LINT(e2e_no_resources)
+E2E_RESOURCE_LINT(e2e_unregistered)
+END()
+""")
+        self.write("value.json", "{}\n")
+        self.write("lint.py", "pass\n")
+        graph = self.graph("-t")
+        for name, keys in (
+            ("clang_format_json", ["BLACK_RESOURCE_GLOBAL"]),
+            ("e2e_custom", ["RUFF_RESOURCE_GLOBAL"]),
+        ):
+            with self.subTest(linter=name):
+                node = self.node(graph, f"test-results/{name}/meta.json")
+                self.assertEqual([r.split("::")[0] for r in lint_option(node, "--global-resource")], keys * 2)
+
+        empty = self.node(graph, "test-results/e2e_no_resources/meta.json")
+        unregistered = self.node(graph, "test-results/e2e_unregistered/meta.json")
+        resources = lint_option(empty, "--global-resource")
+        self.assertEqual(resources, lint_option(unregistered, "--global-resource"))
+        keys = [r.split("::")[0] for r in resources]
+        for key in ("BLACK_RESOURCE_GLOBAL", "RUFF_RESOURCE_GLOBAL", "YQL_LINT_RESOURCE_GLOBAL"):
+            self.assertEqual(keys.count(key), 2)
 
     def test_recursive_yaml_and_json_style(self):
         self.write("ya.make", "LIBRARY()\nRESOURCE(value.json /value)\nSTYLE_JSON(DIRS_RECURSE configs)\nCOLLECT_YAML_LINT_SRCS(DIRS_RECURSE configs EXCLUDE **/ignored.yaml)\nSTYLE_YAML_WITH_CONFIG()\nEND()\n")
