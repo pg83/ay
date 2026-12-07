@@ -346,7 +346,7 @@ var tokName = [...]STR{
 	tokSoProgram:                                kwSO_PROGRAM,
 	tokSplitDwarf:                               internStr("SPLIT_DWARF"),
 	tokSplitFactor:                              kwSPLIT_FACTOR,
-	tokSrc:                                      internStr("SRC"),
+	tokSrc:                                      strSrc,
 	tokSrcCAmx:                                  internStr("SRC_C_AMX"),
 	tokSrcCAvx:                                  internStr("SRC_C_AVX"),
 	tokSrcCAvx2:                                 internStr("SRC_C_AVX2"),

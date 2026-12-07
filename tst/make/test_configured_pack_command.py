@@ -1,0 +1,51 @@
+from tst.make.lib import MakeTest, PROJECT
+
+
+CORE_CONF = "build/ymake.core.conf"
+PACK_MACRO = "macro _PY3_RESFS_PACK(OUT, FLAGS[], SRCX[], DEST[], SRC[], KV[]) {\n"
+
+
+class ConfiguredPackCommandTest(MakeTest):
+    def setUp(self):
+        super().setUp()
+        self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(TOP_LEVEL answer.py)\nEND()\n")
+        self.write("answer.py", "ANSWER = 42\n")
+
+    def pack(self):
+        graph = self.graph("--target-platform=default-linux-x86_64")
+        node, = [node for node in graph["graph"]
+                 if any(output.startswith(f"$(B)/{PROJECT}/pyres_") for output in node["outputs"])]
+        return node
+
+    def edit_command(self, *replacements):
+        conf = (self.root / CORE_CONF).read_text()
+        start = conf.index(PACK_MACRO) + len(PACK_MACRO)
+        end = conf.index("\n", start)
+        command = conf[start:end]
+        for old, new in replacements:
+            self.assertIn(old, command)
+            command = command.replace(old, new, 1)
+        self.write_tree(CORE_CONF, conf[:start] + command + conf[end:])
+
+    def test_pack_node_follows_the_configured_command(self):
+        self.edit_command(
+            ('${tool:"tools/pyres_pack"} --output', '${env:"E2E_PACK=1"} ${tool:"tools/pyres_pack"} --e2e-flag --output'),
+            ('${hide;kv:"pc yellow"}', '${hide;kv:"pc red"}'),
+            ("${pre=--kv=:KV}", "${pre=--e2e-kv=:KV}"),
+        )
+        node = self.pack()
+        command, = node["cmds"]
+        args = command["cmd_args"]
+        self.assertTrue(args[0].endswith("/tools/pyres_pack/pyres_pack"), args[0])
+        self.assertEqual(args[1:3], ["--e2e-flag", "--output"])
+        self.assertEqual(command["env"]["E2E_PACK"], "1")
+        self.assertEqual(node["kv"], {"p": "PR", "pc": "red"})
+        records = [arg for arg in args if arg.startswith("--e2e-kv=py/namespace/")]
+        self.assertEqual(len(records), 1, args)
+        self.assertFalse(any(arg.startswith("--kv=") for arg in args))
+
+    def test_dropped_operands_leave_the_command(self):
+        self.edit_command(("--srcpath ${rootrel;input=TEXT:SRC} ", ""))
+        args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in self.pack()["cmds"][0]["cmd_args"]]
+        self.assertNotIn("--srcpath", args)
+        self.assertEqual(args[args.index("--src") + 1], f"$(S)/{PROJECT}/answer.py")

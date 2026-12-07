@@ -1003,6 +1003,7 @@ type confCommand struct {
 	cmd     string
 	peerdir string
 	addincl string
+	tpl     *CmdTemplate
 }
 
 type confTables struct {

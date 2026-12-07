@@ -188,6 +188,8 @@ func protoResultWholeArchiveCmdPaths(res *ProtoSrcsResult) []VFS {
 }
 
 type GenCtx struct {
+	cmdEvals            []*CmdEval
+	cmdKVs              map[KV]*KV
 	peerTagSets         map[STR][]STR
 	varWordCache        map[STR][]ANY
 	varMacroStmtCache   map[varMacroKey][]Stmt

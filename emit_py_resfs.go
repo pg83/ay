@@ -10,8 +10,6 @@ import (
 	"unicode/utf16"
 )
 
-var pyPackKV = KV{P: pkPR, PC: pcYellow}
-
 const pyPackGroupSize = 32
 
 type PyPackItem struct {
@@ -212,12 +210,6 @@ func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool
 		return false
 	}
 
-	for _, item := range items {
-		if item.path.isBuild() && e.codegen.use(item.path) == nil {
-			throwFmt("emitPyPacks: unregistered producer for %q", item.path.string())
-		}
-	}
-
 	var flags []string
 
 	if d.pyBuildNoPY {
@@ -228,81 +220,50 @@ func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string) bool
 		flags = append(flags, "--no-pyc")
 	}
 
-	na := e.ctx.na
-	toolRef, toolBinary := e.tool(argToolsPyresPack)
-	toolRefs := na.refList(toolRef)
-	module := e.instance.Path.relString()
-
 	for i, items := range pyPackGroups(items, e.pyPackGroupSize()) {
 		if i > 0 {
 			records = nil
 		}
 
-		output := build(module, "/pyres_", pyPackName(flags, items, records), ".pyres")
-		args := na.anys.alloc(8 + len(flags) + 4*len(items) + len(records))[:0]
+		args := make([]ANY, 0, 5+len(flags)+3*len(items)+len(records))
 
-		args = append(args, toolBinary.any(), argOutput.any(), output.any(), argYaStartCommandFile.any())
+		args = append(args, internV("pyres_", pyPackName(flags, items, records), ".pyres").any())
 
-		for _, flag := range flags {
-			args = append(args, internAny(flag))
+		if len(flags) > 0 {
+			args = append(args, strFlags2.any())
+
+			for _, flag := range flags {
+				args = append(args, internAny(flag))
+			}
 		}
 
-		args = append(args, argSrcx.any())
+		args = append(args, strSrcx.any())
 
 		for _, item := range items {
 			args = append(args, internAny(item.srcx))
 		}
 
-		args = append(args, argDest.any())
+		args = append(args, strDest.any())
 
 		for _, item := range items {
 			args = append(args, internAny(item.dest))
 		}
 
-		args = append(args, argSrc.any())
+		args = append(args, strSrc.any())
 
 		for _, item := range items {
 			args = append(args, item.path.any())
 		}
 
-		args = append(args, argSrcpath.any())
+		if len(records) > 0 {
+			args = append(args, strKv.any())
 
-		for _, item := range items {
-			args = append(args, item.path.rel().any())
+			for _, record := range records {
+				args = append(args, internAny(record))
+			}
 		}
 
-		for _, record := range records {
-			args = append(args, internAny("--kv="+record))
-		}
-
-		args = append(args, argYaEndCommandFile.any())
-		na.anys.commit(len(args))
-
-		args = args[:len(args):len(args)]
-
-		sources := na.vfs.alloc(len(items))[:0]
-
-		for _, item := range items {
-			sources = append(sources, item.path)
-		}
-
-		na.vfs.commit(len(sources))
-
-		sources = sources[:len(sources):len(sources)]
-
-		inputs := na.rootInputList(na.vfsList(toolBinary), appendRootInputRuns(nil, sources)...)
-		env := envVarsVCSPyHash
-
-		ref := e.emitNode(NodeSpec{Node: Node{Platform: e.instance.Platform,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(args), Env: env}),
-			Env:  env, Inputs: inputs, Outputs: na.vfsList(output),
-			KV:             &pyPackKV,
-			ForeignDepRefs: toolRefs}, input: InputSpec{text: sources},
-		})
-
-		e.register(GeneratedFileSpec{OutputPath: output, ProducerRef: ref, GeneratorRefs: toolRefs})
-		e.moduleGlobals = append(e.moduleGlobals, output)
-		e.moduleGlobalInputs = append(e.moduleGlobalInputs, output)
+		e.emitConfCommand(strPy3ResfsPack, args)
 	}
 
 	return true
