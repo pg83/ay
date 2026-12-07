@@ -317,7 +317,12 @@ python_test = command(
     name="python_test",
     inputs=[
         "$(S)/acceptance",
+        "$(S)/build",
+        "$(S)/build.py",
         "$(S)/dev/config.json",
+        "$(S)/dev/norm/go.mod", "$(S)/dev/norm/go.sum", "$(S)/dev/norm/normalize.go",
+        *build.glob("$(S)/dev/*.go"),
+        "$(S)/go.mod", "$(S)/go.sum",
         *build.glob("$(S)/dev/*.py"),
     ],
     outputs=[python_test_stamp],
@@ -713,15 +718,17 @@ validation_gates = []
 validation_result_paths = []
 validation_gate_by_id = {}
 validation_inputs_by_id = {}
-legacy_merge_members = {member for case in validation_config for member in case.get("merge", [])}
+legacy_merge_members = {
+    member
+    for case in validation_config if graph_projection(case) == LEGACY_GRAPH_PROJECTION
+    for member in case.get("merge", [])
+}
 
 
-def validation_merged(case_id, members):
-    """A case over several cases at once: their slices and references merged."""
+def validation_merged(case_id, members, reference):
+    """Merge the source indexes and, for legacy cases, the member references."""
     indexed = f"$(B)/validation/indexed/{case_id}.indexed"
-    reference = f"$(B)/validation/reference/{case_id}.norm.jsonl"
     slices = [validation_inputs_by_id[member][0] for member in members]
-    references = [validation_inputs_by_id[member][1] for member in members]
     merged_indexed = command(
         name=f"validation_indexed_{slug(case_id)}",
         outputs=[indexed],
@@ -733,15 +740,20 @@ def validation_merged(case_id, members):
         descr="IM",
         color="blue",
     )
+    if reference is not None:
+        return merged_indexed, reference
+
+    reference_path = f"$(B)/validation/reference/{case_id}.norm.jsonl"
+    references = [validation_inputs_by_id[member][1] for member in members]
     merged_reference = command(
         name=f"validation_reference_{slug(case_id)}",
-        outputs=[reference],
+        outputs=[reference_path],
         deps=[ay_graphmerge, *references],
         cmd=[
             mkdir("$(B)/validation/reference"),
             [
                 "bash", "-o", "pipefail", "-c", '"$1" "${@:3}" > "$2"', "graphmerge",
-                ay_graphmerge.outputs[0], reference, *(target.outputs[0] for target in references),
+                ay_graphmerge.outputs[0], reference_path, *(target.outputs[0] for target in references),
             ],
         ],
         descr="GM",
@@ -756,19 +768,22 @@ for case in validation_config:
     if case_id != case_slug:
         raise RuntimeError(f"validation case id must be path-safe: {case_id!r}")
     projection = graph_projection(case)
-    if "merge" in case:
-        slice_indexed, reference = validation_merged(case_id, case["merge"])
-    else:
+    merged = "merge" in case
+    reference = None
+    if not merged:
         slice_archive = validation_resource(case["slice_url"], case.get("slice_sha256"))
-        graph_archive = validation_resource(case["graph_url"], case.get("graph_sha256"))
         slice_indexed = validation_indexed(slice_archive, resource_id(case["slice_url"]), ".arcadia.root")
+    if not merged or projection == FULL_GRAPH_PROJECTION:
+        graph_archive = validation_resource(case["graph_url"], case.get("graph_sha256"))
         graph_resource = resource_id(case["graph_url"])
         reference = validation_reference(graph_archive, graph_resource, projection)
-    validation_inputs_by_id[case_id] = (slice_indexed, reference)
+    if merged:
+        slice_indexed, reference = validation_merged(case_id, case["merge"], reference)
+    member_reference = reference
     if case_id in legacy_merge_members and projection == FULL_GRAPH_PROJECTION:
         # A legacy merge still consumes the legacy projection of every member.
-        legacy_reference = validation_reference(graph_archive, graph_resource, LEGACY_GRAPH_PROJECTION)
-        validation_inputs_by_id[case_id] = (slice_indexed, legacy_reference)
+        member_reference = validation_reference(graph_archive, graph_resource, LEGACY_GRAPH_PROJECTION)
+    validation_inputs_by_id[case_id] = (slice_indexed, member_reference)
     result_directory = f"$(B)/{validation_directory('cases', projection)}/{case_id}"
     result_path = result_directory + "/result.json"
     encoded_spec = base64.urlsafe_b64encode(

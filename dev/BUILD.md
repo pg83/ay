@@ -95,9 +95,38 @@ The report keeps action counts in `parity` and result counts in
 and `ref.results.only.jsonl`. Full references, case results and gate stamps
 live in `full-v1` subdirectories of their corresponding validation directories.
 The source and graph archives use the same transport and cache as before.
-Specs without a projection and merged references continue to use legacy
-validation. To opt in for a combined target set, provision a raw reference for
-that set.
+Specs without a projection use legacy validation. A legacy merge combines the
+member source indexes and their independently normalized references.
+
+A merged case with `"graph_projection": "full-v1"` keeps the merged source
+index and requires `graph_url` and `graph_sha256` for the raw graph from one
+upstream invocation over the complete target set. The normalizer reads actions
+and result entries directly from that graph.
+
+Collect the combined graph using the case's configured command and environment.
+
+```sh
+dev/provision.py --id MERGED_CASE --graph-projection full-v1 \
+    --config CONFIG --workspace WORKSPACE --mount CHECKOUT --no-upload
+```
+
+The checkout must match the configured revision. To override the combined flags,
+append `-- ya make <flags> <targets>` with the configured targets in order.
+The collection makes one upstream graph-only invocation. With `--no-upload`
+it leaves `graph.fuse.json` and `meta.json` in the workspace.
+
+A previously verified archive can be attached directly to the existing case.
+
+```sh
+dev/provision.py --id MERGED_CASE --graph-projection full-v1 \
+    --config CONFIG --workspace WORKSPACE --graph-url URL --graph-sha256 SHA256
+```
+
+This updates the case in place and preserves its member list, alias and gate
+setting. The validation build checks the archive's SHA-256 before extraction.
+The combined graph uses the same fetch, extraction and normalization stages
+as a standalone full case. The merge adds an index-merge stage over the
+member source indexes. Each source index can be reused by its own case.
 
 For routine fixes, run the fixed subset `validate_quick`:
 

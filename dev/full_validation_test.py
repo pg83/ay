@@ -2,12 +2,14 @@ import copy
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
+from provision import pack_validation_archive, sha256_file
 from validate_case import CaseRunner
 from validation_lib import format_result_lines
 
@@ -200,6 +202,200 @@ class FullValidationTest(unittest.TestCase):
         self.assertEqual(result["status"], "FAIL")
         self.assertEqual(result["phase"], "compare-results")
         self.assertEqual(result["parity"]["matched"], 2)
+
+
+@unittest.skipUnless(shutil.which("zstd"), "requires zstd for validation archives")
+class FullMergedValidationTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        repo = Path(__file__).resolve().parents[1]
+        for name in ("build", "go.mod", "go.sum"):
+            shutil.copy2(repo / name, self.root)
+        shutil.copy2(repo / "build.py", self.root / "stand.py")
+        for name in (
+            "config.json", "fetch_validation_resource.py", "provision.py", "validate_case.py",
+            "check_validation_result.py", "validation_lib.py", "index.go", "indexmerge.go", "graph.go",
+            "graphmerge.go", "sort.go", "norm/go.mod", "norm/go.sum", "norm/normalize.go",
+        ):
+            destination = self.root / "dev" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo / "dev" / name, destination)
+        self.config = self.root / "dev/config.json"
+        self.cases = json.loads(self.config.read_text())
+        # Substitute the graph generator only. The stand registers and runs
+        # its ordinary resource, index, projection, comparison and gate nodes.
+        (self.root / "build.py").write_text("""
+from pathlib import Path
+
+register = command
+def command(**spec):
+    if spec["name"] == "ay":
+        spec = dict(name="ay", inputs=["$(S)/fixture_ay.py"],
+                    outputs=spec["outputs"], cmd=["cp", "$(S)/fixture_ay.py", spec["outputs"][0]])
+    return register(**spec)
+
+stand = Path(__file__).with_name("stand.py")
+exec(compile(stand.read_bytes(), str(stand), "exec"))
+""")
+        self.command = [
+            "ya", "make", "-G", "-j", "0", "--dist", "--sandboxing", "--output-only-tests",
+            "--host-platform", "default-linux-x86_64", "--target-platform", "default-linux-x86_64",
+            "pkg/left", "pkg/right",
+        ]
+        stock = stock_graph()
+        combined = {"graph": [*stock["graph"], dict(stock["graph"][0], uid="3")], "result": ["2", "1", "3"]}
+        legacy = {"graph": [dict(stock["graph"][1], deps=[], inputs=[])], "result": ["2"]}
+        candidate = self.root / "fixture_ay.py"
+        candidate.write_text(f"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+assert sys.argv[1:-2] == {self.command[1:]!r}, sys.argv
+assert sys.argv[-2] == "--source-root", sys.argv
+assert os.environ["FIXTURE_ENV"] == "replayed"
+index = Path(sys.argv[-1]).read_bytes()
+assert index.startswith(b"AYIDX\\0\\0\\1")
+assert b"left-fixture-contents" in index and b"right-fixture-contents" in index
+graphs = {{
+    "combined": {combined!r},
+    "missing-root": {dict(combined, result=["2", "3"])!r},
+    "legacy": {legacy!r},
+    "legacy-combined": {{"graph": [*{legacy["graph"]!r}, {combined["graph"][2]!r}], "result": ["2", "3"]}},
+}}
+print(json.dumps(graphs[os.environ["FIXTURE_GRAPH"]]))
+""")
+        candidate.chmod(0o755)
+        graph = self.archive("combined-stock", "graph.fuse.json", json.dumps(combined))
+        # Independently each member selects one canonical header root and
+        # the link. A set union would count two roots and a sum would count
+        # four. The authoritative combined invocation selects three.
+        for member in ("left", "right"):
+            slice_path = self.archive(
+                f"{member}-slice", f"pkg/{member}/source", f"{member}-fixture-contents", source=True,
+            )
+            member_graph = self.archive(f"{member}-stock", "graph.fuse.json", json.dumps(stock))
+            self.cases.append({
+                **self.case(member, "legacy"),
+                **self.resource("slice", slice_path),
+                **self.resource("graph", member_graph),
+            })
+        self.full = {
+            **self.case("combined_ok", "combined"),
+            **self.resource("graph", graph),
+            "graph_projection": "full-v1",
+            "merge": ["left", "right"],
+            "alias": "fixture_combined",
+            "vcs": "git",
+            "remote": "fixture",
+            "sha": "fixture-revision",
+        }
+
+    def case(self, case_id, candidate):
+        return {
+            "id": case_id, "command": self.command, "target": self.command[-2:],
+            "env": {"FIXTURE_ENV": "replayed", "FIXTURE_GRAPH": candidate},
+            "xfail": False, "gate": False,
+        }
+
+    def archive(self, name, filename, contents, *, source=False):
+        directory = self.root / name
+        member = directory / filename
+        member.parent.mkdir(parents=True)
+        member.write_text(contents)
+        if source:
+            (directory / ".arcadia.root").touch()
+        archive = self.root / (name + ".tar.zst")
+        return Path(pack_validation_archive(str(directory if source else member), archive))
+
+    def resource(self, kind, archive):
+        return {f"{kind}_url": archive.as_uri(), f"{kind}_sha256": sha256_file(archive)}
+
+    def build(self, *args):
+        self.config.write_text(json.dumps(self.cases))
+        return subprocess.run(
+            [self.root / "build", "-j4", *args], cwd=self.root, capture_output=True, text=True, timeout=120,
+            env={**os.environ, "B": str(self.root / ".build"), "BUILD_CACHE_DIR": str(self.root / ".build")},
+        )
+
+    def result(self, directory):
+        return json.loads((self.root / ".build/validation/cases" / directory / "result.json").read_text())
+
+    def test_build_uses_authoritative_combined_graph(self):
+        resource_fields = ("graph_url", "graph_sha256", "graph_projection")
+        template = {key: value for key, value in self.full.items() if key not in resource_fields}
+        self.cases.append(template)
+        self.config.write_text(json.dumps(self.cases))
+        provisioned = subprocess.run(
+            ["python3", self.root / "dev/provision.py", "--config", self.config,
+             "--workspace", self.root / "provisioned", "--id", template["id"],
+             "--graph-projection", "full-v1", "--graph-url", self.full["graph_url"],
+             "--graph-sha256", self.full["graph_sha256"]],
+            cwd=self.root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(provisioned.returncode, 0, provisioned.stdout + provisioned.stderr)
+        self.assertEqual(json.loads(self.config.read_text()), [*self.cases[:-1], self.full])
+        self.cases = json.loads(self.config.read_text())
+        result = self.build("validate_combined_ok", "fixture_combined", "validation_result_combined_ok")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("$(B)/validation/graphs/left-stock", result.stderr)
+        self.assertNotIn("$(B)/validation/graphs/right-stock", result.stderr)
+        combined = self.result("full-v1/combined_ok")
+        self.assertEqual(combined["slice_resource"], "combined_ok")
+        self.assertEqual(combined["graph_resource"], "combined-stock.tar.zst")
+        self.assertEqual(combined["result_parity"], {
+            "matched": 3, "our_only": 0, "ref_only": 0, "our_total": 3, "ref_total": 3,
+        })
+
+    def test_strict_result_failure_and_historical_legacy_merges(self):
+        red = {
+            **self.full, **self.case("combined_red", "missing-root"), "alias": "fixture_red",
+        }
+        historical = {**self.case("legacy_merge", "legacy"), "merge": ["left", "right"]}
+        nested = {
+            **self.case("legacy_nested", "legacy-combined"), "merge": ["combined_ok", "right"],
+        }
+        self.cases.extend([self.full, red, historical, nested])
+        run = self.build(
+            "validate_combined_ok", "validate_legacy_merge", "validate_legacy_nested",
+            "validation_result_combined_ok", "validation_result_combined_red", "validation_result_legacy_merge",
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        results = self.root / ".build/validation"
+        for directory in ("full-v1/combined_ok", "legacy_merge", "legacy_nested"):
+            self.assertTrue((results / "gates" / (directory + ".stamp")).is_file(), run.stdout + run.stderr)
+        red_result = self.result("full-v1/combined_red")
+        self.assertEqual(red_result["status"], "FAIL")
+        self.assertEqual(red_result["detail"], "canonical results differ")
+        self.assertEqual(red_result["parity"], {
+            "matched": 2, "our_only": 0, "ref_only": 0, "our_total": 2, "ref_total": 2,
+        })
+        self.assertEqual(red_result["result_parity"], {
+            "matched": 2, "our_only": 0, "ref_only": 1, "our_total": 2, "ref_total": 3,
+        })
+        red_run = self.build("fixture_red")
+        self.assertEqual(red_run.returncode, 1, red_run.stdout + red_run.stderr)
+        self.assertIn("[combined_red] FAIL (canonical results differ)", red_run.stdout)
+        self.assertFalse((results / "gates/full-v1/combined_red.stamp").exists())
+        self.assertEqual(len((results / "cases/full-v1/combined_red/ref.results.only.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(run.stderr.count("$(B)/validation/reference/combined-stock.tar.zst.norm.jsonl"), 1)
+        self.assertEqual(run.stderr.count("$(B)/validation/reference/full-v1/combined-stock.tar.zst.norm.jsonl"), 1)
+        self.assertEqual(run.stdout.count("validation/resources/combined-stock.tar.zst.archive"), 1)
+        self.assertEqual(run.stderr.count("$(B)/validation/graphs/combined-stock.tar.zst.json"), 1)
+        self.assertEqual(self.result("legacy_merge")["status"], "OK")
+        self.assertNotIn("result_parity", self.result("legacy_merge"))
+
+    def test_full_merge_requires_a_pinned_raw_archive(self):
+        for key, value in (("graph_url", None), ("graph_sha256", None), ("graph_sha256", "-")):
+            with self.subTest(key=key, value=value):
+                self.cases.append(dict(self.full, **{key: value}))
+                result = self.build("fixture_combined")
+                self.cases.pop()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("requires a raw reference archive with graph_url and graph_sha256", result.stderr)
 
 
 if __name__ == "__main__":

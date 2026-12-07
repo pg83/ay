@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -205,6 +206,89 @@ class ProvisionTest(unittest.TestCase):
 
         self.assertFalse(os.path.lexists(self.slice / parent))
         self.assertEqual((outside / "distbs/__init__.py").read_text(), "outside source")
+
+
+class MergedProvisionTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.config = self.root / "config.json"
+        self.workspace = self.root / "output"
+        self.targets = ["pkg/first", "pkg/second"]
+        self.args = [
+            "ya", "make", "-G", "-j", "0", "--dist", "--sandboxing", "--output-only-tests",
+            "--warning-mode", "dirloops;ChkPeers", "--target-platform", "default-linux-x86_64",
+            *self.targets,
+        ]
+        self.entry = {
+            "id": "combined", "merge": ["first", "second"], "alias": "fixture", "gate": False, "xfail": False,
+            "command": self.args, "target": self.targets, "env": {"FIXTURE": "stock"},
+            "vcs": "git", "remote": "fixture", "sha": "revision",
+        }
+        self.before = json.dumps([self.entry, {"id": "later"}])
+        self.config.write_text(self.before)
+        self.cli = [
+            "provision.py", "--config", str(self.config), "--workspace", str(self.workspace),
+            "--id", "combined", "--graph-projection", "full-v1",
+        ]
+
+    def invoke(self, *args):
+        with (
+            patch.object(sys, "argv", [*self.cli, *args]),
+            patch.dict(provision.CASE_ENV, clear=True),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return provision.main()
+
+    def test_collection_replays_the_complete_command_once(self):
+        mount = self.root / "checkout"
+        mount.mkdir()
+        launcher = mount / "ya"
+        launcher.touch(mode=0o755)
+        command = [*self.args[:-2], "--test-size", "small", *self.targets]
+        payload = '{"graph": [], "result": []}'
+
+        def capture(raw, cwd, destination):
+            self.assertEqual(raw, [str(launcher), "make", "-xx", *command[2:]])
+            self.assertEqual(cwd, str(mount))
+            self.assertEqual(provision.ya_env()["FIXTURE"], "stock")
+            Path(destination).write_text(payload)
+            return subprocess.CompletedProcess(raw, 0)
+
+        with (
+            patch.object(provision, "resolve_sha", return_value=self.entry["sha"]),
+            patch.object(provision, "ya_run", side_effect=capture) as collect,
+            patch.object(provision, "strace_run") as trace,
+            patch.object(provision, "build_slice") as build_slice,
+            patch.object(provision, "verify_slice") as verify_slice,
+            patch.object(provision, "ya_upload") as upload,
+        ):
+            self.assertEqual(self.invoke("--mount", str(mount), "--no-upload", "--", *command), 0)
+        collect.assert_called_once()
+        for operation in (trace, build_slice, verify_slice, upload):
+            operation.assert_not_called()
+        self.assertEqual((self.workspace / "graph.fuse.json").read_text(), payload)
+        self.assertEqual(json.loads((self.workspace / "meta.json").read_text()), {
+            **self.entry, "graph_projection": "full-v1", "command": command,
+        })
+        self.assertEqual(self.config.read_text(), self.before)
+
+    def test_reuse_requires_url_and_checksum(self):
+        for args in (("--graph-url", "file:///graph"), ("--graph-sha256", "0" * 64),
+                     ("--graph-url", "file:///graph", "--graph-sha256", "wrong")):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "graph_url and graph_sha256"):
+                self.invoke(*args)
+        self.assertEqual(self.config.read_text(), self.before)
+
+    def test_collection_rejects_different_targets_and_revision(self):
+        mount = str(self.root / "checkout")
+        with self.assertRaisesRegex(SystemExit, "configured targets in order"):
+            self.invoke("--mount", mount, "--", *self.args[:-2], *reversed(self.targets))
+        with patch.object(provision, "resolve_sha", return_value="other-revision"):
+            with self.assertRaisesRegex(SystemExit, "checkout revision other-revision differs"):
+                self.invoke("--mount", mount)
+        self.assertEqual(self.config.read_text(), self.before)
 
 
 @unittest.skipUnless(all(os.environ.get(name) for name in LIVE_TOOLS), "requires current Arcadia and ay tools")

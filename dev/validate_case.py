@@ -145,9 +145,8 @@ class CaseRunner:
                 our_sorted = work / "our.norm.jsonl"
 
                 generation = [str(self.ay), *self.spec["command"][1:], "--source-root", str(slice_indexed)]
-                # provision.ya_run gives both sliced and Git archive references a PTY.
-                # Merges reuse those references. ya checks any standard descriptor, so
-                # terminal input reproduces that policy with JSON and diagnostics in files.
+                # provision.ya_run collects stock graphs with a PTY.
+                # Terminal input reproduces that policy with JSON and diagnostics in files.
                 rc, generation_seconds = self.run_command(
                     generation, cwd=work, stdout=our_raw, extra_env=self.spec.get("env"), terminal_input=True,
                 )
@@ -222,7 +221,10 @@ class CaseRunner:
                     "generation_seconds": round(generation_seconds, 6),
                     "ay_sha256": file_sha256(self.ay),
                     "slice_resource": resource_id(self.spec["slice_url"]) if "merge" not in self.spec else self.spec["id"],
-                    "graph_resource": resource_id(self.spec["graph_url"]) if "merge" not in self.spec else self.spec["id"],
+                    "graph_resource": (
+                        resource_id(self.spec["graph_url"])
+                        if self.full_projection or "merge" not in self.spec else self.spec["id"]
+                    ),
                     "parity": parity,
                     **result_counts,
                 }

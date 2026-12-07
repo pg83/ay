@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """provision.py — build a self-contained acceptance case from a source tree.
 
-Two modes:
+Standalone cases:
 
   --mount <tree>  arc FUSE working copy: STRACE the upstream `ya make -G` run,
                   copy a minimal slice (reads + listed dirs + stat-only + config
@@ -42,6 +42,11 @@ Phases write intermediate artifacts under <workspace> and are skippable with
 Env:
     YA — ya launcher to invoke (default: ya on PATH, the thin wrapper that jumps
          into the tree's repo ya). The SAME launcher is used for both runs.
+
+To refresh an existing merged case, select it with --id and opt in with
+--graph-projection full-v1. Use --mount to capture its combined command once,
+or supply the URL and SHA-256 of a verified raw archive. The validation stand
+continues to index and merge the configured source members.
 """
 import argparse
 import hashlib
@@ -55,9 +60,9 @@ import sys
 import tarfile
 
 if __package__:
-    from .validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION
+    from .validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION, graph_projection
 else:
-    from validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION
+    from validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION, graph_projection
 
 ROOT_MARKERS = (".arcadia.root", "ya", "ya.conf")
 # The distbs PY3_LIBRARY embeds its option definitions in stock ya. ay reads
@@ -687,6 +692,13 @@ def pack_validation_archive(source, destination):
     return destination
 
 
+def upload_reference(graph_path, workspace, owner, entry):
+    archive = pack_validation_archive(graph_path, os.path.join(workspace, "graph.tar.zst"))
+    checksum = sha256_file(archive)
+    url = ya_upload(archive, False, owner, f"ay acceptance ref graph {entry['id']} @ {entry['sha']}")
+    return {"graph_url": url, "graph_sha256": checksum}
+
+
 def parse_xfail(value):
     normalized = str(value).lower()
     if normalized == "false":
@@ -718,8 +730,10 @@ def append_config(config_path, entry):
         entry["id"] = f"{base}_{i}"
         i += 1
 
-    data.append(entry)
+    write_config(config_path, [*data, entry])
 
+
+def write_config(config_path, data):
     with open(config_path, "w") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
@@ -772,26 +786,96 @@ def resolve_remote(mount, vcs, override):
     return "arcadia"
 
 
+def collect_reference(root, ya_args, graph_path):
+    print(f"[provision] run cmd: {shlex.join(ya_args)}  (root {root})", flush=True)
+    rc = ya_run(repo_ya(root, ya_args), root, graph_path).returncode
+    if rc != 0:
+        raise SystemExit(f"provision: ya graph build failed (rc={rc})")
+
+
+def provision_merged(args, cmd, existing):
+    entry = dict(existing, graph_projection=FULL_GRAPH_PROJECTION)
+    command = cmd or entry["command"]
+    targets = entry["target"]
+    targets = targets if isinstance(targets, list) else [targets]
+    if len(command) < 3 or command[1] != "make" or not targets or command[-len(targets):] != targets:
+        raise SystemExit("provision: merged command must be a ya make invocation ending with the configured targets in order")
+    entry["command"], _ = split_command(command)
+    if args.remote is not None:
+        entry["remote"] = args.remote
+    if args.xfail is not None:
+        entry["xfail"] = parse_xfail(args.xfail)
+    if args.env_from:
+        entry["env"] = dict(sorted(CASE_ENV.items()))
+    else:
+        CASE_ENV.update(entry.get("env", {}))
+
+    provided_graph = args.graph_url is not None or args.graph_sha256 is not None
+    if args.url or bool(args.mount) == provided_graph:
+        raise SystemExit("provision: for a merged case pass --mount or --graph-url and --graph-sha256")
+    if provided_graph:
+        entry.update(graph_url=args.graph_url, graph_sha256=args.graph_sha256)
+        try:
+            graph_projection(entry)
+        except ValueError as error:
+            raise SystemExit(f"provision: {error}") from None
+
+    workspace = os.path.abspath(args.workspace)
+    os.makedirs(workspace, exist_ok=True)
+    if provided_graph:
+        print(f"[provision] using pinned raw graph {args.graph_url}", flush=True)
+    else:
+        mount = os.path.abspath(args.mount)
+        sha = resolve_sha(mount)
+        if sha != entry["sha"]:
+            raise SystemExit(f"provision: checkout revision {sha} differs from {entry['id']} revision {entry['sha']}")
+        graph_path = os.path.join(workspace, "graph.fuse.json")
+        collect_reference(mount, run_command(entry["command"]), graph_path)
+        if file_has_token(graph_path):
+            raise SystemExit(f"provision: {graph_path} carries an OAuth token (y1__...)")
+        entry.pop("graph_url", None)
+        entry.pop("graph_sha256", None)
+        if not args.no_upload:
+            owner = os.environ.get("USER") or "ay"
+            entry.update(upload_reference(graph_path, workspace, owner, entry))
+        print(f"[provision] collected combined graph at {graph_path}", flush=True)
+
+    with open(os.path.join(workspace, "meta.json"), "w") as f:
+        json.dump(entry, f, indent=2)
+    if not args.no_upload:
+        config = load_config(args.config)
+        if existing not in config:
+            raise SystemExit(f"provision: merged case {entry['id']} changed since provisioning started")
+        write_config(args.config, [entry if case == existing else case for case in config])
+        print(f"[provision] OK — config updated: {args.config}", flush=True)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mount", default=None, help="arc/git working tree (slicing mode)")
+    ap.add_argument("--mount", default=None, help="arc/git working tree for upstream graph collection")
     ap.add_argument("--url", default=None, help="github archive .zip (no-slice mode: store the whole zip)")
     ap.add_argument("--workspace", required=True)
     ap.add_argument("--id", default=None)
     ap.add_argument("--strace", default=os.environ.get("STRACE"),
                     help="strace binary (default: ya tool strace)")
     ap.add_argument("--reuse", action="store_true",
-                    help="skip phases whose artifacts already exist")
+                    help="skip standalone phases whose artifacts already exist")
     ap.add_argument("--no-upload", action="store_true",
                     help="stop after verify; do not ya upload or write config")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"))
     ap.add_argument("--remote", default=None, help="provenance remote (default: git origin / arcadia)")
-    ap.add_argument("--xfail", default="auto", help="gating mode for this case (false|true|auto)")
+    ap.add_argument("--xfail", help="gating mode (false|true|auto; default: auto for new cases)")
     ap.add_argument("--graph-projection", choices=(LEGACY_GRAPH_PROJECTION, FULL_GRAPH_PROJECTION),
                     help="record the graph projection used by validation")
+    ap.add_argument("--graph-url", help="verified raw graph archive for an existing full-v1 merged case")
+    ap.add_argument("--graph-sha256", help="SHA-256 of the archive at --graph-url")
     ap.add_argument("--env-from", default=None,
                     help="cut with the env of this existing case and record it in the new one")
-    ap.usage = "provision.py (--mount TREE | --url ZIP) --workspace W [opts] -- ya make <flags> <target>"
+    ap.usage = ("provision.py (--mount TREE | --url ZIP) --workspace W [opts] -- ya make <flags> <target>\n"
+                "       provision.py --id MERGED_CASE --graph-projection full-v1 --workspace W\n"
+                "                    (--mount TREE | --graph-url URL --graph-sha256 SHA256)\n"
+                "                    [opts] [-- ya make <flags> <targets>]")
 
     # Split on the first `--` ourselves; argparse REMAINDER mishandles `--`
     # once other optionals are present.
@@ -804,19 +888,26 @@ def main():
 
     args = ap.parse_args(pre)
 
-    if not cmd:
-        raise SystemExit("provision: missing `-- ya make <flags> <target>`")
-
-    if bool(args.mount) == bool(args.url):
-        raise SystemExit("provision: pass exactly one of --mount or --url")
+    refresh_merged = args.id and args.graph_projection == FULL_GRAPH_PROJECTION
+    config = load_config(args.config) if args.env_from or refresh_merged else []
+    merged = next((e for e in config if e["id"] == args.id and "merge" in e), None)
 
     if args.env_from:
-        source = next((e for e in load_config(args.config) if e["id"] == args.env_from), None)
+        source = next((e for e in config if e["id"] == args.env_from), None)
 
         if source is None or not source.get("env"):
             raise SystemExit(f"provision: --env-from {args.env_from}: no such case with an env")
 
         CASE_ENV.update(source["env"])
+
+    if refresh_merged and merged is not None:
+        return provision_merged(args, cmd, merged)
+    if args.graph_url is not None or args.graph_sha256 is not None:
+        raise SystemExit("provision: raw graph reuse requires an existing merged --id and --graph-projection full-v1")
+    if not cmd:
+        raise SystemExit("provision: missing `-- ya make <flags> <target>`")
+    if bool(args.mount) == bool(args.url):
+        raise SystemExit("provision: pass exactly one of --mount or --url")
 
     ws = os.path.abspath(args.workspace)
     os.makedirs(ws, exist_ok=True)
@@ -847,11 +938,8 @@ def main():
         print(f"[provision] id={case_id} sha={sha} target={target} (git, no slice)", flush=True)
         if reuse_slice:
             print(f"[provision] reusing repo blob {reuse_slice}", flush=True)
-        print(f"[provision] run cmd: {' '.join(ya_args)}  (root {root})", flush=True)
         print("[provision] build ref graph", flush=True)
-        rc = ya_run(repo_ya(root, ya_args), root, graph_fuse).returncode
-        if rc != 0:
-            raise SystemExit(f"provision: ya graph build failed (rc={rc})")
+        collect_reference(root, ya_args, graph_fuse)
 
         slice_artifact, slice_tar, slice_url = zip_path, False, reuse_slice
     else:
@@ -893,7 +981,7 @@ def main():
         "sha": sha,
         "command": ya_cmd,
         "target": target,
-        "xfail": parse_xfail(args.xfail),
+        "xfail": parse_xfail(args.xfail if args.xfail is not None else "auto"),
     }
 
     if CASE_ENV:
@@ -924,9 +1012,7 @@ def main():
         entry["slice_url"] = ya_upload(slice_upload, False, owner, f"ay acceptance slice {case_id} @ {sha}")
         entry["slice_sha256"] = sha256_file(slice_upload)
 
-    graph_upload = pack_validation_archive(graph_fuse, os.path.join(ws, "graph.tar.zst"))
-    entry["graph_url"] = ya_upload(graph_upload, False, owner, f"ay acceptance ref graph {case_id} @ {sha}")
-    entry["graph_sha256"] = sha256_file(graph_upload)
+    entry.update(upload_reference(graph_fuse, ws, owner, entry))
     append_config(args.config, entry)
 
     print(f"[provision]   slice_url: {entry['slice_url']}", flush=True)

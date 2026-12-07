@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -21,7 +22,13 @@ def graph_projection(case: dict) -> str:
     if projection not in (LEGACY_GRAPH_PROJECTION, FULL_GRAPH_PROJECTION):
         raise ValueError(f"{case['id']}: unsupported graph projection {projection!r}")
     if projection == FULL_GRAPH_PROJECTION and "merge" in case:
-        raise ValueError(f"{case['id']}: full graph projection requires a raw reference archive")
+        url = case.get("graph_url")
+        checksum = case.get("graph_sha256")
+        if (not isinstance(url, str) or not url
+                or not isinstance(checksum, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", checksum)):
+            raise ValueError(
+                f"{case['id']}: full graph projection requires a raw reference archive with graph_url and graph_sha256"
+            )
     return projection
 
 
