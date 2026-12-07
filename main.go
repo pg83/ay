@@ -134,7 +134,8 @@ func dispatch(argv []string) {
 }
 
 type GlobalFlags struct {
-	Verbose bool
+	Verbose     bool
+	NoNewPgroup bool
 }
 
 func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
@@ -157,6 +158,8 @@ func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
 			throwFmt("unknown --probe=%q (want map|callsite)", v)
 		case k == "verbose" || k == "v":
 			g.Verbose = true
+		case a == "--no-new-pgroup":
+			g.NoNewPgroup = true
 		case k == "no-report":
 		default:
 			throwFmt("unknown global flag %q", a)
