@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+var cmdWriterSubst substPolicy
+
 var cmdIfSignature = ConfMacroSignature{
 	keywords:   []ConfKeyword{{name: kwTHEN, kind: confKeywordArray}, {name: kwELSE, kind: confKeywordArray}},
 	positional: []STR{kwCOND},
@@ -41,8 +43,17 @@ type CmdScope struct {
 	base   int
 }
 
+type CmdHost interface {
+	cmdInstance() ModuleInstance
+	cmdVars() *EnvStore
+	cmdTool(name ARG) (NodeRef, VFS)
+	cmdInput(name ANY) VFS
+}
+
 type CmdEval struct {
-	e         *EmitContext
+	ctx       *GenCtx
+	host      CmdHost
+	instance  ModuleInstance
 	name      STR
 	locals    []confMacroBinding
 	scopes    []CmdScope
@@ -122,7 +133,7 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
 
-	ev.start(e, name)
+	ev.start(e.ctx, e, name)
 
 	locals, failure := macro.sig.bind(args, &ev.bindings)
 
@@ -132,19 +143,82 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 
 	ev.locals = locals
 	ev.render(tpl.script)
-	ev.emit()
+	ev.emit(e)
 }
 
-func (ev *CmdEval) start(e *EmitContext, name STR) {
-	ev.e, ev.name = e, name
+func (e *EmitContext) cmdInstance() ModuleInstance {
+	return e.instance
+}
+
+func (e *EmitContext) cmdVars() *EnvStore {
+	return &e.frame.ifEnv
+}
+
+func (e *EmitContext) cmdTool(name ARG) (NodeRef, VFS) {
+	return e.tool(name)
+}
+
+func (e *EmitContext) cmdInput(name ANY) VFS {
+	return e.resolveModuleSourceVFS(name, e.d.srcDirs)
+}
+
+func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
+	ev.ctx, ev.host, ev.instance, ev.name = ctx, host, host.cmdInstance(), name
 	ev.scopes, ev.scope = ev.scopes[:0], -1
-	ev.vars = Environment{s: &e.frame.ifEnv, resourceUses: &ev.resources}
+	ev.vars = Environment{s: host.cmdVars(), resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts = ev.resources[:0], ev.kvExts[:0]
 	ev.kv = KV{}
-	ev.inputDir = e.instance.Path.relString()
+	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
+}
+
+func (ev *CmdEval) setMainInput(path VFS) {
+	rel := path.relString()
+	module := ev.instance.Path.relString()
+
+	ev.inputDir, ev.buildDir = "", module
+
+	if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
+		ev.inputDir = rel[:slash]
+	}
+
+	relative := strings.ReplaceAll(relativePath(ev.inputDir, module), "..", "__")
+
+	switch {
+	case relative == "":
+	case strings.HasPrefix(relative, "__"):
+		ev.buildDir = module + "/" + relative
+	default:
+		ev.buildDir = module + "/_/" + relative
+	}
+}
+
+func relativePath(path, root string) string {
+	var parts []string
+
+	p, r := strings.Split(path, "/"), strings.Split(root, "/")
+
+	if path == "" {
+		p = nil
+	}
+
+	if root == "" {
+		r = nil
+	}
+
+	common := 0
+
+	for common < len(p) && common < len(r) && p[common] == r[common] {
+		common++
+	}
+
+	for range r[common:] {
+		parts = append(parts, "..")
+	}
+
+	return strings.Join(append(parts, p[common:]...), "/")
 }
 
 func (ev *CmdEval) unsupported(what string) {
@@ -179,7 +253,7 @@ func (ev *CmdEval) callWords(call *CmdCall, out []ANY) []ANY {
 		return ev.ifWords(call, out)
 	}
 
-	program := ev.e.instance.Platform.conf.program
+	program := ev.instance.Platform.conf.program
 	command := program.commands[call.name.string()]
 	macro := program.macros[call.name]
 
@@ -349,7 +423,7 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 		ev.unsupported("variable $" + t.name.string() + " that refers to itself")
 	}
 
-	fragment := ev.e.ctx.cmdFragment(value)
+	fragment := ev.ctx.cmdFragment(value)
 
 	switch len(fragment.script) {
 	case 0:
@@ -468,9 +542,12 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		}
 	case cmdFnTool:
 		for j, w := range words {
-			ref, binary := ev.e.tool(internArg(w.string()))
+			ref, binary := ev.host.cmdTool(internArg(w.string()))
 
-			ev.tools = append(ev.tools, CmdTool{ref: ref, binary: binary})
+			if tool := (CmdTool{ref: ref, binary: binary}); !slices.Contains(ev.tools, tool) {
+				ev.tools = append(ev.tools, tool)
+			}
+
 			words[j] = binary.any()
 		}
 	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir:
@@ -697,11 +774,11 @@ func (ev *CmdEval) single(fn CmdFunc, words []ANY) (ANY, bool) {
 func (ev *CmdEval) writerText(w ANY) string {
 	s := w.string()
 
-	if w.vfs() == 0 && strings.ContainsRune(s, '$') && !cmdRootText(s) {
-		ev.unsupported("a variable inside the value of a writer modifier")
+	if w.vfs() != 0 || strings.IndexByte(s, '$') < 0 || cmdRootText(s) {
+		return s
 	}
 
-	return s
+	return substMacroDeeply(s, nil, ev.vars, nil, &cmdWriterSubst)
 }
 
 func cmdRootText(s string) bool {
@@ -760,7 +837,7 @@ func (ev *CmdEval) inputPath(w ANY) VFS {
 		throwFmt("%s: Unexpected empty path", ev.name.string())
 	}
 
-	return ev.e.resolveModuleSourceVFS(w, ev.e.d.srcDirs)
+	return ev.host.cmdInput(w)
 }
 
 func (ev *CmdEval) addInput(input CmdInput) {
@@ -800,7 +877,7 @@ func (ev *CmdEval) outputPath(o CmdOutput) VFS {
 	case o.noRel:
 		dir = ev.inputDir
 	case o.toBinDir:
-		dir = ev.e.instance.Path.relString()
+		dir = ev.instance.Path.relString()
 	}
 
 	return buildJoinClean(dir, name)
@@ -1048,7 +1125,7 @@ func breakQuotedExec(s, delim string, allSpace bool, topQuote byte) (string, byt
 }
 
 func (ev *CmdEval) render(script CmdScript) {
-	na := ev.e.ctx.na
+	na := ev.ctx.na
 
 	for _, command := range script {
 		ev.args = ev.args[:0]
@@ -1070,8 +1147,7 @@ func (ev *CmdEval) render(script CmdScript) {
 	}
 }
 
-func (ev *CmdEval) emit() {
-	e := ev.e
+func (ev *CmdEval) emit(e *EmitContext) {
 	na := e.ctx.na
 
 	if len(ev.cmds) != 1 {

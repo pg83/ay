@@ -182,7 +182,6 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	d.embedSbom = d.embedSbom || ctx.sbomEnabled && env.bool(envEmbedSbom)
 	d.needSbomInfo = env.bool(envNeedSbomInfo)
 	d.modver = sbomModuleVersion(env)
-	d.protoNamespace = env.string(envProtoNamespace)
 
 	for _, id := range javaUberjarFlagVars {
 		value, _ := env.lookupENV(id)
@@ -521,7 +520,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 func javaConfBodyToo(name STR) bool {
 	switch name {
-	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR, kwWITH_KOTLIN_GRPC, kwJAVA_PROTO_PLUGIN:
+	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR:
 		return true
 	}
 
@@ -740,7 +739,8 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 			return true
 		}
 
-		value := strings.Join(args[1:], " ")
+		rawText := strings.Join(anyStrs(raw[1:]), " ")
+		value := expandSourceScalarVarRefView(rawText, env)
 		nameID := javaArgSTR(ids, 0, args[0])
 		nameEnv := internEnvSTR(nameID)
 
@@ -752,17 +752,13 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.setVars.set(nameID, internStr(value))
 		jm.instance.Platform.conf.set(env, nameEnv, &d.setVars)
 
-		rawValue := d.rawExpand(strings.Join(anyStrs(raw[1:]), " "))
+		rawValue := d.rawExpand(rawText)
 
 		if prev := d.rawVars[nameID].text; prev != "" {
 			rawValue = prev + " " + rawValue
 		}
 
 		d.setRawVar(nameID, rawValue)
-
-		if args[0] == "_PROTOC_FLAGS" {
-			d.protocFlags = append(d.protocFlags, args[1:]...)
-		}
 	case kwJDK_VERSION, kwDEFAULT_JDK_VERSION:
 		d.jdkChecks = append(d.jdkChecks, arg0)
 		javaSetJDK(d, env, arg0, javaArgSTR(ids, 0, arg0))
@@ -1081,10 +1077,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV1Options), explicit: true})
 	case kwGO_GRPC_GATEWAY_V2_OPENAPI_SRCS:
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: internStr(goGatewayV2Options), explicit: true})
-	case kwWITH_KOTLIN_GRPC:
-		d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoPlugin{kotlinGrpc: true})
-	case kwJAVA_PROTO_PLUGIN:
-		javaProtoPluginMacro(d, args, ids)
 	case kwPROTO_NAMESPACE:
 		env.setString(envProtoNamespace, args[len(args)-1])
 		d.addProtoInclude(args, true)
@@ -1093,8 +1085,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwEXPORT_YMAPS_PROTO:
 		env.setString(envProtoNamespace, "maps/doc/proto")
 		d.addProtoInclude([]string{"maps/doc/proto"}, true)
-	case kwPROTOC_FATAL_WARNINGS:
-		d.protocFlags = append(d.protocFlags, "--fatal_warnings")
 	case kwONLY_TAGS, kwINCLUDE_TAGS, kwEXCLUDE_TAGS:
 		if d.excludeTags == nil {
 			d.excludeTags = map[string]bool{}
@@ -1137,14 +1127,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	return true
 }
 
-func javaProtoPluginMacro(d *JavaData, args []string, ids []ANY) {
-	if len(args) < 2 {
-		return
-	}
-
-	d.javaProtoArgs = append(d.javaProtoArgs, JavaProtoPlugin{name: args[0], tool: internArgSTR(javaArgSTR(ids, 1, args[1]))})
-}
-
 func javaArgSTR(ids []ANY, i int, text string) STR {
 	if len(ids) > i {
 		if s := ids[i].str(); s != 0 {
@@ -1157,8 +1139,6 @@ func javaArgSTR(ids []ANY, i int, text string) STR {
 
 func javaEnableFlag(d *JavaData, name string, on bool) {
 	switch name {
-	case "KOTLIN_PROTO":
-		d.kotlinProto = on
 	case "DISABLE_SCRIPTGEN":
 		d.disableScriptgen = on
 	}

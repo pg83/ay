@@ -309,11 +309,8 @@ type JavaData struct {
 	buildFiles             []string
 	srcDirs                []VFS
 	srcs                   []string
-	kotlinProto            bool
 	javaProtoCommonVersion string
-	javaProtoArgs          []JavaProtoPlugin
-	protocFlags            []string
-	protoNamespace         string
+	protoCommands          []JavaProtoCommand
 	protoAddIncl           []javaAddIncl
 	excludeTags            map[string]bool
 	onlyTags               bool
@@ -382,10 +379,14 @@ type javaTestData struct {
 	ignoreClasspathClash []string
 }
 
-type JavaProtoPlugin struct {
-	name       string
-	tool       ARG
-	kotlinGrpc bool
+type JavaProtoCommand struct {
+	input   VFS
+	cmd     Cmd
+	inputs  []VFS
+	tools   []CmdTool
+	outputs []VFS
+	kv      KV
+	kvExts  []KVExt
 }
 
 type JavaModule struct {
