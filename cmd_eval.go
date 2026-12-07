@@ -863,6 +863,10 @@ func cmdLastExt(path string) string {
 
 func (ev *CmdEval) inputPath(w ANY) VFS {
 	if path := w.vfs(); path != 0 {
+		if !path.rel().cleanPath() {
+			return internClean(path.string())
+		}
+
 		return path
 	}
 
