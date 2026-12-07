@@ -1364,18 +1364,6 @@ func contribCreditsMissing(modulePath string, args []string, env Environment) bo
 	return false
 }
 
-func aiReferenceMissing(fs *Tree, args []string) []string {
-	var missing []string
-
-	for _, arg := range args {
-		if present, _ := fs.exists(srcRootRel, path.Clean(arg)); strings.HasPrefix(arg, "/") || !present {
-			missing = append(missing, arg)
-		}
-	}
-
-	return missing
-}
-
 func clangWarningsErrors(args []ANY) []string {
 	var errs []string
 

@@ -3882,6 +3882,11 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		dataStatementErrors(fs, modulePath, v, onWarn)
 	}
 
+	if v.Raw == strAiReference {
+		applyAIReference(fs, modulePath, v, &d.test, env, onWarn)
+		return true
+	}
+
 	if applyTestMacro(v, &d.test, env) {
 		return true
 	}
@@ -3953,10 +3958,6 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		case strCheckContribCredits:
 			if contribCreditsMissing(modulePath, pluginArgLiterals(v.Args), env) {
 				msg = "License texts not found. See https://st.yandex-team.ru/DTCC-324"
-			}
-		case strAiReference:
-			for _, missing := range aiReferenceMissing(fs, pluginArgLiterals(v.Args)) {
-				report("AI_REFERENCE: " + missing + " does not exist in Arcadia")
 			}
 		}
 
