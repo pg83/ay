@@ -571,6 +571,83 @@ if coverage_enabled:
 with (ROOT / "dev" / "config.json").open(encoding="utf-8") as stream:
     validation_config = json.load(stream)
 
+# The trunk gate: the same p12 groups with the graphs stock ya built at
+# Arcadia r22471117 and the source slices of that revision. The cases of
+# dev/config.json stay as they are and keep their own gate.
+TRUNK_REVISION = "baee68fbe0d8f0b9657c2884714265af6f077291"
+TRUNK_RESOURCE = "https://proxy.sandbox.yandex-team.ru/"
+# case: graph resource, graph SHA-256, slice resource, slice SHA-256
+TRUNK_REFERENCES = {
+    "p12_group_01": (
+        "14446938830", "8d40f480a628e40c478f5d4468ec565174835e72e2a5cec0981cfb259564a44e",
+        "14447039129", "e44ba5e9aecac99b15ec1842582d9ebcce49733d6873a33a439bba1207b905d2",
+    ),
+    "p12_group_02": (
+        "14446744218", "5801fd02298a3168a52474efdd226f9aa43b26f5def5e2fd2475b2eee6507327",
+        "14446964429", "6be8001552c5d18c874abe25e319a6aa4ae5bfefb4ff75e57b7b7b127acf74b1",
+    ),
+    "p12_group_03": (
+        "14447142802", "19c8e547131b9a64c0415504229e74688c7fdfaabcdcc00ccb970019070977e3",
+        "14447146252", "628991c81a844c1e97e213193b7a5dfb21f748e9920754bd7e37189191b3046d",
+    ),
+    "p12_group_04": (
+        "14447291779", "869280c1c44b9e51de5b65a90ef65b7c0b184aff88e79d0bdf900b2db6a887a9",
+        "14447295894", "71e8cab767453b8283c809b37b4126f92babc62f8db62303d9c9b351927049f8",
+    ),
+    "p12_group_05": (
+        "14447743891", "adbe4d240b6ee06f1fe6558f6253172a8f80a81e237d5973a85aa300856c92ca",
+        "14447743903", "ebf2ac75e74996b41f04a28d7b4a3e8664969f6525b738247af3602f9be07cc7",
+    ),
+    "p12_group_06": (
+        "14447940642", "278a74699e47f7a3a0391ef6d27468f79c02e218dfe1176567f2ce67d03e4511",
+        "14447941381", "3d9165f694d0f7b9ae09cdc98445e5a03f641d754a7b4a5f952cb50f3e310350",
+    ),
+    "p12_group_07": (
+        "14447998878", "6629d5be35377338147cbd1a34428e5d48efce45c209f4a9cca3ca73f1c2a973",
+        "14447999534", "b21c6c584cbc3a3fb493ac5fbf28c3c5b9269ca4e8924655509d572050c67dfe",
+    ),
+    "p12_group_08": (
+        "14448092741", "42d81c52f6fe3ed2bbc9e5f9d913611efac28b56fe3fb88f1847449366e9c492",
+        "14448093241", "95a37fe5414a9ed33c60d061d20e1356be7c09057ebb485524705bc37aaeffa9",
+    ),
+    "p12_group_09": (
+        "14455532992", "0609d502ab973b253b08aa2738ef0419e1d0f6224bc7b856d30a60eefca6c6e6",
+        "14455534052", "7dbdb20e7bc70f3201eff8da483f97766301529a3c04b35907a7091379e40289",
+    ),
+    "p12_group_10": (
+        "14455884014", "ab4aeff1e2e1a02c642a0aa413dbef04598077162e66dc48435bc75fd2afc60e",
+        "14455884930", "51d846430e2ef81b9a3e6eb89ec5366cf17848e86498a09d07feb644ab7ff80b",
+    ),
+    "p12_group_11": (
+        "14455989083", "470da1fa7b596efd4da57269e4cb84fb817ddd2ec3e5ffb908f7e71eab39342d",
+        "14455989700", "9158fc9f4dc588e04b748b2c508a9cb7e10b242691ee95ae4cd83461153dd3bb",
+    ),
+    "p12_group_12": (
+        "14456762551", "c99c5e3b2129d0a4b1ccb830751877551a89230a16155c48271c7c1f366cc4a4",
+        "14456767013", "642d779e9d0cf190650929cd9abf557893068ae5448c4674501562444c9856a2",
+    ),
+}
+
+
+def trunk_case(case):
+    graph, graph_sha256, source, source_sha256 = TRUNK_REFERENCES[case["id"]]
+    return dict(
+        case,
+        id=case["id"].replace("p12_group_", "trunk_group_"),
+        sha=TRUNK_REVISION,
+        graph_url=TRUNK_RESOURCE + graph,
+        graph_sha256=graph_sha256,
+        slice_url=TRUNK_RESOURCE + source,
+        slice_sha256=source_sha256,
+        graph_projection=FULL_GRAPH_PROJECTION,
+    )
+
+
+trunk_config = [trunk_case(case) for case in validation_config if case["id"] in TRUNK_REFERENCES]
+if len(trunk_config) != len(TRUNK_REFERENCES):
+    raise RuntimeError("a trunk reference names a case missing from dev/config.json")
+trunk_case_ids = {case["id"] for case in trunk_config}
+
 resource_targets = {}
 resource_specs = {}
 
@@ -697,6 +774,9 @@ validation_gates = []
 validation_result_paths = []
 validation_gate_by_id = {}
 validation_inputs_by_id = {}
+trunk_results = []
+trunk_gates = []
+trunk_result_paths = []
 legacy_merge_members = {
     member
     for case in validation_config if graph_projection(case) == LEGACY_GRAPH_PROJECTION
@@ -741,7 +821,7 @@ def validation_merged(case_id, members, reference):
     return merged_indexed, merged_reference
 
 
-for case in validation_config:
+for case in [*validation_config, *trunk_config]:
     case_id = case["id"]
     case_slug = slug(case_id)
     if case_id != case_slug:
@@ -814,6 +894,11 @@ for case in validation_config:
     )
 
     group(f"validation_result_{case_slug}", result)
+    if case_id in trunk_case_ids:
+        trunk_results.append(result)
+        trunk_gates.append(gate)
+        trunk_result_paths.append(result_path)
+        continue
     if "alias" in case:
         group(case["alias"], gate)
     if case.get("gate") is False:
@@ -858,6 +943,46 @@ validation_gate = command(
         "$(S)/dev/check_validation_summary.py",
         summary_json,
         validation_gate_stamp,
+    ],
+    descr="VG",
+    color="green",
+)
+
+trunk_summary_json = "$(B)/validation/trunk/summary.json"
+trunk_summary_text = "$(B)/validation/trunk/summary.txt"
+trunk_summary = command(
+    name="trunk_summary",
+    inputs=[
+        "$(S)/dev/validation_summary.py",
+        "$(S)/dev/validation_lib.py",
+    ],
+    outputs=[trunk_summary_json, trunk_summary_text],
+    deps=trunk_results,
+    cmd=[
+        "python3",
+        "$(S)/dev/validation_summary.py",
+        "--json", trunk_summary_json,
+        "--text", trunk_summary_text,
+        *trunk_result_paths,
+    ],
+    descr="VS",
+    color="cyan",
+)
+
+trunk_gate_stamp = "$(B)/validation/trunk/gate.stamp"
+trunk_gate = command(
+    name="trunk_gate",
+    inputs=[
+        "$(S)/dev/check_validation_summary.py",
+        "$(S)/dev/validation_lib.py",
+    ],
+    outputs=[trunk_gate_stamp],
+    deps=[trunk_summary],
+    cmd=[
+        "python3",
+        "$(S)/dev/check_validation_summary.py",
+        trunk_summary_json,
+        trunk_gate_stamp,
     ],
     descr="VG",
     color="green",
@@ -908,4 +1033,6 @@ group(
     validation_gate_by_id["feature_cython_py2_inputs"],
 )
 group("validate", validation_summary, validation_gate)
+group("trunk_cases", *trunk_gates)
+group("validate_trunk", trunk_summary, trunk_gate)
 group("test", *unit_members, validation_summary, validation_gate)
