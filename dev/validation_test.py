@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import signal
 import tempfile
 import unittest
 from unittest import mock
@@ -22,15 +23,31 @@ FAKE_AY = r'''#!/usr/bin/env python3
 import json
 import os
 import shutil
+import signal
 import sys
+import time
 from pathlib import Path
 
 tool = Path(__file__).name
 args = sys.argv[1:]
 with (Path(__file__).parent / "calls.jsonl").open("a") as calls:
-    calls.write(json.dumps({"tool": tool, "args": args, "env": dict(os.environ)}) + "\n")
+    calls.write(json.dumps({"tool": tool, "args": args, "env": dict(os.environ),
+                            "tty": [os.isatty(fd) for fd in range(3)]}) + "\n")
 if tool == "ay" and args and args[0] == "make":
-    print('{"node":1}')
+    if "--report-terminal" in args:
+        # A provisioned command gets EOF from script's /dev/null input.
+        if os.isatty(0):
+            assert os.read(0, 1) == b""
+        print(json.dumps({"stdin": os.isatty(0), "stdout": os.isatty(1)}))
+        print("generation diagnostics", file=sys.stderr)
+    elif "--interrupted" in args:
+        print("interrupted generator", file=sys.stderr)
+        os.kill(os.getpid(), signal.SIGTERM)
+    elif "--slow" in args:
+        print("slow generator", file=sys.stderr)
+        time.sleep(60)
+    else:
+        print('{"node":1}')
 elif tool == "normalize":
     source = Path(args[args.index("--in") + 1])
     destination = Path(args[args.index("--out") + 1])
@@ -45,7 +62,7 @@ else:
 
 
 class ValidationTest(unittest.TestCase):
-    def run_case(self, reference: str, xfail=False, **extra):
+    def run_case(self, reference: str, xfail=False, timeout=10, **extra):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -61,14 +78,14 @@ class ValidationTest(unittest.TestCase):
         spec = {
             "id": "synthetic",
             "target": "pkg/app",
-            "command": ["ya", "make", "-G", "pkg/app"],
+            "command": ["ya", "make", "-G", "--sandboxing", "pkg/app"],
             "slice_url": "https://example/100",
             "graph_url": "https://example/200",
             "xfail": xfail,
             **extra,
         }
         output = root / "output"
-        result = CaseRunner(tools["ay"], tools["normalize"], tools["sort"], spec, output, 10).execute(source, graph)
+        result = CaseRunner(tools["ay"], tools["normalize"], tools["sort"], spec, output, timeout).execute(source, graph)
         return result, output
 
     def fake_ay_calls(self, output: Path) -> dict[str, list[dict]]:
@@ -106,6 +123,39 @@ class ValidationTest(unittest.TestCase):
         self.assertTrue((output / "commands.txt").is_file())
         self.assertEqual((output / "ours.only.jsonl").read_text(), "")
         self.assertEqual((output / "ref.only.jsonl").read_text(), "")
+
+    def test_generation_replays_provisioned_terminal_input(self):
+        command = ["ya", "make", "-G", "--sandboxing", "--report-terminal", "pkg/a b"]
+        for provenance in ({"vcs": "arc"}, {"vcs": "git"}, {"merge": ["one", "two"]}):
+            with self.subTest(provenance=provenance):
+                result, output = self.run_case('{"stdin": true, "stdout": false}\n',
+                                               command=command, **provenance)
+                self.assertEqual(result["status"], "OK", result)
+                calls = self.fake_ay_calls(output)
+                self.assertEqual(calls["make"][0]["args"], [
+                    *command[1:], "--source-root", str(output.parent / "slice.indexed"),
+                ])
+                self.assertEqual(calls["make"][0]["tty"], [True, False, False])
+                for phase in ("normalize", "sort"):
+                    self.assertEqual(calls[phase][0]["tty"], [os.isatty(0), False, False])
+                self.assertIn("generation diagnostics", (output / "commands.txt").read_text())
+
+    def test_generation_reports_an_interrupt_and_a_timeout(self):
+        for flag, returncode, diagnostic in (
+            ("--interrupted", -signal.SIGTERM, "interrupted generator"),
+            ("--slow", 124, "slow generator"),
+        ):
+            with self.subTest(flag=flag):
+                result, output = self.run_case(
+                    "", timeout=1,
+                    command=["ya", "make", "-G", "--sandboxing", flag, "pkg/app"],
+                )
+                self.assertEqual((result["phase"], result["returncode"]), ("generate", returncode))
+                log = (output / "commands.txt").read_text()
+                self.assertIn(diagnostic, log)
+                if flag == "--slow":
+                    self.assertIn("TIMEOUT after 1s", log)
+                self.assertNotIn("normalize", self.fake_ay_calls(output))
 
     def test_case_runner_retains_full_differences_beyond_the_sample(self):
         nodes = [json.dumps({"node": index, "payload": "x" * 1500}) + "\n" for index in range(50)]
