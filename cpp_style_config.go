@@ -17,12 +17,12 @@ var (
 	lintDartFieldsFile = internStr("build/plugins/_dart_fields.py")
 )
 
-type cppStyleResource struct {
+type styleResource struct {
 	peer, global STR
 }
 
-type cppStyleDefinition struct {
-	resources            []cppStyleResource
+type styleDefinition struct {
+	resources            []styleResource
 	configTypes          [][]STR
 	configTypeList       string
 	configTypeListError  string
@@ -40,7 +40,17 @@ func readCPPStyleDeclarations(rel string, data [][]byte, declaration string, res
 	throw(json.Unmarshal(out, result))
 }
 
-var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 2, func(rel string, data [][]byte, w *FactWriter) {
+func lookupStyleDefinition(fs *Tree, name STR) styleDefinition {
+	definition := fact(fs, styleDefinitionsFact, lintConstantsFile)[name]
+
+	if definition.unsupportedResources {
+		throwFmt("%s: unsupported LINTER_TO_GLOBAL_RESOURCES declaration for %s", lintConstantsFile.string(), name.string())
+	}
+
+	return definition
+}
+
+var styleDefinitionsFact = newFact("style-definitions", 1, func(rel string, data [][]byte, w *FactWriter) {
 	var definitions map[string]struct {
 		Resources            [][2]string
 		UnsupportedResources bool `json:"unsupported_resources"`
@@ -77,15 +87,15 @@ var cppStyleDefinitionsFact = newFact("cpp-style-definitions", 2, func(rel strin
 			}
 		}
 	}
-}, func(r *FactReader, _ string) map[STR]cppStyleDefinition {
-	definitions := map[STR]cppStyleDefinition{}
+}, func(r *FactReader, _ string) map[STR]styleDefinition {
+	definitions := map[STR]styleDefinition{}
 
 	for r.more() {
 		name := r.str()
-		definition := cppStyleDefinition{resources: make([]cppStyleResource, r.int()), unsupportedResources: r.int() != 0}
+		definition := styleDefinition{resources: make([]styleResource, r.int()), unsupportedResources: r.int() != 0}
 
 		for i := range definition.resources {
-			definition.resources[i] = cppStyleResource{peer: r.str(), global: r.str()}
+			definition.resources[i] = styleResource{peer: r.str(), global: r.str()}
 		}
 
 		if r.int() != 0 {

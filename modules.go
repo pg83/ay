@@ -979,7 +979,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	}
 
 	if !compileScope {
-		d.collectPythonStyleChecks(env)
+		d.collectPythonStyleChecks(fs, env)
 	}
 
 	if d.nots != nil {
@@ -3874,7 +3874,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 		return true
 	}
 
-	if v.macroName() == strAddPyLinterCheck && d.collectPython2Flake8(v.Args, env) {
+	if v.macroName() == strAddPyLinterCheck && d.collectPython2Flake8(fs, v.Args, env) {
 		return true
 	}
 
@@ -4015,7 +4015,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokGlob, tokLateGlob:
 		applyGlobStmt(fs, modulePath, v.Name, v.Args, env, onWarn)
 	case tokAddCustomExplicitLinterCheck:
-		d.collectCustomStyle(modulePath, v.Args, env)
+		d.collectCustomStyle(fs, modulePath, v.Args, env)
 	case tokSdcDiagsSplitGeneratorV3:
 		applySdcDiagsSplitGeneratorV3(fs, modulePath, v, env, d, onWarn)
 	case tokSdcDiagsSplitGeneratorV4:
@@ -4156,7 +4156,7 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokNoSplitDwarf:
 		d.splitDwarf = false
 	case tokStylePython, tokStyleRuff:
-		d.collectExplicitPythonStyle(v, env)
+		d.collectExplicitPythonStyle(fs, v, env)
 	case tokLlvmBc:
 		stmt := &LlvmBcStmt{ClangBCRoot: env.string(envCLANG_BC_ROOT), LLCTool: env.string(envLLVM_LLC_TOOL), DeclSeq: d.nextDeclSeq()}
 		i := 0
@@ -4756,14 +4756,11 @@ func applyUnknownStmt(fs *Tree, autoincludes *AutoincludeIndex, modulePath strin
 	case tokStyleJSON, tokStyleYAML, tokStyleYQL:
 		d.collectStyleCheck(fs, modulePath, v, env)
 	case tokStyleDetekt:
-		noLint, _ := env.lookupENV(envNoLintValue)
-		tidy, _ := env.lookupENV(envTidy)
-
-		if noLint != "none" && noLint != "none_internal" && tidy != "yes" {
-			d.peerdirs = append(d.peerdirs, internStr(javaDetekt.resourcePeer).any())
+		if !styleChecksDisabled(env) {
+			d.addStyleResourcePeers(lookupStyleDefinition(fs, javaDetekt.name).resources)
 		}
 	case tokStyleYAMLConf:
-		d.collectYAMLStyleWithConfig(modulePath, v, env)
+		d.collectYAMLStyleWithConfig(fs, modulePath, v, env)
 	case tokCollectYAML:
 		files := collectStyleFiles(fs, modulePath, v)
 		texts := make([]string, len(files))

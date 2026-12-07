@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	javaDetekt             = &javaLinter{name: internStr("detekt"), wrapper: internStr("tools/detekt_linter/wrapper.py"), resourcePeer: "build/platform/java/detekt", resource: internStr("DETEKT_RESOURCE_GLOBAL")}
+	javaDetekt             = &javaLinter{name: internStr("detekt"), wrapper: internStr("tools/detekt_linter/wrapper.py")}
 	srcJavaStyleMigrations = source(javaStyleMigrations)
 )
 
@@ -29,15 +29,14 @@ const (
 )
 
 type javaLinter struct {
-	name         STR
-	wrapper      STR
-	resourcePeer string
-	resource     STR
+	name    STR
+	wrapper STR
 }
 
 type javaCustomLint struct {
 	linter      *javaLinter
 	configTypes []string
+	resources   []styleResource
 }
 
 func (ctx *GenCtx) javaTestSuites(jm *JavaModule) []*TestSuite {
@@ -370,8 +369,8 @@ func (ctx *GenCtx) javaCustomLintSuite(jm *JavaModule, l javaCustomLint) *TestSu
 		configs = append(configs, path.Join(path.Dir(inc.relString()), c))
 	}
 
-	check := StyleCheck{Name: l.linter.name, Wrapper: l.linter.wrapper, Resource: l.linter.resource, Files: files, ExtraConfigs: configs}
-	s := ctx.styleSuite(check, jm.path.rel(), slices.Clone(jm.data.testEnv), ctx.styleCheckResources(check, ctx.javaResourceGlobals(jm)))
+	check := StyleCheck{Name: l.linter.name, Wrapper: l.linter.wrapper, Resources: l.resources, Files: files, ExtraConfigs: configs}
+	s := ctx.styleSuite(check, jm.path.rel(), slices.Clone(jm.data.testEnv), check.selectResources(ctx.javaResourceGlobals(jm)))
 
 	s.p = jm.instance.Platform
 

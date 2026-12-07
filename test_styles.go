@@ -14,8 +14,6 @@ var (
 	recentStyleConfigs     recentSTRs
 )
 
-const yamlfmtResourcePeer = "build/external_resources/yamlfmt"
-
 type StyleCheck struct {
 	Name               STR
 	ConfigMap          STR
@@ -23,7 +21,7 @@ type StyleCheck struct {
 	ConfigType         string
 	ConfigDir          string
 	Wrapper            STR
-	Resource           STR
+	Resources          []styleResource
 	Files              []VFS
 	ExtraConfigs       []string
 	ExtraParams        []string
@@ -31,10 +29,15 @@ type StyleCheck struct {
 	Python             bool
 	CPP                bool
 	Depends            []STR
-	Peer               string
 }
 
-func (d *ModuleData) collectPythonStyleChecks(env Environment) {
+func (d *ModuleData) addStyleResourcePeers(resources []styleResource) {
+	for _, resource := range resources {
+		d.peerdirs = append(d.peerdirs, resource.peer.any())
+	}
+}
+
+func (d *ModuleData) collectPythonStyleChecks(fs *Tree, env Environment) {
 	if d.moduleStmt == nil {
 		return
 	}
@@ -47,7 +50,7 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 	}
 
 	if name != 0 {
-		d.styleChecks = append(d.styleChecks, pythonStyleCheck(name, env))
+		d.styleChecks = append(d.styleChecks, pythonStyleCheck(fs, name, env))
 	}
 
 	checks := d.styleChecks[:0]
@@ -68,7 +71,7 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 				continue
 			}
 
-			d.peerdirs = append(d.peerdirs, internStr(check.Peer).any())
+			d.addStyleResourcePeers(check.Resources)
 		}
 
 		checks = append(checks, check)
@@ -77,7 +80,7 @@ func (d *ModuleData) collectPythonStyleChecks(env Environment) {
 	d.styleChecks = checks
 }
 
-func (d *ModuleData) collectPython2Flake8(args []ANY, env Environment) bool {
+func (d *ModuleData) collectPython2Flake8(fs *Tree, args []ANY, env Environment) bool {
 	name := slices.Index(args, kwNAME.any())
 
 	if name < 0 || name+1 == len(args) || args[name+1] != strPy2Flake8.any() {
@@ -85,26 +88,19 @@ func (d *ModuleData) collectPython2Flake8(args []ANY, env Environment) bool {
 	}
 
 	if !env.is(envDisablePy2Checks, strYes) {
-		d.styleChecks = append(d.styleChecks, pythonStyleCheck(strPy2Flake8, env))
+		d.styleChecks = append(d.styleChecks, pythonStyleCheck(fs, strPy2Flake8, env))
 	}
 
 	return true
 }
 
-func pythonStyleCheck(name STR, env Environment) StyleCheck {
-	check := StyleCheck{Name: name, Python: true, ConfigMap: strBuildConfigTestsPyStyleDefaultConfigsJson, FileProcessingTime: 1.5}
+func pythonStyleCheck(fs *Tree, name STR, env Environment) StyleCheck {
+	check := StyleCheck{Name: name, Python: true, ConfigMap: strBuildConfigTestsPyStyleDefaultConfigsJson, FileProcessingTime: 1.5,
+		Resources: lookupStyleDefinition(fs, name).resources}
 	timeVar := envFlake8FileProcessingTime
 
 	switch name {
 	case strFlake8, strPy2Flake8:
-		check.Peer = "build/external_resources/flake8_py3"
-		check.Resource = strFlake8Py3ResourceGlobal
-
-		if name == strPy2Flake8 {
-			check.Peer = "build/external_resources/flake8_py2"
-			check.Resource = strFlake8Py2ResourceGlobal
-		}
-
 		check.Wrapper = strToolsFlake8LinterMainPy
 
 		if env.bool(envDisableFlake8Migrations) {
@@ -113,10 +109,10 @@ func pythonStyleCheck(name STR, env Environment) StyleCheck {
 			check.ExtraConfigs = flake8MigrationConfigs
 		}
 	case strBlack:
-		check.Peer, check.Resource, check.Wrapper = "build/external_resources/black", strBlackResourceGlobal, strToolsBlackLinterWrapperPy
+		check.Wrapper = strToolsBlackLinterWrapperPy
 		timeVar = envBlackFileProcessingTime
 	case strRuff:
-		check.Peer, check.Resource, check.Wrapper = "build/external_resources/ruff", strRuffResourceGlobal, strToolsRuffLinterWrapperPy
+		check.Wrapper = strToolsRuffLinterWrapperPy
 		check.FileProcessingTime = 0.5
 
 		timeVar = envRuffFileProcessingTime
@@ -134,7 +130,7 @@ func pythonStyleCheck(name STR, env Environment) StyleCheck {
 	return check
 }
 
-func (d *ModuleData) collectExplicitPythonStyle(stmt UnknownStmt, env Environment) {
+func (d *ModuleData) collectExplicitPythonStyle(fs *Tree, stmt UnknownStmt, env Environment) {
 	if stmt.Name == tokStylePython && d.moduleStmt != nil {
 		internalTaskBinary := d.moduleStmt.Name == tokPy2Program && isSandboxPython2Task(d.multimodule)
 
@@ -152,7 +148,7 @@ func (d *ModuleData) collectExplicitPythonStyle(stmt UnknownStmt, env Environmen
 		name = strRuff
 	}
 
-	check := pythonStyleCheck(name, env)
+	check := pythonStyleCheck(fs, name, env)
 
 	for i := 0; i < len(stmt.Args); i++ {
 		switch stmt.Args[i] {
@@ -190,7 +186,7 @@ func styleChecksDisabled(env Environment) bool {
 }
 
 func yamlStyleCheck(env Environment) StyleCheck {
-	check := StyleCheck{Name: strYamlfmt, ConfigMap: strBuildConfigTestsYamlStyleDefaultConfigsJson, Wrapper: strToolsYamlfmtLinterWrapperPy, Resource: strYamlfmtResourceGlobal, Peer: yamlfmtResourcePeer}
+	check := StyleCheck{Name: strYamlfmt, ConfigMap: strBuildConfigTestsYamlStyleDefaultConfigsJson, Wrapper: strToolsYamlfmtLinterWrapperPy}
 
 	if value, ok := env.lookupSTR(envYamlLinterDefaultConfigs); ok && value != strEmpty {
 		check.ConfigMap = value
@@ -199,12 +195,12 @@ func yamlStyleCheck(env Environment) StyleCheck {
 	return check
 }
 
-func (d *ModuleData) collectYAMLStyleWithConfig(module string, stmt UnknownStmt, env Environment) {
+func (d *ModuleData) collectYAMLStyleWithConfig(fs *Tree, module string, stmt UnknownStmt, env Environment) {
 	if styleChecksDisabled(env) {
 		return
 	}
 
-	check := yamlStyleCheck(env)
+	check := explicitStyleCheck(fs, tokStyleYAMLConf, env)
 	files, _ := env.lookupENV(envYamlLintSrcs)
 
 	for _, file := range strings.Fields(files) {
@@ -226,25 +222,29 @@ func (d *ModuleData) collectStyleCheck(fs *Tree, module string, stmt UnknownStmt
 		return
 	}
 
-	check := explicitStyleCheck(stmt.Name, env)
+	check := explicitStyleCheck(fs, stmt.Name, env)
 
 	check.Files = collectStyleFiles(fs, module, stmt)
 	d.addFileStyleCheck(check)
 }
 
-func explicitStyleCheck(name TOK, env Environment) StyleCheck {
+func explicitStyleCheck(fs *Tree, name TOK, env Environment) StyleCheck {
+	var check StyleCheck
+
 	switch name {
 	case tokStyleYAML, tokStyleYAMLConf:
-		return yamlStyleCheck(env)
+		check = yamlStyleCheck(env)
 	case tokStyleYQL:
-		return StyleCheck{Name: strYqlfmt, Wrapper: strToolsYqlfmtLinterWrapperPy}
+		check = StyleCheck{Name: strYqlfmt, Wrapper: strToolsYqlfmtLinterWrapperPy}
+	default:
+		check = StyleCheck{Name: strClangFormatJson, ConfigMap: strBuildConfigTestsJsonStyleDefaultConfigsJson, Wrapper: strToolsClangFormatJsonLinterWrapperPy}
+
+		if value, ok := env.lookupSTR(envJsonLinterDefaultConfigs); ok && value != strEmpty {
+			check.ConfigMap = value
+		}
 	}
 
-	check := StyleCheck{Name: strClangFormatJson, ConfigMap: strBuildConfigTestsJsonStyleDefaultConfigsJson, Wrapper: strToolsClangFormatJsonLinterWrapperPy, Resource: strClangFormatResourceGlobal, Peer: "build/platform/clang/clang-format"}
-
-	if value, ok := env.lookupSTR(envJsonLinterDefaultConfigs); ok && value != strEmpty {
-		check.ConfigMap = value
-	}
+	check.Resources = lookupStyleDefinition(fs, check.Name).resources
 
 	return check
 }
@@ -327,9 +327,7 @@ func (d *ModuleData) addFileStyleCheck(check StyleCheck) {
 		}
 	}
 
-	if check.Peer != "" {
-		d.peerdirs = append(d.peerdirs, internStr(check.Peer).any())
-	}
+	d.addStyleResourcePeers(check.Resources)
 
 	if len(check.Files) == 0 {
 		return
@@ -393,7 +391,7 @@ func (e *EmitContext) styleSuites(globals []ResourceDecl) []*TestSuite {
 			continue
 		}
 
-		suites = append(suites, e.ctx.styleSuite(check, e.instance.Path.rel(), e.d.test.env, e.ctx.styleCheckResources(check, globals)))
+		suites = append(suites, e.ctx.styleSuite(check, e.instance.Path.rel(), e.d.test.env, check.selectResources(globals)))
 	}
 
 	return suites
@@ -435,41 +433,29 @@ func (ctx *GenCtx) resolveStyleConfig(check *StyleCheck, project string) {
 	}
 }
 
-func (ctx *GenCtx) styleCheckResources(check StyleCheck, globals []ResourceDecl) []ResourceDecl {
-	resource := check.Resource
-
-	if check.CPP {
-		configured := fact(ctx.fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name].resources
-
-		switch len(configured) {
-		case 0:
-			return globals
-		case 1:
-			resource = configured[0].global
-		default:
-			var selected []ResourceDecl
-
-			for _, r := range globals {
-				if slices.ContainsFunc(configured, func(item cppStyleResource) bool { return item.global == r.GlobalVar }) {
-					selected = append(selected, r)
-				}
-			}
-
-			return selected
-		}
-	}
-
-	if resource == 0 {
+func (check StyleCheck) selectResources(globals []ResourceDecl) []ResourceDecl {
+	switch len(check.Resources) {
+	case 0:
 		return globals
-	}
-
-	for i, r := range globals {
-		if r.GlobalVar == resource {
-			return globals[i : i+1 : i+1]
+	case 1:
+		for i, r := range globals {
+			if r.GlobalVar == check.Resources[0].global {
+				return globals[i : i+1 : i+1]
+			}
 		}
-	}
 
-	return nil
+		return nil
+	default:
+		var selected []ResourceDecl
+
+		for _, r := range globals {
+			if slices.ContainsFunc(check.Resources, func(item styleResource) bool { return item.global == r.GlobalVar }) {
+				selected = append(selected, r)
+			}
+		}
+
+		return selected
+	}
 }
 
 func (ctx *GenCtx) styleSuite(check StyleCheck, projectID STR, env []string, resources []ResourceDecl) *TestSuite {

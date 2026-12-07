@@ -533,7 +533,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 				continue
 			case tokStyleJSON, tokStyleYAML, tokStyleYAMLConf, tokStyleYQL:
 				if !styleChecksDisabled(env) {
-					d.styleChecks = append(d.styleChecks, explicitStyleCheck(v.Name, env))
+					d.styleChecks = append(d.styleChecks, explicitStyleCheck(ctx.fs, v.Name, env))
 				}
 
 				continue
@@ -1084,7 +1084,10 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.collectKotlinLint = args
 	case kwSTYLE_DETEKT:
 		if d.noLint != "none" {
-			d.customLints = append(d.customLints, javaCustomLint{linter: javaDetekt, configTypes: javaMacroKeyword(args, "CONFIG_TYPE")})
+			d.customLints = append(d.customLints, javaCustomLint{
+				linter: javaDetekt, configTypes: javaMacroKeyword(args, "CONFIG_TYPE"),
+				resources: lookupStyleDefinition(ctx.fs, javaDetekt.name).resources,
+			})
 		}
 	case kwUSE_KTLINT_OLD:
 		d.ktlintOld = true
@@ -1156,7 +1159,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 			style = strBlack
 		}
 
-		d.styleChecks = append(d.styleChecks, pythonStyleCheck(style, env))
+		d.styleChecks = append(d.styleChecks, pythonStyleCheck(ctx.fs, style, env))
 	default:
 		return false
 	}

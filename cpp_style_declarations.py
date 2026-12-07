@@ -1,4 +1,4 @@
-"""Fold the constant C++ linter declarations without importing the plugins."""
+"""Fold the linter registry without importing the plugins."""
 
 import ast
 from collections import defaultdict
@@ -130,11 +130,12 @@ def definitions(scope):
         namespace = scope.lookup(group)
         return namespace.members() if isinstance(namespace, Declarations) else set()
 
-    # The mappings are shared with other plugins. Leave their RHS values lazy.
+    # Only the C++ checks consume config types from this projection.
     cpp = names("CppLinterName")
     other = names("PythonLinterName") | names("CustomExplicitLinterName")
+    config_names = configs.keys() - (other - cpp)
     result = {}
-    for name in (resources.keys() | configs.keys()) - (other - cpp):
+    for name in resources.keys() | config_names:
         row = result[name] = {}
         if name in resources:
             pairs = resources[name]()
@@ -145,7 +146,7 @@ def definitions(scope):
                 row["resources"] = pairs
             else:
                 row["unsupported_resources"] = True
-        if name in configs:
+        if name in config_names:
             row["configs"] = config_types(configs[name]())
     return result
 

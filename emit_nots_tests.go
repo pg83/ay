@@ -10,8 +10,8 @@ import (
 
 func (e *EmitContext) notsTestGlobals(globals []ResourceDecl) []ResourceDecl {
 	for _, check := range e.d.styleChecks {
-		if check.Peer != "" {
-			peer := e.genPeerModule(e.derivePeerInstance(check.Peer))
+		for _, resource := range check.Resources {
+			peer := e.genPeerModule(e.derivePeerInstance(resource.peer.string()))
 
 			globals = append(globals, peer.ResourceGlobalClosure...)
 		}

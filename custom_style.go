@@ -16,10 +16,8 @@ func styleSourcePath(module, file string) string {
 	return path.Join(module, file)
 }
 
-func (d *ModuleData) collectCustomStyle(module string, args []ANY, env Environment) {
-	noLint, _ := env.lookupENV(envNoLintValue)
-
-	if noLint == "none" || noLint == "none_internal" || env.is(envTidy, strYes) {
+func (d *ModuleData) collectCustomStyle(fs *Tree, module string, args []ANY, env Environment) {
+	if styleChecksDisabled(env) {
 		return
 	}
 
@@ -30,6 +28,13 @@ func (d *ModuleData) collectCustomStyle(module string, args []ANY, env Environme
 
 	fields := lintMacroArgs(args, limits)
 
+	var resources []styleResource
+
+	if names := fields["NAME"]; len(names) != 0 {
+		resources = lookupStyleDefinition(fs, names[0].textSTR()).resources
+		d.addStyleResourcePeers(resources)
+	}
+
 	if len(fields["FILES"]) == 0 {
 		return
 	}
@@ -39,7 +44,7 @@ func (d *ModuleData) collectCustomStyle(module string, args []ANY, env Environme
 	}
 
 	check := StyleCheck{Name: fields["NAME"][0].textSTR(), Wrapper: fields["WRAPPER_SCRIPT"][0].textSTR(),
-		Depends: internStrs(anyStrs(fields["DEPENDS"])), ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
+		Resources: resources, Depends: internStrs(anyStrs(fields["DEPENDS"])), ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
 
 	for _, fileArg := range fields["FILES"] {
 		file := fileArg.string()

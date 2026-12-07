@@ -21,10 +21,8 @@ func (d *ModuleData) collectCPPStyle(fs *Tree, autoincludes *AutoincludeIndex, p
 		return
 	}
 
-	check, resources := cppStyleCheck(fs, autoincludes, project, args, env, onWarn)
-	for _, resource := range resources {
-		d.peerdirs = append(d.peerdirs, resource.peer.any())
-	}
+	check := cppStyleCheck(fs, autoincludes, project, args, env, onWarn)
+	d.addStyleResourcePeers(check.Resources)
 
 	if check.Name != 0 {
 		d.configurationDepends = append(d.configurationDepends, check.Depends...)
@@ -37,8 +35,8 @@ func (d *JavaData) collectCPPStyle(ctx *GenCtx, dir string, args []ANY, env Envi
 		return
 	}
 
-	check, resources := cppStyleCheck(ctx.fs, ctx.autoincludeIdx, dir, args, env, ctx.onWarn)
-	for _, resource := range resources {
+	check := cppStyleCheck(ctx.fs, ctx.autoincludeIdx, dir, args, env, ctx.onWarn)
+	for _, resource := range check.Resources {
 		d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: resource.peer})
 	}
 
@@ -51,7 +49,7 @@ func (d *JavaData) collectCPPStyle(ctx *GenCtx, dir string, args []ANY, env Envi
 	}
 }
 
-func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) (StyleCheck, []cppStyleResource) {
+func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, args []ANY, env Environment, onWarn func(Warn)) StyleCheck {
 	fields := lintMacroArgs(args, map[string]int{
 		"NAME": 1, "WRAPPER_SCRIPT": 1, "DEFAULT_CONFIGS": 1, "FILE_PROCESSING_TIME": 1, "CONFIG_TYPE": 1,
 		"DEPENDS": -1, "EXTRA_PARAMS": -1,
@@ -73,16 +71,15 @@ func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, arg
 	check := StyleCheck{Name: name.textSTR(), CPP: true, Wrapper: wrapper.relOrSelf(),
 		ConfigMap:   first("DEFAULT_CONFIGS").relOrSelf(),
 		ExtraParams: anyStrs(fields["EXTRA_PARAMS"])}
-	definition := fact(fs, cppStyleDefinitionsFact, lintConstantsFile)[check.Name]
-	if definition.unsupportedResources {
-		throwFmt("%s: unsupported LINTER_TO_GLOBAL_RESOURCES declaration for %s", lintConstantsFile.string(), check.Name.string())
-	}
+	definition := lookupStyleDefinition(fs, check.Name)
+	check.Resources = definition.resources
+
 	if types := fields["CONFIG_TYPE"]; len(types) != 0 && types[0].string() != "" {
 		if message := check.cppConfigPaths(fs, autoincludes, project, env, types, definition); message != "" {
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(project), Error: message})
 
 			// The plugin registers the resource peers before creating the dart record.
-			return StyleCheck{}, definition.resources
+			return StyleCheck{Resources: check.Resources}
 		}
 	}
 
@@ -94,10 +91,10 @@ func cppStyleCheck(fs *Tree, autoincludes *AutoincludeIndex, project string, arg
 		check.Depends = append(check.Depends, dependency.relOrSelf())
 	}
 
-	return check, definition.resources
+	return check
 }
 
-func (check *StyleCheck) cppConfigPaths(fs *Tree, autoincludes *AutoincludeIndex, project string, env Environment, types []ANY, definition cppStyleDefinition) string {
+func (check *StyleCheck) cppConfigPaths(fs *Tree, autoincludes *AutoincludeIndex, project string, env Environment, types []ANY, definition styleDefinition) string {
 	const field = ", field LINT-CONFIGS"
 	dartValueError := func(message string) string {
 		return "Invalid dart field value DartValueError(" + pyRepr(message) + ")" + field
@@ -178,7 +175,7 @@ func (ctx *GenCtx) javaCPPStyleSuites(jm *JavaModule) []*TestSuite {
 			continue
 		}
 
-		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, ctx.styleCheckResources(check, ctx.javaResourceGlobals(jm))))
+		suites = append(suites, ctx.styleSuite(check, jm.path.rel(), jm.data.testEnv, check.selectResources(ctx.javaResourceGlobals(jm))))
 	}
 
 	return suites

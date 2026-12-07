@@ -971,8 +971,10 @@ func (jm *JavaModule) macroPeers(env Environment) []string {
 	var out []string
 
 	for _, check := range d.styleChecks {
-		if !check.Python && check.Peer != "" {
-			out = append(out, check.Peer)
+		if !check.Python && !check.CPP {
+			for _, resource := range check.Resources {
+				out = append(out, resource.peer.string())
+			}
 		}
 	}
 
@@ -985,12 +987,16 @@ func (jm *JavaModule) macroPeers(env Environment) []string {
 	}
 
 	for _, l := range d.customLints {
-		out = append(out, l.linter.resourcePeer)
+		for _, resource := range l.resources {
+			out = append(out, resource.peer.string())
+		}
 	}
 
 	for _, check := range d.styleChecks {
 		if check.Python {
-			out = append(out, check.Peer)
+			for _, resource := range check.Resources {
+				out = append(out, resource.peer.string())
+			}
 		}
 	}
 
