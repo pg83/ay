@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 var (
@@ -236,4 +237,14 @@ func shapeTable(shapes map[string]variantShape) map[STR]variantShape {
 	}
 
 	return out
+}
+
+func (c *Conf) excludesSubmodule(tag STR) bool {
+	for _, name := range strings.Fields(c.platformEnv.string(envExcludeSubmodules)) {
+		if name == tag.string() {
+			return true
+		}
+	}
+
+	return false
 }

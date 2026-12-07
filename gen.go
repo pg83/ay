@@ -1735,7 +1735,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
-	excluded := tag != 0 && moduleExcludesTag(d, tag)
+	excluded := tag != 0 && (moduleExcludesTag(d, tag) || instance.Platform.conf.excludesSubmodule(tag))
 
 	if isSandboxPythonTask(moduleName) {
 		excluded = d.moduleVariants&sandboxPythonTaskVariantBit(instance) == 0
