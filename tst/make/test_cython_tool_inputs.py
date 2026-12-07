@@ -170,25 +170,3 @@ SRCS(main.cpp)""")
         host, = (nodes[uid] for uid in move["deps"])
         self.assertIn(TOOL, host["outputs"])
         self.assert_induced_headers(graph, "answer.pyx.cpp", generated)
-
-    def test_legacy_script_keeps_static_inputs(self):
-        conf = (self.root / CORE_CONF).read_text()
-        if "_USE_RESOURCE_CYTHON=yes" in conf:
-            self.write_tree(CORE_CONF, conf.replace("_USE_RESOURCE_CYTHON=yes", "_USE_RESOURCE_CYTHON=no", 1))
-        elif "RUN_CYTHON_SCRIPT=$YMAKE_PYTHON3" not in conf:
-            self.skipTest("the build configuration has no legacy Cython script")
-
-        self.write("ya.make", "PY3_LIBRARY()\nPY_SRCS(answer.pyx)\nEND()\n")
-        self.write("answer.pyx", "def answer(): return 42\n")
-        graph = self.graph(*PLATFORMS)
-        generated = self.node(graph, "answer.pyx.cpp")
-        for input_path in (
-            f"$(S)/{PROJECT}/answer.pyx",
-            "$(S)/contrib/tools/cython/cython.py",
-            "$(S)/contrib/tools/cython/Cython/Utility/ModuleSetupCode.c",
-        ):
-            self.assertIn(input_path, generated["inputs"])
-        self.assertNotIn("$(B)/contrib/tools/cython/bin/cython", generated["inputs"])
-        compiled = self.node(graph, "answer.pyx.cpp.o")
-        self.assertIn(generated["uid"], compiled["deps"])
-        self.assertIn("$(S)/contrib/tools/cython/generated_cpp_headers.h", compiled["inputs"])

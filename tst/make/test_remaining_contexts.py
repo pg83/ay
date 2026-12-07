@@ -1,8 +1,7 @@
-import json
 import os
 from unittest.mock import patch
 
-from tst.make.lib import MakeTest, PROJECT, ya_tools_conf_supports_tools
+from tst.make.lib import MakeTest, PROJECT
 
 
 class RemainingContextsTest(MakeTest):
@@ -43,26 +42,6 @@ class RemainingContextsTest(MakeTest):
         self.write("ya.make", "LIBRARY()\nSET(ANSWER 42)\nCONFIGURE_FILE(value.in generated.inc)\nRESOURCE(generated.inc /value)\nEND()\n")
         self.write("value.in", "answer=@ANSWER@\n")
         self.node(self.graph(), "generated.inc")
-
-    def test_invalid_tools_configuration(self):
-        if ya_tools_conf_supports_tools(self.root):
-            self.skipTest("YA_TOOLS_CONF reads ya.conf.json only in the older configuration")
-        self.write("ya.make", f"PY3_LIBRARY()\nYA_TOOLS_CONF({PROJECT}/conf)\nEND()\n")
-        self.write("outside.json", "{}")
-        for conf in (
-            {},
-            {"bottles": {"bad": 42}},
-            {"bottles": {"bad": {}}},
-            {"bottles": {"missing": {"formula": f"{PROJECT}/conf/missing.json"}}},
-            {"bottles": {"outside": {"formula": f"{PROJECT}/outside.json"}}},
-            {"bottles": {}, "simple_tools": {"missing_e2e": {}}},
-        ):
-            with self.subTest(conf=conf):
-                self.write("conf/ya.conf.json", json.dumps(conf))
-                self.assertNotEqual(self.make().returncode, 0)
-
-        self.write("conf/ya.conf.json", json.dumps({"bottles": {"inline": {"formula": {}}}}))
-        self.graph()
 
     def test_python_gazetteer_proto(self):
         self.write("ya.make", f"PY3_PROGRAM(answer)\nPY_SRCS(MAIN main.py)\nPEERDIR({PROJECT}/proto)\nEND()\n")

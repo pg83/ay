@@ -335,16 +335,6 @@ class MakeTest(unittest.TestCase):
     def graph(self, *flags, env=None):
         return self.read_graph(self.make(*flags, env=env))
 
-    def require_legacy_ts_module(self, module):
-        """Select tests that exercise the original TypeScript declarations."""
-        path = LEGACY_TS_IMPORTS[module]
-        config = self.root / TS_CONFIG
-        if path in TS_CONFIG_IMPORT.findall(config.read_text(encoding="utf-8")):
-            definitions = (config.parent / path).read_text(encoding="utf-8")
-            if re.search(rf"^[ \t]*(?:module|multimodule)[ \t]+{module}\b", definitions, re.MULTILINE):
-                return
-        self.skipTest(f"{module} requires its declaration in the configured {path}")
-
     def read_graph(self, result):
         self.assertEqual(result.returncode, 0, f"{result.args!r}\n{result.stderr}")
         graph = json.loads(result.stdout)

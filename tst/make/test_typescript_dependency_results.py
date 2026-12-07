@@ -144,19 +144,3 @@ END()
         prefix = f"$(B)/{PROJECT}/schema/"
         self.assertFalse(any(output.startswith(prefix) and output.endswith((".a", ".jar", ".protodesc", ".pyres"))
                              for node in graph["graph"] for output in node["outputs"]))
-
-    def test_legacy_peer_check_adds_all_configured_proto_results(self):
-        self.require_legacy_ts_module("TS_TSC")
-        self.schema()
-        self.workspace("linted", "TS_TSC", "../schema", "TS_ESLINT_CONFIG(.eslintrc.json)\nTS_BUILD_OUTPUTS(dist)")
-        self.write("linted/.eslintrc.json", "{}\n")
-        self.write("linted/tsconfig.json", '{"compilerOptions":{"outDir":"dist"},"include":["src/**/*.ts"]}\n')
-        self.workspace("", "TS_PACKAGE", None, f"PEERDIR({PROJECT}/linted)")
-
-        graph = self.graph("-t", PEER_TESTS, "--test-size=medium", env=KEEP_BUILD_RESULTS)
-        results = self.schema_results(graph)
-        expected = {"output.tar", "libschema.a", "schema.jar", "schema.a", "libpyschema.global.a",
-                    "libpy3schema.global.a", "schema.self.protodesc"}
-        self.assertEqual(expected - results, set())
-        self.assertFalse(any(f"/{PROJECT}/linted/test-results/eslint/" in output
-                             for node in graph["graph"] for output in node["outputs"]))

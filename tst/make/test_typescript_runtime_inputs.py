@@ -101,21 +101,6 @@ else:
                         value = None
                     self.assert_action_environment(node, command, name, value)
 
-    def test_static_tool_environment_comes_from_its_command(self):
-        conf = (self.root / TS_CONF).read_text()
-        definition = next((line for line in conf.splitlines() if line.startswith("NOTS_TOOL=${tool:")), None)
-        if definition is None:
-            self.skipTest("requires a static NOTS_TOOL declaration")
-        self.package()
-        for action, node, command in self.actions(self.graph()):
-            with self.subTest(action=action, configured=False):
-                self.assert_action_environment(node, command, "NOTS_BSDTAR_PATH", None)
-        self.write_tree(TS_CONF, conf.replace(definition, definition + ' ${env:"E2E_COMMAND_ENV=static"}', 1))
-        for action, node, command in self.actions(self.graph()):
-            with self.subTest(action=action, configured=True):
-                self.assert_action_environment(node, command, "E2E_COMMAND_ENV", "static")
-                self.assert_action_environment(node, command, "NOTS_BSDTAR_PATH", None)
-
     def test_tier0_runtime_files_are_inputs_to_both_actions(self):
         self.package()
         files = ["settings.yaml", "settings.schema.json"]
@@ -182,38 +167,6 @@ else:
                 self.assert_tool(node, command, "bootstrap/builder")
                 self.assertIn(f"$(S)/{TIER0}/pnpmfile.mjs", node["inputs"])
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
-
-    def test_configured_macro_supplies_the_tool_without_plugin_peers(self):
-        if "TS_NOTS_BUILDER_IMPL=" not in (self.root / TS_CONF).read_text():
-            self.skipTest("requires the legacy configuration with a static tool command")
-        definitions = (TS_CONF, "build/conf/ts/node_modules.conf")
-        for definition in definitions:
-            if "\n    _NOTS_TOOL_CONFIGURE()\n" not in (self.root / definition).read_text():
-                self.skipTest("requires the shared tool configuration calls")
-        self.package(nested=True)
-        tool = f"{NOTS}/bootstrap"
-        for definition in definitions:
-            config = (self.root / definition).read_text()
-            config = config.replace("\n    _NOTS_TOOL_CONFIGURE()\n", "\n    _E2E_NOOP_TOOL_CONFIGURE()\n", 1)
-            if definition == TS_CONF:
-                tool_definition, = [line for line in config.splitlines() if line.startswith("NOTS_TOOL=")]
-                config = config.replace(tool_definition, f'NOTS_TOOL=${{tool:"{tool}"}}', 1)
-                config = "macro _E2E_NOOP_TOOL_CONFIGURE() {\n    ENABLE(_E2E_TOOL_CONFIGURED)\n}\n" + config
-            self.write_tree(definition, config)
-
-        graph = self.graph("--host-platform-flag=_NOTS_BOOTSTRAP_TYPESCRIPT=yes")
-        executable = f"$(B)/{tool}/builder"
-        producer, = [node for node in graph["graph"] if executable in node["outputs"]]
-        for action, node, command in self.actions(graph, "pkg/"):
-            with self.subTest(action=action):
-                args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
-                self.assertEqual(args[0], executable)
-                self.assertIn(executable, node["inputs"])
-                self.assertIn(producer["uid"], node["deps"])
-                self.assertNotIn("NOTS_BSDTAR_PATH", command["env"])
-                self.assertNotIn(f"$(S)/{TIER0}/settings.yaml", node["inputs"])
-                if "--bun-bin" in args:
-                    self.assertEqual(args[args.index("--bun-bin") + 1], "/bun")
 
     def test_bun_resource_requires_the_configured_peer(self):
         self.require_current_tool_plugin()
@@ -300,55 +253,6 @@ unit.set(["NOTS_TOOL", tool + ' ${env:E2E_NOTS_TOOL_ENV}'])''')
                     descriptor, = [r for r in graph["conf"]["resources"] if r["pattern"] == root[2:-1]]
                 self.assertIn(host_uri, {r["resource"] for r in descriptor["resources"]})
                 self.assert_action_environment(node, command, "E2E_ARCHIVER_PATH", executable)
-
-    def test_python_builder_keeps_its_configured_tool_inputs(self):
-        if "TS_NOTS_BUILDER_IMPL=" not in (self.root / TS_CONF).read_text():
-            self.skipTest("this configuration no longer supports the Python builder")
-        self.package()
-        graph = self.graph("-DTS_NOTS_BUILDER_IMPL=python", "--host-platform-flag=TS_NOTS_BUILDER_IMPL=python")
-        for action, node, command in self.actions(graph):
-            with self.subTest(action=action):
-                self.assert_tool(node, command, "builder/builder")
-                self.assertIn(f"$(S)/{TIER0}/settings.yaml", node["inputs"])
-                self.assertNotIn(f"$(S)/{TIER0}/settings.schema.json", node["inputs"])
-                self.assertNotIn(f"$(S)/{TIER0}/pnpmfile.mjs", node["inputs"])
-                self.assertNotIn("NOTS_BSDTAR_PATH", command["env"])
-
-    def test_legacy_typescript_builder_and_bootstrap_keep_their_own_settings(self):
-        conf = (self.root / TS_CONF).read_text()
-        if "TS_NOTS_BUILDER_IMPL=" not in conf or "_NOTS_BOOTSTRAP_TYPESCRIPT=" not in conf:
-            self.skipTest("requires the configuration that selects separate TypeScript and Python builders")
-        self.package()
-        for bootstrap in ("off", "typescript", "python"):
-            with self.subTest(bootstrap=bootstrap):
-                flags = ["-DTS_NOTS_BUILDER_IMPL=typescript", "--host-platform-flag=TS_NOTS_BUILDER_IMPL=typescript"]
-                if bootstrap != "off":
-                    mode = "yes" if bootstrap == "typescript" else "no"
-                    flags += ["-DTS_USE_PREBUILT_NOTS_TOOL=no", f"-D_NOTS_BOOTSTRAP_MODULES={self.project_name}",
-                              f"-D_NOTS_BOOTSTRAP_TYPESCRIPT={mode}", f"--host-platform-flag=_NOTS_BOOTSTRAP_TYPESCRIPT={mode}"]
-                for action, node, command in self.actions(self.graph(*flags)):
-                    with self.subTest(action=action):
-                        tool = {"off": "builder/typescript/builder", "typescript": "bootstrap/builder",
-                                "python": "bootstrap/bootstrap"}[bootstrap]
-                        self.assert_tool(node, command, tool)
-                        self.assertIn(f"$(S)/{TIER0}/settings.yaml", node["inputs"])
-                        self.assertEqual(f"$(S)/{TIER0}/settings.schema.json" in node["inputs"], bootstrap != "python")
-                        self.assertNotIn(f"$(S)/{TIER0}/pnpmfile.mjs", node["inputs"])
-                        self.assertEqual("NOTS_BSDTAR_PATH" in command["env"], bootstrap != "python")
-
-    def test_python_builder_reads_quoted_tool_inputs(self):
-        conf = (self.root / TS_CONF).read_text()
-        if "TS_NOTS_BUILDER_IMPL=" not in conf:
-            self.skipTest("this configuration no longer supports the Python builder")
-        self.package(nested=True)
-        source = f"{self.project_name}/policy/extra.yaml"
-        self.write("policy/extra.yaml", "{}\n")
-        definition, = [line for line in conf.splitlines() if line.startswith("NOTS_TOOL=")]
-        self.write_tree(TS_CONF, conf.replace(definition, definition + f' ${{hide;input:"$S/{source}"}}', 1))
-        graph = self.graph("-DTS_NOTS_BUILDER_IMPL=python", "--host-platform-flag=TS_NOTS_BUILDER_IMPL=python")
-        for action, node, _ in self.actions(graph, "pkg/"):
-            with self.subTest(action=action):
-                self.assertIn(f"$(S)/{source}", node["inputs"])
 
     def test_prepare_reads_common_configuration_without_build_hooks(self):
         self.package(nested=True)

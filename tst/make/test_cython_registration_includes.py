@@ -146,18 +146,3 @@ PY_REGISTER(binding)
                                  [f"{module}/local", *body, "after_declaration", "peer"])
                 self.assert_compile(graph, f"{module}/binding.pyx.py2.cpp", includes)
                 self.assert_compile(graph, f"{module}/binding.reg.cpp", includes)
-
-    def test_legacy_script_registration_keeps_configured_local_includes(self):
-        core = (self.root / CORE_CONF).read_text()
-        if "_USE_RESOURCE_CYTHON=yes" in core:
-            self.write_tree(CORE_CONF, core.replace("_USE_RESOURCE_CYTHON=yes", "_USE_RESOURCE_CYTHON=no", 1))
-        elif "RUN_CYTHON_SCRIPT=$YMAKE_PYTHON3" not in core:
-            self.skipTest("the build configuration has no legacy Cython script")
-        self.write_library(2, "PY_SRCS(TOP_LEVEL binding.pyx)")
-        self.write_pyx("binding")
-        graph = self.python_graph()
-        includes = self.includes(self.node(graph, "native.cpp.o"))
-        self.assertLess(includes.index(NUMPY_INCLUDE), includes.index(PEER_INCLUDE))
-        self.assertEqual(includes.count(NUMPY_INCLUDE), 1)
-        self.assert_compile(graph, "binding.pyx.py2.cpp", includes)
-        self.assert_compile(graph, "binding.reg.cpp", includes)

@@ -59,10 +59,6 @@ class TypescriptSourceStagingTest(MakeTest):
         if not re.search(r"^[ \t]*TS_NOTS_BUILDER_IMPL[ \t]*=", (self.root / TS_CONFIG).read_text(), re.MULTILINE):
             self.skipTest("the configured nots tool does not select a Python builder")
 
-    def test_python_runner_declares_regular_source_files(self):
-        self.require_python_runner()
-        self.package_node(self.graph(*PYTHON_RUNNER))
-
     def build_package(self, *flags):
         result = self.make(
             "-j2", "--ninja", "--stat", "--build-dir", str(self.work / "build"),

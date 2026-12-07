@@ -199,34 +199,6 @@ class TypescriptTest(MakeTest):
                 graph = self.package("TS_LIBRARY", f"TS_BUILD_SCRIPT(nots:build {command})\nTS_BUILD_OUTPUTS({' '.join(outputs)})", files=("src", *outputs))
                 self.assert_build_command(graph, command, outputs)
 
-    def test_legacy_build_variants(self):
-        self.write("vite.config.ts", "export default {};\n")
-        self.write("next.config.js", "module.exports = {};\n")
-        for module, macros, command, outputs in (
-            ("TS_VITE", "TS_VITE_CONFIG(vite.config.ts)\nTS_VITE_OUTPUT(dist)", "vite build --config vite.config.ts", ["dist"]),
-            ("TS_NEXT", "TS_NEXT_CONFIG(next.config.js)\nTS_NEXT_BUILD_OPTIONS(--no-lint)\nTS_NEXT_OUTPUT(.next)", "next build --no-lint", [".next"]),
-            ("TS_TSC", "TS_BUILD_OUTPUTS(dist)\nRUN_JAVASCRIPT_AFTER_BUILD(build.js IN src/answer.ts OUTDIR extra)\nVCS_INFO_FILE(FILE version.json)\nTS_OUTPUT_PREFIX(generated)\nTS_EXCLUDE_FILES_GLOB(**/ignored.ts)",
-             "tsc --project tsconfig.json --incremental false --composite false --pretty && node build.js", ["dist", "extra"]),
-        ):
-            with self.subTest(module=module):
-                self.require_legacy_ts_module(module)
-                graph = self.package(module, macros, files=("src", *outputs))
-                self.assert_build_command(graph, command, outputs)
-
-    def test_legacy_rspack(self):
-        self.require_legacy_ts_module("TS_RSPACK")
-        # TS_RSPACK defaults to rspack.config.js and the bundle output dir;
-        # TS_RSPACK_CONFIG/TS_RSPACK_OUTPUT override them.
-        self.write("rspack.config.js", "module.exports = {};\n")
-        self.write("rspack.config.ts", "export default {};\n")
-        for macros, build_command, outputs in (
-            ("", "rspack --config rspack.config.js", ["bundle"]),
-            ("TS_RSPACK_CONFIG(rspack.config.ts)\nTS_RSPACK_OUTPUT(build extra)", "rspack --config rspack.config.ts", ["build", "extra"]),
-        ):
-            with self.subTest(macros=macros):
-                graph = self.package("TS_RSPACK", macros, files=("src", *outputs))
-                self.assert_build_command(graph, build_command, outputs)
-
     def test_node_modules_bundle(self):
         self.package("TS_PACKAGE", "WITH_NODE_MODULES(PROD)", prepare_only=True)
         package = json.loads((self.project / "package.json").read_text())

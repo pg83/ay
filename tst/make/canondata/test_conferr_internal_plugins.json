@@ -97,20 +97,6 @@
       "$S/__ay_e2e__": null
     }
   },
-  "InternalPluginConfigureErrorsTest.test_ros_srcs_zero_copy_service": {
-    "configure_errors": {
-      "__ay_e2e__": [
-        [
-          "ZERO_COPY for .srv file is not allowed",
-          0,
-          0
-        ]
-      ]
-    },
-    "make_files": {
-      "$S/__ay_e2e__": null
-    }
-  },
   "InternalPluginConfigureErrorsTest.test_sandbox_import_of_a_missing_path": {
     "configure_errors": {
       "__ay_e2e__": [

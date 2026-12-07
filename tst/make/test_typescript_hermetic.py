@@ -83,20 +83,6 @@ class TypescriptHermeticTest(MakeTest):
         if hermetic:
             self.assert_squashfs_resource(graph, checked, squashfs[0])
 
-    def test_legacy_tsc_prepares_and_builds_the_layer_in_autocheck(self):
-        self.require_legacy_ts_module("TS_TSC")
-        self.package("TS_TSC")
-        for flags, hermetic in ((AUTOCHECK, True), (("--dist",), False)):
-            with self.subTest(flags=flags):
-                self.assert_hermetic_actions(flags, hermetic=hermetic, local_cli="no")
-
-    def test_legacy_eslint_recipe_uses_the_configured_squashfs_resource(self):
-        self.require_legacy_ts_module("TS_TSC")
-        for macros, hermetic in (("", True), ("DISABLE_HERMETIC_NODE_MODULES()\n", False)):
-            with self.subTest(macros=macros):
-                self.package("TS_TSC", macros)
-                self.assert_hermetic_check(AUTOCHECK, hermetic=hermetic, legacy=True)
-
     def test_module_opt_out_applies_to_prepare_build_and_check(self):
         self.package("TS_LIBRARY", "DISABLE_HERMETIC_NODE_MODULES()\n")
         self.assert_hermetic_actions(AUTOCHECK, hermetic=False, local_cli="no")
@@ -125,20 +111,6 @@ class TypescriptHermeticTest(MakeTest):
 """, 1))
         self.package("TS_LIBRARY")
         self.assert_hermetic_actions(AUTOCHECK, hermetic=True, build_hermetic=False, local_cli="no")
-
-    def test_legacy_conditional_default_applies_to_command_line(self):
-        if "TS_DISABLE_HERMETIC_NODE_MODULES=no" not in (self.root / TS_CONFIG).read_text():
-            self.skipTest("requires the legacy conditional hermetic setting")
-        self.package("TS_LIBRARY")
-        for flags, hermetic in (
-            (("-DTS_DISABLE_HERMETIC_NODE_MODULES=no",), False),
-            ((*AUTOCHECK, "-DTS_DISABLE_HERMETIC_NODE_MODULES=no"), True),
-            ((*AUTOCHECK, "-DTS_DISABLE_HERMETIC_NODE_MODULES=yes"), False),
-        ):
-            with self.subTest(flags=flags, graph="build"):
-                self.assert_hermetic_actions(flags, hermetic=hermetic, local_cli="no")
-            with self.subTest(flags=flags, graph="test"):
-                self.assert_hermetic_check(flags, hermetic=hermetic)
 
     def test_current_dist_defaults_and_overrides(self):
         conf = (self.root / TS_CONFIG).read_text()

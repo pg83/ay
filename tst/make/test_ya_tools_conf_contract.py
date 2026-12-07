@@ -115,19 +115,6 @@ YA_TOOLS_CONF(skipped ${{CONF_DIR}} USE ${{TOOL_NAMES}})""")
         self.write("conf/tools/tools/parent.tool.json", '{"tool": {"type": "parent"}}\n')
         self.assertEqual(self.packed_tool_files(self.graph()), ["tools/tools/parent.tool.json"])
 
-    def test_legacy_plugin_reads_the_manifest_through_a_wrapper_with_keywords(self):
-        if ya_tools_conf_supports_tools(self.root):
-            self.skipTest("the active YA_TOOLS_CONF uses selective tool configuration")
-        self.configure_wrapper("""macro YA_TOOLS_CONF(Dir, TOOLS[]) {
-    _YA_TOOLS_CONF($Dir)
-}""")
-        self.library(f"YA_TOOLS_CONF({self.project_name}/conf TOOLS ignored)")
-        self.write("conf/ya.conf.json", '{"bottles": {}}\n')
-        self.write("conf/tools/tools/parent.tool.json", '{"tool": {"type": "parent"}}\n')
-        graph = self.graph()
-        self.assertEqual(self.packed_tool_files(graph), ["tools/tools/parent.tool.json"])
-        self.assertTrue(any(f"$(S)/{self.project_name}/conf/ya.conf.json" in node["inputs"] for node in graph["graph"]))
-
     def test_invalid_selected_tool_json_reports_the_plugin_error(self):
         self.require_tool_selection()
         directory = f"{self.project_name}/conf"

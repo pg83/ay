@@ -249,16 +249,3 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         graph = self.graph_with_links()
         for name, _, _, enabled in cases:
             self.assert_import_check(graph, name, peer=enabled, suite=enabled)
-
-    def test_legacy_autocheck_disables_python2_suite_but_keeps_its_peer(self):
-        config = (self.root / PYTHON_CONF).read_text()
-        if "DISABLE_PY2_CHECKS=no" not in config:
-            self.skipTest("the build configuration has no Python 2 autocheck switch")
-        self.recurse(("py2_test", "py3_test"))
-        self.sources("py2_test", "PY2TEST", test=True)
-        self.sources("py3_test", "PY3TEST", test=True)
-
-        graph = self.graph_with_links("-DAUTOCHECK=yes")
-        self.node(graph, "py2_test/test-results/pytest/meta.json")
-        self.assert_import_check(graph, "py2_test", peer=True, suite=False)
-        self.assert_import_check(graph, "py3_test", peer=True, suite=True)

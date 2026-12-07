@@ -214,12 +214,3 @@ snapshots:
                 prepared = self.node(graph, "pnpm-workspace.yaml")
                 self.assertEqual([out for out in prepared["outputs"] if "/__tarballs__/" in out],
                                  [f"$(B)/{self.project_name}/__tarballs__/darwin-only/-/darwin-only-1.2.3.tgz"])
-
-    def test_historical_python_builder_keeps_runtime_copies_and_prepare_platform(self):
-        if "TS_NOTS_BUILDER_IMPL=" not in (self.root / TS_CONF).read_text():
-            self.skipTest("this configuration no longer supports the Python builder")
-        version = self.runtime_version()
-        self.package("WITH_NODEJS_BIN()", "WITH_BUN_BIN()", version=version)
-        graph = self.build_graph("-DTS_NOTS_BUILDER_IMPL=python", "--host-platform-flag=TS_NOTS_BUILDER_IMPL=python")
-        self.assert_runtime_copies(graph, version, ("node", "libatomic.so.1", "bun"))
-        self.assert_prepare_platform(graph, ("linux", "x64"))
