@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-var jdkVersions = []string{"11", "17", "21", "22", "23", "24", "25", "26"}
+var jdkVersions = []string{"11", "17", "21", "22", "23", "24", "25", "26", "27"}
 
 func jdkVersionMacroAssignment(v *UnknownStmt, env Environment) *SetStmt {
 	if v.Name != tokJdkVersion && v.Name != tokDefaultJdkVersion {

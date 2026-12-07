@@ -770,7 +770,7 @@ func javaKotlinJVMTarget(jdk string) string {
 	switch jdk {
 	case "8":
 		return "1.8"
-	case "26":
+	case "26", "27":
 		return "25"
 	}
 

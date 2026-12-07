@@ -21,7 +21,7 @@ var javaConfGlobals = map[string]string{
 	"JAVA_FLATBUFFERS_VERSION":    javaFlatbuffersVersion,
 	"JAVA_JUNIT6_VERSION":         "6.0.2",
 	"DETEKT_VERSION":              "1.23.7",
-	"JDK_LATEST_VERSION":          "26",
+	"JDK_LATEST_VERSION":          "27",
 	"JAVA_NETTY_NETTY_VERSION":    "4.1.79.Final",
 	"JDK_VERSION":                 "",
 	"KOTLIN_BOM_FILE":             "${ARCADIA_ROOT}/contrib/java/org/jetbrains/kotlin/kotlin-bom/" + javaKotlinVersion + "/ya.dependency_management.inc",
@@ -1190,7 +1190,7 @@ func javaErrorProne(jdk string) javaErrorProneInfo {
 		return javaErrorProneInfo{"2.10.0", "build/platform/java/error_prone/2.10.0", "ERROR_PRONE_2_10_0"}
 	case "21", "22", "23":
 		return javaErrorProneInfo{"2.30.0", "build/platform/java/error_prone/2.30.0", "ERROR_PRONE_2_30_0"}
-	case "24", "25", "26":
+	case "24", "25", "26", "27":
 		return javaErrorProneInfo{"2.47.0", "build/platform/java/error_prone/2.47.0", "ERROR_PRONE_2_47_0"}
 	}
 
@@ -1300,7 +1300,7 @@ func (d *JavaData) recalcJavacOpts(jm *JavaModule) {
 		conds = append(conds, strings.Fields(javaErrorProneBaseChecks)...)
 
 		switch d.jdkReal {
-		case "11", "17", "21", "22", "23", "24", "25", "26":
+		case "11", "17", "21", "22", "23", "24", "25", "26", "27":
 			conds = append(conds, strings.Fields(javaErrorProneAddOpens)...)
 		}
 
@@ -1310,7 +1310,7 @@ func (d *JavaData) recalcJavacOpts(jm *JavaModule) {
 	}
 
 	switch d.jdkReal {
-	case "24", "25", "26":
+	case "24", "25", "26", "27":
 		conds = append(conds, javaErrorProne2470Forced)
 	}
 
