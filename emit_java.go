@@ -78,6 +78,33 @@ func (b *javaNodeBuilder) cmdIn(args []ANY, cwd ANY, extra ...EnvVar) {
 	b.cmds = append(b.cmds, Cmd{CmdArgs: b.ctx.na.chunkList(b.ctx.na.anyList(args...)), Cwd: cwd, Env: env})
 }
 
+func (b *javaNodeBuilder) rendered(jc *JavaCommand) {
+	for _, tool := range jc.tools {
+		b.deps = append(b.deps, tool.ref)
+		b.input(tool.binary)
+	}
+
+	for _, input := range jc.inputs {
+		b.input(input)
+		b.deps = append(b.deps, b.use(input))
+	}
+
+	for _, e := range jc.cmd.Env {
+		if slices.Contains(envVarsVCS, e) {
+			continue
+		}
+
+		if i := slices.IndexFunc(b.env, func(have EnvVar) bool { return have.Name == e.Name }); i >= 0 {
+			b.env[i] = e
+		} else {
+			b.env = append(b.env, e)
+		}
+	}
+
+	b.cmds = append(b.cmds, jc.cmd)
+	b.outputs = append(b.outputs, jc.outputs...)
+}
+
 func (b *javaNodeBuilder) input(vs ...VFS) {
 	b.inputs = append(b.inputs, vs...)
 }
@@ -260,8 +287,22 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 	ctx.javaRegisterProducers(jm, frame)
 	ctx.javaRegisterFiles(jm)
 
-	if jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0 {
-		ctx.javaRenderProtoCommands(jm, Environment{s: &frame.ifEnv})
+	proto := jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0
+	kotlin := jm.unit.kind == juJar && jm.data.withKotlin
+
+	if proto || kotlin {
+		env := Environment{s: &frame.ifEnv}
+		host := &JavaCmdHost{ctx: ctx, jm: jm, env: env}
+
+		ctx.javaBindCommandVars(jm, env)
+
+		if proto {
+			ctx.javaRenderProtoCommands(jm, host)
+		}
+
+		if kotlin {
+			ctx.javaRenderKotlinCommands(jm, host)
+		}
 	}
 
 	outs := jm.outputs()
@@ -871,6 +912,20 @@ func (h *JavaCmdHost) cmdVars() *EnvStore {
 }
 
 func (h *JavaCmdHost) cmdTool(name ARG) (NodeRef, VFS) {
+	dir := name.str()
+
+	if len(javaModuleUnits[h.ctx.moduleNameVFS(dir.source())]) != 0 {
+		if res := h.ctx.javaPeerResult(h.jm, dir, false); res != nil && res.java != nil {
+			target := res.java.target
+
+			if info := h.ctx.scannerForPlatform(h.jm.instance.Platform).codegen.use(target); info != nil {
+				return info.ProducerRef, target
+			}
+
+			return 0, target
+		}
+	}
+
 	return h.ctx.toolRef(h.jm.instance.Platform, name)
 }
 
@@ -909,14 +964,7 @@ func javaEvProtoOutput(jm *JavaModule, ev VFS) VFS {
 	return build(jm.dir, "/", strings.TrimSuffix(path.Base(rel), path.Ext(rel)), "_ev.proto")
 }
 
-func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, env Environment) {
-	program := jm.instance.Platform.conf.program
-	command, macro := program.commands[strJavaProtoCmd.string()], program.macros[strJavaProtoCmd]
-
-	if command == nil || macro == nil || len(macro.sig.positional) != 1 {
-		throwFmt("%s: the configuration has no _JAVA_PROTO_CMD(File)", jm.dir)
-	}
-
+func (ctx *GenCtx) javaBindCommandVars(jm *JavaModule, env Environment) {
 	for _, decl := range ctx.javaResourceGlobals(jm) {
 		env.setResource(decl)
 	}
@@ -924,6 +972,53 @@ func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, env Environment) {
 	if python := resourceDeclForName(resourcePatternYMakePython3); !env.hasBindingID(internEnvSTR(python.GlobalVar)) {
 		python.FetchKey = python.Name
 		env.setResource(python)
+	}
+
+	env.setString(envRealPrjName, jm.name)
+}
+
+func (ctx *GenCtx) javaRenderCommand(host *JavaCmdHost, name STR, script CmdScript, locals []confMacroBinding, main VFS) JavaCommand {
+	ev := ctx.takeCmdEval()
+
+	ev.start(ctx, host, name)
+
+	if main != 0 {
+		ev.setMainInput(main)
+	}
+
+	ev.locals = locals
+	ev.render(script)
+
+	if len(ev.cmds) != 1 {
+		throwFmt("%s: %s must give one command", host.jm.dir, name.string())
+	}
+
+	jc := JavaCommand{cmd: ev.cmds[0], tools: slices.Clone(ev.tools), kv: ev.kv, kvExts: slices.Clone(ev.kvExts)}
+
+	for _, in := range ev.inputs {
+		jc.inputs = append(jc.inputs, in.path)
+	}
+
+	for _, out := range ev.outputs {
+		jc.outputs = append(jc.outputs, out.path)
+	}
+
+	ev.locals = nil
+	ctx.cmdEvals = append(ctx.cmdEvals, ev)
+
+	return jc
+}
+
+func (ctx *GenCtx) javaRenderVariable(host *JavaCmdHost, name STR) JavaCommand {
+	return ctx.javaRenderCommand(host, name, ctx.cmdFragment(internV("$", name.string())).script, nil, 0)
+}
+
+func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, host *JavaCmdHost) {
+	program := jm.instance.Platform.conf.program
+	command, macro := program.commands[strJavaProtoCmd.string()], program.macros[strJavaProtoCmd]
+
+	if command == nil || macro == nil || len(macro.sig.positional) != 1 {
+		throwFmt("%s: the configuration has no _JAVA_PROTO_CMD(File)", jm.dir)
 	}
 
 	include := make([]ANY, 0, 2+len(jm.protoInclude))
@@ -934,12 +1029,10 @@ func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, env Environment) {
 		include = append(include, dir.any())
 	}
 
-	host := &JavaCmdHost{ctx: ctx, jm: jm, env: env}
 	tpl := command.template()
 	d := jm.data
 
 	for _, input := range ctx.javaProtoInputs(jm) {
-		ev := ctx.takeCmdEval()
 		file := [1]ANY{input.any()}
 
 		locals := [2]confMacroBinding{
@@ -947,28 +1040,24 @@ func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, env Environment) {
 			{name: strProtoInclude, values: include, bound: true},
 		}
 
-		ev.start(ctx, host, strJavaProtoCmd)
-		ev.setMainInput(input)
-		ev.locals = locals[:]
-		ev.render(tpl.script)
+		rc := JavaProtoCommand{input: input, JavaCommand: ctx.javaRenderCommand(host, strJavaProtoCmd, tpl.script, locals[:], input)}
 
-		if len(ev.cmds) != 1 || len(ev.outputs) == 0 {
-			throwFmt("%s: _JAVA_PROTO_CMD must give one command with an output", jm.dir)
-		}
-
-		rc := JavaProtoCommand{input: input, cmd: ev.cmds[0], tools: slices.Clone(ev.tools), kv: ev.kv, kvExts: slices.Clone(ev.kvExts)}
-
-		for _, in := range ev.inputs {
-			rc.inputs = append(rc.inputs, in.path)
-		}
-
-		for _, out := range ev.outputs {
-			rc.outputs = append(rc.outputs, out.path)
+		if len(rc.outputs) == 0 {
+			throwFmt("%s: _JAVA_PROTO_CMD gives no output", jm.dir)
 		}
 
 		d.protoCommands = append(d.protoCommands, rc)
-		ev.locals = nil
-		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}
+}
+
+func (ctx *GenCtx) javaRenderKotlinCommands(jm *JavaModule, host *JavaCmdHost) {
+	d := jm.data
+	compile := ctx.javaRenderVariable(host, strCompileKt)
+
+	d.compileKt = &compile
+
+	if d.withKapt {
+		d.kapt = append(d.kapt, ctx.javaRenderVariable(host, strRunKapt), ctx.javaRenderVariable(host, strAppendKaptGeneratedSrcs))
 	}
 }
 

@@ -177,6 +177,7 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	}
 
 	d.sourcesJar = env.bool(envSourcesJar)
+	d.withKapt = env.bool(envWithKaptValue)
 	d.ktlintSkipSourceDirs = env.bool(envWithYa1931)
 	d.javaProtoCommonVersion = env.string(envJavaProtoCommonVersion)
 	d.embedSbom = d.embedSbom || ctx.sbomEnabled && env.bool(envEmbedSbom)
@@ -520,7 +521,8 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 func javaConfBodyToo(name STR) bool {
 	switch name {
-	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR:
+	case kwWITH_KOTLIN, kwUSE_ERROR_PRONE, kwUBERJAR, kwKOTLINC_FLAGS, kwWITH_KOTLINC_ALLOPEN, kwWITH_KOTLINC_LOMBOK,
+		kwWITH_KOTLINC_NOARG, kwWITH_KOTLINC_SERIALIZATION, kwWITH_KOTLINC_DETEKT, kwENABLE_KOTLIN_ABI_JAR:
 		return true
 	}
 
@@ -740,16 +742,17 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		}
 
 		rawText := strings.Join(anyStrs(raw[1:]), " ")
-		value := expandSourceScalarVarRefView(rawText, env)
+		appended := expandSourceScalarVarRefView(rawText, env)
+		value := appended
 		nameID := javaArgSTR(ids, 0, args[0])
 		nameEnv := internEnvSTR(nameID)
 
 		if prev, ok := env.lookupENV(nameEnv); ok && prev != "" {
-			value = prev + " " + value
+			value = prev + " " + appended
 		}
 
 		env.setString(nameEnv, value)
-		d.setVars.set(nameID, internStr(value))
+		d.setVars.append(nameID, []ANY{internStr(appended).any()})
 		jm.instance.Platform.conf.set(env, nameEnv, &d.setVars)
 
 		rawValue := d.rawExpand(rawText)
@@ -769,26 +772,6 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwWITH_KOTLIN:
 		d.withKotlin = true
 		d.recalcKotlincOpts(jm)
-	case kwWITH_KAPT:
-		d.withKapt = true
-
-		if arg0 == "GENERATE_KOTLIN" {
-			d.kaptAPOptions = append(d.kaptAPOptions, "kapt.kotlin.generated="+jm.path.rel().build().string()+"/kapt_gen_src")
-		}
-	case kwKAPT_OPTS:
-		for _, a := range args {
-			d.kaptOpts = append(d.kaptOpts, "-P", a)
-		}
-	case kwKAPT_ANNOTATION_PROCESSOR:
-		d.kaptProcessors = append(d.kaptProcessors, args...)
-	case kwKAPT_ANNOTATION_PROCESSOR_CLASSPATH:
-		d.kaptAPClasspath = append(d.kaptAPClasspath, args...)
-
-		for _, id := range javaMacroIDs(args, ids) {
-			d.peerStmts = append(d.peerStmts, JavaPeerSpec{dir: id.textSTR()})
-		}
-	case kwKAPT_ANNOTATION_PROCESSOR_OPTIONS:
-		d.kaptAPOptions = append(d.kaptAPOptions, args...)
 	case kwKOTLINC_FLAGS:
 		d.kotlincOpts.appendStmt(args...)
 	case kwWITH_KOTLINC_ALLOPEN:

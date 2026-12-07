@@ -274,10 +274,8 @@ type JavaData struct {
 	hasPerModuleJDK        bool
 	withKotlin             bool
 	withKapt               bool
-	kaptOpts               []string
-	kaptProcessors         []string
-	kaptAPClasspath        []string
-	kaptAPOptions          []string
+	compileKt              *JavaCommand
+	kapt                   []JavaCommand
 	allopen                bool
 	lombok                 bool
 	noarg                  bool
@@ -379,14 +377,18 @@ type javaTestData struct {
 	ignoreClasspathClash []string
 }
 
-type JavaProtoCommand struct {
-	input   VFS
+type JavaCommand struct {
 	cmd     Cmd
 	inputs  []VFS
 	tools   []CmdTool
 	outputs []VFS
 	kv      KV
 	kvExts  []KVExt
+}
+
+type JavaProtoCommand struct {
+	input VFS
+	JavaCommand
 }
 
 type JavaModule struct {
