@@ -137,7 +137,6 @@ func (e *EmitContext) appendSdcMeta(node *NodeSpec, name string) bool {
 	node.Cmds = append(append([]Cmd(nil), node.Cmds...), Cmd{CmdArgs: na.chunkList(args), Env: envVarsVCS})
 	node.Inputs = append(append(InputChunks(nil), node.Inputs...), na.vfsList(script), inputs)
 	node.Outputs = append(append([]VFS(nil), node.Outputs...), out)
-	e.resolveNodeCodegenDeps(node)
 
 	return true
 }
