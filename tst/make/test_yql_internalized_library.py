@@ -89,6 +89,37 @@ END()
         outputs = [out.removeprefix(prefix) for n in graph["graph"] for out in n["outputs"] if out.startswith(prefix)]
         self.assertFalse(any(out.startswith(("middle/", "leaf/")) or out.startswith("wrapper/wrapper.cpp.") for out in outputs))
 
+    def test_fat_archive_compiles_its_inherited_source(self):
+        project = self.project_name
+        cases = [("abi/fat", "__/__/__/"), ("alternate/abi/fat", "__/__/__/__/")]
+        self.write("ya.make", "RECURSE(abi/fat alternate/abi/fat)\n")
+        for directory, _ in cases:
+            self.write(f"{directory}/ya.make", f"""YQL_INTERNALIZED_LIBRARY_FAT(abi)
+YQL_EXPORT_SYMBOLS(first)
+PEERDIR({project}/leaf)
+END()
+""")
+        self.library("leaf")
+        graph = self.graph("-DNOUTIL=yes")
+        leaf = self.node(graph, "leaf/libleaf.a")
+        source = "$(S)/build/scripts/_fake_src.cpp"
+        for directory, up in cases:
+            with self.subTest(directory=directory):
+                obj = self.node(graph, f"{directory}/{up}build/scripts/_fake_src.cpp.pic.o")
+                self.assertCountEqual(obj["inputs"], ["$(S)/build/scripts/wrapcc.py", source])
+                args = command_args(obj, "wrapcc.py")
+                self.assertEqual(args[args.index("--source-file") + 1], source)
+                self.assertEqual(args[args.index("-o") + 1], obj["outputs"][0])
+                self.assertIn("-fPIC", args)
+
+                fat = self.node(graph, f"{directory}/abi.a")
+                output_dir = f"$(B)/{project}/{directory}"
+                self.assertEqual(fat["outputs"], [f"{output_dir}/abi.a", f"{output_dir}/abi_internalized.a"])
+                self.assert_inputs_from(fat, obj, leaf)
+                args = command_args(fat, "internalize_library.py")
+                self.assertEqual(args[args.index("--global-inputs") + 1:args.index("--dependency-inputs")],
+                                 [obj["outputs"][0], f"{output_dir}/__vcs_version__.c.pic.o"])
+
     def test_fat_archive_exports_and_bundles_both_outputs(self):
         project = self.project_name
         self.write("ya.make", f"""PACKAGE()
