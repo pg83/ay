@@ -8,11 +8,14 @@ import base64
 import hashlib
 import json
 import os
+import pty
 import shlex
 import shutil
 import subprocess
 import tempfile
+import termios
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from validation_lib import (
@@ -81,6 +84,7 @@ class CaseRunner:
         cwd: Path,
         stdout: Path | None = None,
         extra_env: dict[str, str] | None = None,
+        terminal_input: bool = False,
     ) -> tuple[int, float]:
         assert self.log is not None
         extra_env = extra_env or {}
@@ -91,25 +95,24 @@ class CaseRunner:
         self.log.flush()
         started = time.monotonic()
         try:
-            if stdout is None:
+            with ExitStack() as streams:
+                stdin = None
+                if terminal_input:
+                    master, stdin = pty.openpty()
+                    streams.callback(os.close, master)
+                    streams.callback(os.close, stdin)
+                    # Provision's script reads /dev/null. Give the terminal EOF too.
+                    os.write(master, termios.tcgetattr(stdin)[6][termios.VEOF])
+                destination = self.log if stdout is None else streams.enter_context(stdout.open("wb"))
                 result = subprocess.run(
                     command,
                     cwd=cwd,
                     env=env,
-                    stdout=self.log,
-                    stderr=subprocess.STDOUT,
+                    stdin=stdin,
+                    stdout=destination,
+                    stderr=subprocess.STDOUT if stdout is None else self.log,
                     timeout=self.timeout,
                 )
-            else:
-                with stdout.open("wb") as stream:
-                    result = subprocess.run(
-                        command,
-                        cwd=cwd,
-                        env=env,
-                        stdout=stream,
-                        stderr=self.log,
-                        timeout=self.timeout,
-                    )
             return result.returncode, time.monotonic() - started
         except subprocess.TimeoutExpired:
             self.log.write(f"TIMEOUT after {self.timeout}s\n")
@@ -142,8 +145,11 @@ class CaseRunner:
                 our_sorted = work / "our.norm.jsonl"
 
                 generation = [str(self.ay), *self.spec["command"][1:], "--source-root", str(slice_indexed)]
+                # provision.ya_run gives both sliced and Git archive references a PTY.
+                # Merges reuse those references. ya checks any standard descriptor, so
+                # terminal input reproduces that policy with JSON and diagnostics in files.
                 rc, generation_seconds = self.run_command(
-                    generation, cwd=work, stdout=our_raw, extra_env=self.spec.get("env"),
+                    generation, cwd=work, stdout=our_raw, extra_env=self.spec.get("env"), terminal_input=True,
                 )
                 if rc != 0:
                     return self.phase_failure("generate", rc, generation_seconds=generation_seconds)
