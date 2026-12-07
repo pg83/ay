@@ -21,10 +21,24 @@ type CmdTool struct {
 	binary VFS
 }
 
+type CmdParam struct {
+	name   STR
+	args   []CmdArg
+	preset []ANY
+	set    bool
+}
+
+type CmdScope struct {
+	params []CmdParam
+	base   int
+}
+
 type CmdEval struct {
 	e         *EmitContext
 	name      STR
 	locals    []confMacroBinding
+	scopes    []CmdScope
+	scope     int
 	bindings  BumpAllocator[confMacroBinding]
 	vars      Environment
 	expanding []ENV
@@ -109,6 +123,7 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 
 func (ev *CmdEval) start(e *EmitContext, name STR) {
 	ev.e, ev.name = e, name
+	ev.scopes, ev.scope = ev.scopes[:0], -1
 	ev.vars = Environment{s: &e.frame.ifEnv, resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
@@ -140,12 +155,150 @@ func (ev *CmdEval) termWords(t CmdTerm, out []ANY) []ANY {
 		return ev.renderXfm(t.xfm, out)
 	}
 
-	ev.unsupported("macro call $" + t.call.name.string())
+	return ev.callWords(t.call, out)
+}
+
+func (ev *CmdEval) callWords(call *CmdCall, out []ANY) []ANY {
+	program := ev.e.instance.Platform.conf.program
+	command := program.commands[call.name.string()]
+	macro := program.macros[call.name]
+
+	if command == nil || macro == nil {
+		throwFmt("%s: unknown macro: %s", ev.name.string(), call.name.string())
+	}
+
+	tpl := command.template()
+
+	switch len(tpl.script) {
+	case 0:
+		return out
+	case 1:
+	default:
+		ev.unsupported("a call of the multicommand macro " + call.name.string())
+	}
+
+	ev.scopes = append(ev.scopes, ev.bindCall(call, &macro.sig))
+
+	saved := ev.scope
+
+	ev.scope = len(ev.scopes) - 1
+
+	for _, arg := range tpl.script[0] {
+		out = ev.renderArg(arg, out)
+	}
+
+	ev.scope = saved
+	ev.scopes = ev.scopes[:len(ev.scopes)-1]
 
 	return out
 }
 
+func (ev *CmdEval) bindCall(call *CmdCall, sig *ConfMacroSignature) CmdScope {
+	params := make([]CmdParam, 0, len(sig.keywords)+len(sig.positional)+1)
+
+	for _, keyword := range sig.keywords {
+		params = append(params, CmdParam{name: keyword.name})
+	}
+
+	for _, name := range sig.positional {
+		params = append(params, CmdParam{name: name})
+	}
+
+	if sig.vararg != 0 {
+		params = append(params, CmdParam{name: sig.vararg})
+	}
+
+	active, positional := -1, 0
+
+	for _, arg := range call.args {
+		if len(arg) == 1 && arg[0].kind == cmdTermText && arg[0].idStr {
+			if k := sig.keyword(arg[0].text); k >= 0 {
+				if sig.keywords[k].kind == confKeywordFlag {
+					if !params[k].set {
+						params[k].preset, params[k].set = sig.keywords[k].present, true
+					}
+
+					active = -1
+				} else {
+					params[k].set, active = true, k
+				}
+
+				continue
+			}
+		}
+
+		switch {
+		case active >= 0:
+			params[active].args = append(params[active].args, arg)
+
+			if sig.keywords[active].kind == confKeywordScalar {
+				active = -1
+			}
+		case positional < len(sig.positional):
+			p := &params[len(sig.keywords)+positional]
+
+			p.args, p.set = append(p.args, arg), true
+			positional++
+		case sig.vararg != 0:
+			p := &params[len(params)-1]
+
+			p.args, p.set = append(p.args, arg), true
+			positional++
+		default:
+			throwFmt("Macro %s called with too many positional arguments (%d expected)", call.name.string(), len(sig.positional))
+		}
+	}
+
+	if positional < len(sig.positional) {
+		throwFmt("Macro %s called with too few positional arguments (%d expected)", call.name.string(), len(sig.positional))
+	}
+
+	for k, keyword := range sig.keywords {
+		if params[k].set && keyword.kind == confKeywordScalar && len(params[k].args) == 0 {
+			throwFmt("Macro %s did not get enough data for the named argument %s", call.name.string(), keyword.name.string())
+		}
+
+		if !params[k].set {
+			params[k].preset, params[k].set = keyword.missing, true
+		}
+	}
+
+	return CmdScope{params: params, base: ev.scope}
+}
+
+func (ev *CmdEval) paramWords(name STR, out []ANY) ([]ANY, bool) {
+	for s := ev.scope; s >= 0; s = ev.scopes[s].base {
+		for i := range ev.scopes[s].params {
+			p := &ev.scopes[s].params[i]
+
+			if p.name != name {
+				continue
+			}
+
+			out = append(out, p.preset...)
+
+			saved := ev.scope
+
+			ev.scope = ev.scopes[s].base
+
+			for _, arg := range p.args {
+				out = ev.renderArg(arg, out)
+			}
+
+			ev.scope = saved
+
+			return out, true
+		}
+	}
+
+	return out, false
+}
+
 func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
+	if out, ok := ev.paramWords(t.name, out); ok {
+		return out
+	}
+
 	if values, ok := ev.local(t.name); ok {
 		return append(out, values...)
 	}
@@ -210,13 +363,11 @@ func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
 	for _, t := range arg {
 		out = ev.termWords(t, out)
 
-		switch n := len(out) - mark; {
-		case n > 1:
-			ev.unsupported("a list inside a concatenated argument")
-		case n == 1:
-			text = appendANYText(text, out[mark])
-			out = out[:mark]
+		for _, w := range out[mark:] {
+			text = appendANYText(text, w)
 		}
+
+		out = out[:mark]
 	}
 
 	if s := bytesString(text); vfsHasPrefix(s) {

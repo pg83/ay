@@ -59,3 +59,21 @@ class ConfiguredPackCommandTest(MakeTest):
         args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
         self.assertEqual(args[1:5], ["--e2e-a", "--e2e-b", "--e2e-out=$(B)/e2e", "--output"])
         self.assertEqual(command["env"]["E2E_VAR"], "2")
+
+    def test_macro_calls_bind_their_arguments(self):
+        conf = (self.root / CORE_CONF).read_text()
+        self.write_tree(CORE_CONF, conf + (
+            '\nmacro _E2E_PACK_EXTRA(Name, FLAG?"--e2e-flag":"--e2e-noflag", Paths...) {\n'
+            '    .CMD=--e2e-name=$Name $FLAG ${pre=--e2e-path=:Paths}\n}\n'
+        ))
+        self.edit_command(('${tool:"tools/pyres_pack"} --output',
+                           '${tool:"tools/pyres_pack"} $_E2E_PACK_EXTRA(first FLAG a b) $_E2E_PACK_EXTRA(second)'
+                           ' $_E2E_PACK_EXTRA($OUT) --output'))
+        args = self.pack()["cmds"][0]["cmd_args"]
+        end = args.index("--output")
+        self.assertEqual(args[1:end - 2], [
+            "--e2e-name=first", "--e2e-flag", "--e2e-path=a", "--e2e-path=b",
+            "--e2e-name=second", "--e2e-noflag",
+        ])
+        self.assertRegex(args[end - 2], r"^--e2e-name=pyres_[0-9a-f]{16}\.pyres$")
+        self.assertEqual(args[end - 1], "--e2e-noflag")
