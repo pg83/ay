@@ -462,7 +462,9 @@ func (scanner *IncludeScanner) collectSearchIncludes(roots []VFS, ctx *ScanConte
 
 		entry, cached := scanner.codegen.files.get1(file)
 
-		if ctx == nil || cached && !entry.Deferred {
+		// FindLostIncludes skips Search edges. Reuse the configured paths
+		// without retrying misses that have not been reached by a build edge.
+		if ctx == nil || cached && (!entry.Deferred || entry.Diagnostics != nil) {
 			for _, child := range entry.Paths {
 				visit(child)
 			}
