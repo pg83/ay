@@ -385,6 +385,7 @@ type JavaCommand struct {
 	outputs []VFS
 	kv      KV
 	kvExts  []KVExt
+	req     *Requirements
 }
 
 type JavaProtoCommand struct {

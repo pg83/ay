@@ -289,8 +289,9 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 
 	proto := jm.unit.proto && len(jm.data.protoSrcs)+len(jm.data.evSrcs) != 0
 	jar := jm.unit.kind == juJar
+	external := jm.unit.kind == juExternal
 
-	if proto || jar {
+	if proto || jar || external {
 		env := Environment{s: &frame.ifEnv}
 		host := &JavaCmdHost{ctx: ctx, jm: jm, env: env}
 
@@ -308,6 +309,12 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 
 		if jar && jm.data.withKotlin {
 			ctx.javaRenderKotlinCommands(jm, host)
+		}
+
+		if external {
+			compile := ctx.javaRenderExternalCompile(jm, host)
+
+			jm.data.compileJava = &compile
 		}
 	}
 
@@ -709,9 +716,7 @@ func (ctx *GenCtx) javaEmitContrib(jm *JavaModule) {
 
 func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 	d := jm.data
-	globals := ctx.javaGlobals(jm)
 	closure := ctx.javaManagedPeersClosure(jm)
-	srcJar := build(jm.dir, "/", jm.name, "-sources.jar")
 	b := ctx.javaBuilderReq(jm, &javaReqCPU4)
 	autoInputs := append([]VFS{}, jm.macroOuts...)
 
@@ -735,50 +740,15 @@ func (ctx *GenCtx) javaEmitExternal(jm *JavaModule) {
 		}
 	}
 
-	jdk := javaJDKResource(d.jdkReal)
-	extJDK := "JDK17"
-
-	if d.hasPerModuleJDK {
-		extJDK = jdk
-	}
-
-	args := b.python(buildScriptsCompileJavaPy)
-
-	args = append(args,
-		strYaStartCommandFile.any(),
-		strJavaBin.any(), b.resourcePath(globals, extJDK, "/bin/java"),
-		strJavacBin.any(), b.resourcePath(globals, extJDK, "/bin/javac"),
-		strJarBin.any(), b.resourcePath(globals, jdk, "/bin/jar"),
-		strKotlinCompiler.any(), b.resourcePath(globals, "KOTLIN_COMPILER", "/kotlin-compiler.jar"),
-		strJarOutput.any(), jm.target.any(),
-		strSrcsJarOutput.any(), srcJar.any(),
-	)
-
-	for _, in := range autoInputs {
-		args = append(args, in.any())
-	}
-
-	args = append(args, strDelim.any())
-	args = append(args, d.javacOpts.curIDs...)
-	args = append(args, strSource.any(), str11.any(), strTarget.any(), str11.any(), strDelim.any())
-
-	for e := range closure {
-		args = append(args, e.path.any())
-	}
-
-	args = append(args, strDelim.any(), strNoStdlib.any(), strModuleName.any(), internStr(jm.name).any())
-	args = append(args, b.renderKotlincOpts(globals, d.kotlincOpts.cur)...)
-	args = append(args, strJvmTarget.any(), internStr(javaKotlinJVMTarget(d.jdkReal)).any(), strYaEndCommandFile.any())
-
-	b.cmd(args, bldRootDirVFS)
+	b.outputs = []VFS{jm.target}
+	b.rendered(d.compileJava)
 	b.input(autoInputs...)
+	b.kv, b.exts = d.compileJava.kv, d.compileJava.kvExts
 
-	for _, s := range []string{"build/scripts/java_command_file.py", "build/scripts/process_command_files.py", "build/scripts/javac_daemon_client.py", "build/scripts/JavacDaemon.jar", "build/scripts/canonicalize_java_abi_jar.py"} {
-		b.script(source(s))
+	if d.compileJava.req != nil {
+		b.req = d.compileJava.req
 	}
 
-	b.setKV(pkJV, pcLightBlue, true)
-	b.outputs = []VFS{jm.target, srcJar}
 	b.closure(closure, ctx.javaManagedLen(jm))
 
 	for _, in := range autoInputs {
@@ -999,7 +969,7 @@ func (ctx *GenCtx) javaRenderCommand(host *JavaCmdHost, name STR, script CmdScri
 		throwFmt("%s: %s must give one command", host.jm.dir, name.string())
 	}
 
-	jc := JavaCommand{cmd: ev.cmds[0], tools: slices.Clone(ev.tools), kv: ev.kv, kvExts: slices.Clone(ev.kvExts)}
+	jc := JavaCommand{cmd: ev.cmds[0], tools: slices.Clone(ev.tools), kv: ev.kv, kvExts: slices.Clone(ev.kvExts), req: ev.requirements()}
 
 	for _, in := range ev.inputs {
 		jc.inputs = append(jc.inputs, in.path)
@@ -1017,6 +987,35 @@ func (ctx *GenCtx) javaRenderCommand(host *JavaCmdHost, name STR, script CmdScri
 
 func (ctx *GenCtx) javaRenderVariable(host *JavaCmdHost, name STR) JavaCommand {
 	return ctx.javaRenderCommand(host, name, ctx.cmdFragment(internV("$", name.string())).script, nil, 0)
+}
+
+func (ctx *GenCtx) javaRenderExternalCompile(jm *JavaModule, host *JavaCmdHost) JavaCommand {
+	d := jm.data
+	auto := make([]ANY, 0, len(jm.macroOuts)+len(d.protoCommands))
+
+	for _, out := range jm.macroOuts {
+		auto = append(auto, out.any())
+	}
+
+	for i := range d.protoCommands {
+		auto = append(auto, d.protoCommands[i].outputs[0].any())
+	}
+
+	var closure []ANY
+
+	for e := range ctx.javaManagedPeersClosure(jm) {
+		closure = append(closure, e.path.any())
+	}
+
+	target := [1]ANY{jm.target.any()}
+
+	locals := [3]confMacroBinding{
+		{name: strTARGET, values: target[:], bound: true},
+		{name: strAutoInput, values: auto, bound: true},
+		{name: strManagedPeersClosure, values: closure, bound: true},
+	}
+
+	return ctx.javaRenderCommand(host, strCompileJava, ctx.cmdFragment(internV("$", strCompileJava.string())).script, locals[:], 0)
 }
 
 func (ctx *GenCtx) javaRenderProtoCommands(jm *JavaModule, host *JavaCmdHost) {

@@ -773,6 +773,9 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.jdkChecks = append(d.jdkChecks, arg0)
 		javaSetJDK(d, env, arg0, javaArgSTR(ids, 0, arg0))
 		jm.instance.Platform.conf.set(env, envJdkRealVersion, &d.setVars)
+		env.setBool(envHasPerModuleJdkVersion, true)
+		d.setVars.set(envHasPerModuleJdkVersion.str(), strYes)
+		jm.instance.Platform.conf.set(env, envHasPerModuleJdkVersion, &d.setVars)
 
 		d.hasPerModuleJDK = true
 		d.recalcJavacOpts(jm)
