@@ -119,6 +119,29 @@ class IndexMergeTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(IndexedReader(merged).tree(), reference.tree())
 
+    def test_resolved_links_follow_targets_that_gain_contents(self):
+        first = [
+            ("directory", "dir", None),
+            ("file", "file", b"", 0o644),
+            ("dir-link", "sym", "directory"),
+            ("file-link", "sym", "file"),
+        ]
+        populated = [("directory/child", "file", b"child"), ("file", "file", b"payload", 0o640)]
+        reference = IndexedReader(self.index(first[:1] + first[2:] + populated))
+        for repeated_aliases in ([], first[2:]):
+            inputs = self.index(first), self.index(populated + repeated_aliases)
+            for order in (inputs, inputs[::-1]):
+                with self.subTest(repeated_aliases=repeated_aliases, order=order):
+                    result, merged = self.merge(*order)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    reader = IndexedReader(merged)
+                    self.assertEqual(reader.tree(), reference.tree())
+                    self.assertEqual(reader.magic, MAGIC)
+                    for alias, target in (("dir-link", "directory"), ("file-link", "file")):
+                        i = reader.lookup(alias)
+                        self.assertEqual(reader.entries[i][2:4], reference.entries[reference.lookup(alias)][2:4])
+                        self.assertEqual(reader.entries[i][4:], reader.entries[reader.lookup(target)][4:])
+
     def test_missing_cyclic_and_outside_links_stay_unresolved(self):
         first = [
             ("missing", "sym", "absent"),
