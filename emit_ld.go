@@ -113,6 +113,7 @@ func (e *EmitContext) emitLD(
 
 	globalInputs := e.moduleGlobals
 	pluginPaths := e.globalPlugins()
+	pluginInputPaths := e.globalPluginInputs()
 	peerWholeArchiveCount := len(wholeArchivePaths)
 	ownScripts := len(linkerScripts)
 
@@ -149,7 +150,7 @@ func (e *EmitContext) emitLD(
 	cmd1 := composeLDCmdVcsCompile(na, instance.Platform, tc, vcsCVFS, vcsOVFS, compilerCommandFlags(moduleCFlags, commandEnv).Args, concat(peerCFlagsGlobal, e.d.cc.OwnCFlagsGlobal), moduleScopeCFlags, compilerCommandFlags(concat(e.d.cc.COnlyFlags, e.d.cc.PeerCOnlyFlagsGlobal, e.d.cc.OwnCOnlyFlagsGlobal), commandEnv).Args, commandEnv, noCompilerWarnings, e.d.flags.NoWShadow, noOptimize)
 	moduleEnv := Environment{s: &e.frame.ifEnv}
 	wholeArchivePeers := internAnys(strings.Fields(moduleEnv.expandVariable(moduleEnv.string(envWholeArchivePeersValue))))
-	cmd2 := composeLDCmdLinkExe(na, instance.Platform, tc, outputVFS, vcsOVFS, ccPaths, peerLinkCmdPaths, pluginPaths, globalPaths, wholeArchivePeers, wholeArchivePaths[peerWholeArchiveCount:], wholeArchiveCmdPaths, objcopyPaths, peerLDFlagsGlobal, ownLDFlags, localLDValue.Args, objAddLibsGlobal, linkExcludeLibraries, exportsScript, cmdScripts, noExportDynSymbols, wantsStrip, useArcadiaLibm, e.d.useDynamicCuda, dyn)
+	cmd2 := composeLDCmdLinkExe(na, instance.Platform, tc, outputVFS, vcsOVFS, ccPaths, peerLinkCmdPaths, pluginPaths, pluginInputPaths, globalPaths, wholeArchivePeers, wholeArchivePaths[peerWholeArchiveCount:], wholeArchiveCmdPaths, objcopyPaths, peerLDFlagsGlobal, ownLDFlags, localLDValue.Args, objAddLibsGlobal, linkExcludeLibraries, exportsScript, cmdScripts, noExportDynSymbols, wantsStrip, useArcadiaLibm, e.d.useDynamicCuda, dyn)
 	splitDwarfCmds := composeLDSplitDwarfCmds(na, tc, outputVFS, wantsSplitDwarf)
 	envVcsOnly := envVarsVCS
 	envFull := hostP.toolEnv()
@@ -246,7 +247,7 @@ func (e *EmitContext) emitLD(
 		}
 	}
 
-	inputs := composeLDInputs(na, ccPaths, peerLibPaths, pluginPaths, globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, scripts, emitCopy, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
+	inputs := composeLDInputs(na, ccPaths, peerLibPaths, concat(pluginPaths, pluginInputPaths), globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, scripts, emitCopy, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
 	ccBuildRefs := na.objectBuildRefs(ccRefs, ccPaths)
 	objcopyBuildRefs := na.objectBuildRefs(objcopyRefs, objcopyPaths)
 	deps := na.noderefs.alloc(len(ccBuildRefs) + len(globalRefs) + len(peerLDRefs) + len(dynamicRefs) + len(objcopyBuildRefs) + len(sbomRefs) + 1)[:0]
@@ -467,10 +468,10 @@ func composeLDCmdVcsCompileForced(na *NodeArenas, p *Platform, tc ModuleToolchai
 	return cmdArgs[:len(cmdArgs):len(cmdArgs)]
 }
 
-func composeLDCmdLinkExe(na *NodeArenas, p *Platform, tc ModuleToolchain, output, vcsO VFS, ccPaths []VFS, peerLinkCmdPaths, pluginPaths, globalPaths []VFS, wholeArchivePeers []ANY, wholeArchivePaths, wholeArchiveCmdPaths []VFS, objcopyPaths []VFS, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal, linkExcludeLibraries []ANY, exportsScript VFS, linkerScripts []VFS, noExportDynSymbols, wantsStrip, useArcadiaLibm, useDynamicCuda bool, dyn *DynLibLink) []ANY {
+func composeLDCmdLinkExe(na *NodeArenas, p *Platform, tc ModuleToolchain, output, vcsO VFS, ccPaths []VFS, peerLinkCmdPaths, pluginPaths, pluginInputPaths, globalPaths []VFS, wholeArchivePeers []ANY, wholeArchivePaths, wholeArchiveCmdPaths []VFS, objcopyPaths []VFS, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal, linkExcludeLibraries []ANY, exportsScript VFS, linkerScripts []VFS, noExportDynSymbols, wantsStrip, useArcadiaLibm, useDynamicCuda bool, dyn *DynLibLink) []ANY {
 	argCap := 2 + 6 + 1 + 2 + 1 + 1 + 3 + 1 + 2 + 2 + 3 + 16 + 1 + 7 + len(ccPaths) + len(peerLinkCmdPaths) + len(globalPaths) + len(objcopyPaths) + len(peerLDFlagsGlobal) + len(ownLDFlags) + len(localLDFlags) + len(objAddLibsGlobal)
 
-	argCap += 2 + len(pluginPaths) + 2*len(wholeArchivePeers) + 2*len(wholeArchiveCmdPaths) + 2*len(wholeArchivePaths) + 2*len(linkExcludeLibraries)
+	argCap += 2 + len(pluginPaths) + 2 + len(pluginInputPaths) + 2*len(wholeArchivePeers) + 2*len(wholeArchiveCmdPaths) + 2*len(wholeArchivePaths) + 2*len(linkExcludeLibraries)
 	argCap += p.Linker.ArgCount
 
 	cmdArgs := na.anys.alloc(argCap)[:0]
@@ -487,7 +488,13 @@ func composeLDCmdLinkExe(na *NodeArenas, p *Platform, tc ModuleToolchain, output
 		cmdArgs = append(cmdArgs, p.any())
 	}
 
-	cmdArgs = append(cmdArgs, argEndPlugins.any())
+	cmdArgs = append(cmdArgs, argEndPlugins.any(), argStartPluginInputs.any())
+
+	for _, p := range pluginInputPaths {
+		cmdArgs = append(cmdArgs, p.any())
+	}
+
+	cmdArgs = append(cmdArgs, argEndPluginInputs.any())
 
 	if dyn == nil {
 		cmdArgs = append(cmdArgs, argClangVer.any(), internStr(p.ClangVer).any())

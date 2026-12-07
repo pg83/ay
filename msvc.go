@@ -192,7 +192,13 @@ func (e *EmitContext) emitMSVCLink(instance ModuleInstance, binaryName string, c
 		link = append(link, p.any())
 	}
 
-	link = append(link, argEndPlugins.any(), strStartWa.any(), argYaStartCommandFile.any())
+	link = append(link, argEndPlugins.any(), argStartPluginInputs.any(), argYaStartCommandFile.any())
+
+	for _, p := range e.globalPluginInputs() {
+		link = append(link, p.rel().any())
+	}
+
+	link = append(link, argYaEndCommandFile.any(), argEndPluginInputs.any(), strStartWa.any(), argYaStartCommandFile.any())
 
 	for _, p := range globalPaths {
 		if !isGlobalObject(p) {

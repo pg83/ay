@@ -163,7 +163,7 @@ func (e *EmitContext) collectPeerModuleGlobals() {
 
 func (e *EmitContext) collectModuleGlobalSource(src ANY) bool {
 	switch path.Ext(src.string()) {
-	case ".a", ".lib", ".mf", ".supp", ".sbom", ".ld", ".sdcmeta", ".pyplugin":
+	case ".a", ".lib", ".mf", ".supp", ".sbom", ".ld", ".sdcmeta", ".pyplugin", ".pyres":
 	default:
 		return false
 	}
@@ -284,15 +284,23 @@ func (e *EmitContext) publishModuleIncludes(result *ModuleEmitResult) {
 }
 
 func (e *EmitContext) globalPlugins() []VFS {
-	var plugins []VFS
+	return e.moduleGlobalsWithExt(".pyplugin")
+}
+
+func (e *EmitContext) globalPluginInputs() []VFS {
+	return e.moduleGlobalsWithExt(".pyres")
+}
+
+func (e *EmitContext) moduleGlobalsWithExt(ext string) []VFS {
+	var found []VFS
 
 	for _, input := range e.moduleGlobals {
-		if path.Ext(input.relString()) == ".pyplugin" {
-			plugins = append(plugins, input)
+		if path.Ext(input.relString()) == ext {
+			found = append(found, input)
 		}
 	}
 
-	return plugins
+	return found
 }
 
 func (e *EmitContext) emitLDPlugins() {
