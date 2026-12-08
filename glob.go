@@ -357,6 +357,13 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 
 	var files []string
 
+	// TModuleBuilder::LateGlobStatement (devtools/ymake/module_builder.cpp) makes the
+	// matches unique inside one pattern and keeps an expansion entry per pattern, so a
+	// file matched by two patterns is listed twice; the files of one pattern reach a
+	// command as the property dependencies of its glob node, which TYMake::SortAllEdges
+	// (devtools/ymake/ymake.cpp) orders by file name. TModuleDef::ProcessGlobStatement
+	// (devtools/ymake/module_loader.cpp) instead collects every pattern of _GLOB into
+	// one unique vector and writes it to the variable in match order.
 	for i, pattern := range patterns {
 		if msg := globPatternError(written[i]); msg != "" {
 			report("Invalid pattern in [[alt1]]" + macro + "[[rst]]: " + msg)
@@ -364,8 +371,17 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 			continue
 		}
 
+		start := len(files)
+
 		for _, id := range ymakeGlobIDsStat(fs, pattern, stat, excludes...) {
 			files = append(files, "${ARCADIA_ROOT}/"+id.string())
+		}
+
+		if name == tokLateGlob {
+			matched := files[start:]
+
+			slices.Sort(matched)
+			files = files[:start+len(slices.Compact(matched))]
 		}
 	}
 
@@ -387,7 +403,11 @@ func applyGlobStmt(fs *Tree, module string, name TOK, args []ANY, env Environmen
 		report("Glob restrictions violated in [[alt1]]" + macro + "[[rst]] (" + strings.Join(written, ", ") + "): " + strings.Join(violated, ", "))
 	}
 
-	env.setString(internEnv(args[0].string()), strings.Join(dedupKeepOrder(files), " "))
+	if name != tokLateGlob {
+		files = dedupKeepOrder(files)
+	}
+
+	env.setString(internEnv(args[0].string()), strings.Join(files, " "))
 }
 
 type globLimits struct {

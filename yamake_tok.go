@@ -382,6 +382,8 @@ var tokName = [...]STR{
 	tokSdcSbResourceInfo:                        internStr("SDC_SB_RESOURCE_INFO"),
 	tokSdcRosnodeInfo:                           internStr("SDC_ROSNODE_INFO"),
 	tokGenPchFile:                               internStr("GEN_PCH_FILE"),
+	tokGpuCodegenEnvironment:                    internStr("GPU_CODEGEN_ENVIRONMENT"),
+	tokCuteDslKernelImpl:                        internStr("_CUTE_DSL_KERNEL_IMPL"),
 	tokSdcSolibInfo:                             internStr("SDC_SOLIB_INFO"),
 	tokUnion:                                    kwUNION,
 	tokUnittestFor:                              kwUNITTEST_FOR,
@@ -794,6 +796,8 @@ const (
 	tokSdcSbResourceInfo
 	tokSdcRosnodeInfo
 	tokGenPchFile
+	tokGpuCodegenEnvironment
+	tokCuteDslKernelImpl
 	tokSdcSolibInfo
 	tokUnion
 	tokUnittestFor

@@ -8,6 +8,7 @@ func (x *ModuleData) reset() {
 		pyGroupSrcs:          x.pyGroupSrcs[:0],
 		pyGroupArgs:          x.pyGroupArgs[:0],
 		styleChecks:          scrub(x.styleChecks),
+		gpuCodegen:           scrub(x.gpuCodegen),
 		macroPeerdirs:        x.macroPeerdirs[:0],
 		explicitPeers:        x.explicitPeers[:0],
 		cgoSrcs:              x.cgoSrcs[:0],

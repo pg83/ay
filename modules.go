@@ -248,6 +248,8 @@ type ModuleData struct {
 
 	usrvFiles []UsrvFile
 
+	gpuCodegen []GpuCodegenStmt
+
 	yqlPrebuiltTool         bool
 	yqlUdfProbe             bool
 	yqlUdfShared            bool
@@ -3390,6 +3392,20 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			if v.Name == tokAliceGenerateFunctionSpecs {
 				collectStmts(ctx, modulePath, kind, language, aliceFunctionSpecStmts(expandStmtTokens(v.Args, env), v.Line), env, d, onWarn, platform)
+
+				continue
+			}
+
+			if v.Name == tokGpuCodegenEnvironment {
+				recordHandledMacro(v.Name, v.Args)
+				collectStmts(ctx, modulePath, kind, language, gpuCodegenEnvironmentStmts(modulePath, v, env), env, d, onWarn, platform)
+
+				continue
+			}
+
+			if v.Name == tokCuteDslKernelImpl {
+				recordHandledMacro(v.Name, v.Args)
+				d.applyCuteDslKernel(ctx, modulePath, kind, language, v, env, onWarn, platform)
 
 				continue
 			}

@@ -50,6 +50,7 @@ type CmdHost interface {
 	cmdVars() *EnvStore
 	cmdTool(name ARG) (NodeRef, VFS)
 	cmdInput(name ANY) VFS
+	cmdCompilerFlags(id ENV) ([]ANY, []STR, bool)
 }
 
 type CmdEval struct {
@@ -231,6 +232,37 @@ func (e *EmitContext) cmdTool(name ARG) (NodeRef, VFS) {
 
 func (e *EmitContext) cmdInput(name ANY) VFS {
 	return e.resolveModuleSourceVFS(name, e.d.srcDirs)
+}
+
+func cmdCompilerFlagVar(id ENV) bool {
+	return id == envCflags || id == envCxxflags || id == envCFlagsPlatform
+}
+
+// The compiler flags of a command: build/conf/compilers/gnu_compiler.conf composes
+// $CFLAGS and $CXXFLAGS out of the platform flags, the defines and the USER_*FLAGS of
+// the module and of its peers, and $C_FLAGS_PLATFORM carries the target selection. ay
+// keeps all of that split in the compile blocks of the module (emit_cc.go
+// composeCCCommandArgBlocks), the way its own compilation commands are built.
+func (e *EmitContext) cmdCompilerFlags(id ENV) ([]ANY, []STR, bool) {
+	if e.d.moduleStmt == nil {
+		return nil, nil, false
+	}
+
+	switch id {
+	case envCflags, envCxxflags:
+		blocks := compilerCommandBlocks(&e.d.cc.CCBlocks, id != envCflags)
+		flags := blocks.flags[len(e.d.cc.ClangWarnings):]
+
+		if id == envCflags {
+			return flags, blocks.resources, true
+		}
+
+		return concat(flags, blocks.cxxTail), blocks.resources, true
+	case envCFlagsPlatform:
+		return e.instance.Platform.CCHead, nil, true
+	}
+
+	return nil, nil, false
 }
 
 func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
@@ -471,6 +503,15 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 		ev.syntactic++
 
 		return append(out, values...)
+	}
+
+	if cmdCompilerFlagVar(t.env) {
+		if words, resources, ok := ev.host.cmdCompilerFlags(t.env); ok {
+			ev.syntactic++
+			ev.resources = resourceKeyUnion(ev.resources, resources)
+
+			return append(out, words...)
+		}
 	}
 
 	id := t.env

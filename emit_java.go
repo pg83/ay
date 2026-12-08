@@ -909,6 +909,10 @@ func (h *JavaCmdHost) cmdInput(name ANY) VFS {
 	return resolveSourceOrGeneratedANY(h.ctx, h.jm.instance, name, h.jm.data.srcDirs)
 }
 
+func (h *JavaCmdHost) cmdCompilerFlags(ENV) ([]ANY, []STR, bool) {
+	return nil, nil, false
+}
+
 func (ctx *GenCtx) javaProtoInputs(jm *JavaModule) []VFS {
 	d := jm.data
 	inputs := make([]VFS, 0, len(d.protoSrcs)+len(d.evSrcs))

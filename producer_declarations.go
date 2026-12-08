@@ -95,6 +95,8 @@ func (e *EmitContext) producerSeq(pos ProducerPos, cythonPlans []CythonStmtPlan)
 		return d.pyMainDeclSeq
 	case prodUsrvFile:
 		return d.usrvFiles[i].DeclSeq
+	case prodGpuCodegen:
+		return d.gpuCodegen[i].DeclSeq
 	}
 
 	return math.MaxInt
@@ -128,6 +130,10 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 
 		positions = append(positions, ProducerPos{kind: prodFromSandbox, index: i, outs: na.vfsList(outputs...)})
 		vfsScratches.put(outputs)
+	}
+
+	for i := range e.d.gpuCodegen {
+		positions = append(positions, ProducerPos{kind: prodGpuCodegen, index: i})
 	}
 
 	for i, bundle := range e.d.bundles {
