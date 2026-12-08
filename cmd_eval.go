@@ -78,7 +78,9 @@ type CmdEval struct {
 	buildDir  string
 	resources []STR
 	uris      []STR
+	includes  []ANY
 	peers     []VFS
+	auto      bool
 	syntactic int
 	kv        KV
 	kvExts    []KVExt
@@ -226,7 +228,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.vars = Environment{s: host.cmdVars(), resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
-	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil
+	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
 	ev.kv = KV{}
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
@@ -465,6 +467,10 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	switch kind {
 	case envAbsent:
 		ev.syntactic++
+
+		if name := t.name.string(); name == "B" || name == "S" {
+			return append(out, internStr("$"+name).any())
+		}
 
 		return out
 	case envVFS:
@@ -752,6 +758,14 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		ev.setKV(words)
 
 		out = out[:mark]
+	case cmdFnOutputInclude:
+		for _, w := range words {
+			if path := cmdTypedPath(w.string()); path != 0 {
+				w = path.any()
+			}
+
+			ev.includes = append(ev.includes, w)
+		}
 	case cmdFnSetEnv:
 		for _, w := range words {
 			ev.setEnv(ev.writerText(w))
@@ -1387,7 +1401,7 @@ func (ev *CmdEval) emit(e *EmitContext) {
 	ev.emitNode(e, 0)
 }
 
-func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
+func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 	na := e.ctx.na
 
 	if len(ev.cmds) == 0 {
@@ -1403,7 +1417,7 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	}
 
 	for _, input := range ev.inputs {
-		if input.path.isBuild() && e.codegen.use(input.path) == nil {
+		if input.path.isBuild() && !ev.auto && e.codegen.use(input.path) == nil {
 			throwFmt("%s: no producer for %s", ev.name.string(), input.path.string())
 		}
 
@@ -1427,7 +1441,7 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	}
 
 	for _, output := range ev.outputs {
-		if !output.noauto && target == 0 {
+		if !output.noauto && target == 0 && !ev.auto {
 			ev.unsupported("an output that is added to the module sources")
 		}
 
@@ -1479,6 +1493,11 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 		node.Extra.ResourceURIs = append([]STR(nil), ev.uris...)
 	}
 
+	return node, toolRefs
+}
+
+func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
+	node, toolRefs := ev.node(e, target)
 	ref := e.emitNode(node)
 
 	if target != 0 {

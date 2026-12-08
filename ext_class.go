@@ -98,13 +98,12 @@ func buildExtClassMatcher() *ExtMatcher[ExtClass] {
 	set(extAsmSource, ".yasm", ".asm", ".s", ".S")
 	set(extHeader, ".h", ".hh", ".hpp", ".cuh", ".H", ".hxx", ".xh", ".ipp", ".ixx", ".inl")
 	set(extCopyAuto, ".po", ".f", ".c", ".cpp", ".cc", ".cxx", ".proto", ".ev", ".g4", ".y", ".ypp", ".rl", ".rl6", ".h.in", ".c.in", ".cpp.in")
-	set(extCodegen, ".msg", ".srv", ".proto", ".gztproto", ".fbs64", ".fbs", ".ev", ".cfgproto", ".rl6", ".rl", ".rl5", ".y", ".ypp", ".cpp.in", ".c.in", ".sc", ".gperf", ".lpp", ".lex", ".l", ".fml", ".sfdl", ".asp", ".swg")
+	set(extCodegen, ".msg", ".proto", ".gztproto", ".fbs64", ".fbs", ".ev", ".cfgproto", ".rl6", ".rl", ".rl5", ".y", ".ypp", ".cpp.in", ".c.in", ".sc", ".gperf", ".lpp", ".lex", ".l", ".fml", ".sfdl", ".asp", ".swg")
 	set(extCodegen, ".ssqls", ".po")
 
 	for ext, cls := range map[string]SrcExtClass{
 		".po":       srcExtGettext,
 		".msg":      srcExtRos,
-		".srv":      srcExtRos,
 		".gztproto": srcExtGztProto,
 		".proto":    srcExtProto,
 		".fbs64":    srcExtFbs64,

@@ -16,7 +16,6 @@ var (
 func buildParserExtMatcher(proto ProtoIncludeDirectiveParser) *ExtMatcher[IncludeDirectiveParser] {
 	return newExtMatcher([]ExtEntry[IncludeDirectiveParser]{
 		{".msg", RosIncludeDirectiveParser{}},
-		{".srv", RosIncludeDirectiveParser{}},
 		{".rostopic", RosTopicIncludeDirectiveParser{}},
 		{".y", lexParser},
 		{".l", lexParser},

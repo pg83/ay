@@ -137,7 +137,6 @@ var handledMacroTokens = map[TOK]bool{
 	tokRosMsgCmd:                          true,
 	tokRosPartial:                         true,
 	tokRosSrcs:                            true,
-	tokRosSrvCmd:                          true,
 	tokRosZeroCopyMsgCmd:                  true,
 	tokRuntimePeerdir:                     true,
 	tokSdcDiagsSplitGeneratorV3:           true,

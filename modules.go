@@ -423,17 +423,17 @@ type CompileSpec struct {
 }
 
 type SrcMeta struct {
-	Resolved    ResolvedSource
-	Source      ANY
-	Prio        int
-	Seq         int
-	Stmt        int
-	Global      bool
-	RosZeroCopy bool
-	Auto        bool
-	Compile     CompileSpec
-	CompileRef  NodeRef
-	PyMeta      uint32
+	Resolved   ResolvedSource
+	Source     ANY
+	Prio       int
+	Seq        int
+	Stmt       int
+	Global     bool
+	Auto       bool
+	Conf       *ConfCall
+	Compile    CompileSpec
+	CompileRef NodeRef
+	PyMeta     uint32
 }
 
 func (d *ModuleData) nextDeclSeq() int {
@@ -3870,7 +3870,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 			warnUnmodelledMacro(onWarn, modulePath, v.Name)
 		}
-	case tokRosDir, tokRosPartial, tokRosSrcs, tokRosMsgCmd, tokRosZeroCopyMsgCmd, tokRosSrvCmd:
+	case tokRosDir, tokRosPartial, tokRosSrcs, tokRosMsgCmd, tokRosZeroCopyMsgCmd:
 		applyRosStmt(modulePath, v, env, d, onWarn)
 	case tokTaskletReg, tokTaskletRegExt:
 		applyTaskletRegistration(v, d, env)

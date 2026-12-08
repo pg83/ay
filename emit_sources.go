@@ -66,7 +66,7 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 
 	switch srcExtClassOf(src.relOrSelf().any()) {
 	case srcExtRos:
-		e.emitRosSource(meta, nil)
+		e.emitRosSource(meta)
 	case srcExtHeader:
 		if meta.Compile.FlatOutput {
 			throwFmt("SRC(%s) produced no outputs", src.string())

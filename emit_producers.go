@@ -248,7 +248,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 		e.prodVFS = append(e.prodVFS, build(input.relString(), ".h"), build(input.relString(), ".cpp"), build(strings.TrimSuffix(input.relString(), variant.srcExt), variant.bfbsExt))
 	case srcExtRos:
 		if d.ros != nil {
-			e.prodVFS = append(e.prodVFS, e.rosOutputPaths(tok.string(), meta.RosZeroCopy)...)
+			e.prodVFS = append(e.prodVFS, e.rosOutputPaths(meta)...)
 		}
 	case srcExtProto:
 		base := strings.TrimSuffix(protoRel, ".proto")
@@ -306,6 +306,10 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 		e.prodVFS = append(e.prodVFS, protoInput)
 	} else if v := runInputBuildCandidateOf(module, tok); v != 0 {
 		e.prodVFS = append(e.prodVFS, v)
+	}
+
+	if class == srcExtRos {
+		e.prodVFS = append(e.prodVFS, e.rosProduced(meta).inputs...)
 	}
 
 	return outs, e.prodVFSTake(insMark)
@@ -1249,7 +1253,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 			meta := srcs[pos.index]
 
 			if srcExtClassOf(meta.Source) == srcExtRos {
-				e.emitRosSource(meta, pos.outs)
+				e.emitRosSource(meta)
 			} else if srcExtClassOf(meta.Source) == srcExtGettext {
 				input := pos.ins[len(pos.ins)-1]
 
