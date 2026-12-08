@@ -157,6 +157,7 @@ type CppProtoPlugin struct {
 	ExtraOutFlag      string
 	OutputsBeforeBase bool
 	ApplyToEvents     bool
+	DeclSeq           int
 }
 
 func (p CppProtoPlugin) isYaff() bool {
@@ -164,10 +165,36 @@ func (p CppProtoPlugin) isYaff() bool {
 }
 
 func addCPPProtoPlugin(d *ModuleData, plugin CppProtoPlugin) {
+	plugin.DeclSeq = d.nextDeclSeq()
+
 	d.cppProtoPlugins = append(d.cppProtoPlugins, plugin)
 
 	if !isGoModuleType(d.unit.Type) && !pythonProtoPeerContext(d) {
 		d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
+	}
+}
+
+// Every plugin macro of a proto library appends its arguments to $CPP_PROTO_OPTS with
+// SET_APPEND, a base macro, which TModuleDef::ProcessBodyMacroCalls
+// (devtools/ymake/module_loader.h) runs as the makefile statement is read, not from the
+// statement map it fills for the other calls. The arguments of the plugins are therefore
+// in the order of the makefile, whichever statement ay applies at parse time and which at
+// the end of the module.
+func orderCPPProtoPlugins(d *ModuleData) {
+	slices.SortStableFunc(d.cppProtoPlugins, func(a, b CppProtoPlugin) int {
+		return cmp.Compare(a.DeclSeq, b.DeclSeq)
+	})
+
+	if d.grpc {
+		d.grpcOutputIndex = 0
+
+		for _, plugin := range d.cppProtoPlugins {
+			if plugin.DeclSeq > d.grpcDeclSeq {
+				break
+			}
+
+			d.grpcOutputIndex++
+		}
 	}
 }
 
@@ -411,6 +438,7 @@ type ModuleData struct {
 	cppProtoPlugins         []CppProtoPlugin
 	pyProtoPlugins          []PyProtoPlugin
 	grpcOutputIndex         int
+	grpcDeclSeq             int
 	grpcOutputsBeforeBase   bool
 	excludeTags             map[STR]bool
 	onlyTags                bool
@@ -2152,6 +2180,8 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 		platform.conf.setGuard(env, d.pending[i].macro, &d.setVars)
 		applyVarsAsMacros(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	}
+
+	orderCPPProtoPlugins(d)
 
 	d.declSeq = declSeqModuleEnd | last
 	d.pending = d.pending[:0]
@@ -4414,7 +4444,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		d.ragel6Builds = append(d.ragel6Builds, Ragel6BuildStmt{Src: args[0].string(), Options: args[1:], DeclSeq: d.nextDeclSeq()})
 	case tokGrpc:
 		if !d.grpc {
-			d.grpcOutputIndex = len(d.cppProtoPlugins)
+			d.grpcOutputIndex, d.grpcDeclSeq = len(d.cppProtoPlugins), d.nextDeclSeq()
 		}
 
 		d.grpc = true
@@ -5060,6 +5090,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 
 		plugin.Deps = confPluginDeps(fs, yabsConfRel, "_YAFF_CPP_PLUGIN")
+		plugin.DeclSeq = d.nextDeclSeq()
 
 		if !isGoModuleType(d.unit.Type) {
 			d.peerdirs = append(d.peerdirs, internAnys(plugin.Deps)...)
