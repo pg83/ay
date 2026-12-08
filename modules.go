@@ -63,6 +63,92 @@ const (
 	tokenExpandRoots
 )
 
+type PyResourceUse struct {
+	python2, static, external, payload                   bool
+	sources, generated, mocks, packs, namespaces, legacy bool
+	tests                                                bool
+}
+
+func pyArcSource(fs *Tree, modulePath string, d *ModuleData, src string) (string, bool) {
+	if rooted, ok := moduleRootedVFS(modulePath, src); ok {
+		return rooted.relString(), rooted.isSource()
+	}
+
+	if fs.isFile(internStr(modulePath), src) {
+		return sourceJoinClean(modulePath, src).relString(), true
+	}
+
+	for _, dir := range d.srcDirs {
+		if dir.isSource() && fs.isFile(dir.rel(), src) {
+			return sourceJoinClean(dir.relString(), src).relString(), true
+		}
+	}
+
+	if fs.isFile(srcRootRel, src) {
+		return sourceClean(src).relString(), true
+	}
+
+	return src, false
+}
+
+func (u *PyResourceUse) add(fs *Tree, modulePath string, d *ModuleData, env Environment, src string, scope PyScope, explicitModule bool) {
+	if !extIsPy(src) {
+		u.generated = true
+
+		return
+	}
+
+	u.sources = true
+
+	if u.python2 {
+		return
+	}
+
+	resolved, arc := pyArcSource(fs, modulePath, d, src)
+	extended := arc && !env.is(envNoExtendedSourceSearch, strYes) && !strings.HasPrefix(resolved, "contrib/python") && !strings.HasPrefix(resolved, "contrib/tools/python3")
+
+	if extended && !explicitModule {
+		u.namespaces = true
+	}
+
+	switch {
+	case u.external && extended:
+		u.mocks = true
+	case u.static:
+		u.packs = true
+	default:
+		u.legacy = true
+	}
+
+	if strings.HasPrefix(scope.moduleName(modulePath, src), "__tests__.") {
+		u.tests = true
+	}
+}
+
+func (u *PyResourceUse) resources(env Environment) bool {
+	if u.generated && u.payload && (u.python2 || !u.static) {
+		return true
+	}
+
+	if !u.sources {
+		return false
+	}
+
+	if u.python2 {
+		return u.payload
+	}
+
+	if u.mocks || u.legacy && u.payload {
+		return true
+	}
+
+	if u.tests && !u.external && env.string(internEnvSTR(strPybuildNoPyc)) == "" && env.string(envPy3AssertRewrite) != "no" {
+		return true
+	}
+
+	return u.namespaces && !(u.packs && u.payload)
+}
+
 type CppProtoPlugin struct {
 	Name              string
 	ToolPath          string
@@ -1240,7 +1326,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.protoCmdPeers = protoCmdPeers(d)
 	}
 
-	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || len(d.pySrcs) > 0 {
+	if d.resourcePeerDeferred || len(d.pyPyiResources) > 0 || d.pyMain != nil || d.importMask.resource != nil {
 		ensureResourcePeer(modulePath, d)
 	}
 
@@ -5594,6 +5680,9 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 	var pyModules []STR
 	var pyiModules []string
 
+	packed := PyResourceUse{python2: d.usePython2, static: env.is(envPy3ResfsStatic, strYes), external: env.string(envExternalPyFiles) != "" || env.string(envYaIdeVenv) != "",
+		payload: env.string(internEnvSTR(strPybuildNoPy)) == "" || env.string(internEnvSTR(strPybuildNoPyc)) == ""}
+
 	topLevel := false
 	mainNext := false
 	cythonizePy := false
@@ -5873,6 +5962,8 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			pyModules = append(pyModules, scope.moduleNameSTR(modulePath, src))
 		}
 
+		packed.add(fs, modulePath, d, env, src, scope, explicitModule)
+
 		if srcID == 0 {
 			d.pySrcs = append(d.pySrcs, internStr(src).any())
 			d.pyGroupSrcs = append(d.pyGroupSrcs, DeclaredSource{Token: internAny(src)})
@@ -5893,6 +5984,10 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 	if dups := duplicateSTRs(pyModules); len(dups) > 0 {
 		report("Duplicate(s) is found in the PY_SRCS macro: " + pySetRepr(dups))
+	}
+
+	if packed.resources(env) {
+		d.resourcePeerDeferred = true
 	}
 
 	if dups := duplicates(pyiModules); len(dups) > 0 {
