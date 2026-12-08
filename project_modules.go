@@ -53,13 +53,11 @@ func (ctx *GenCtx) publishModuleOutputs(instance ModuleInstance, result *ModuleE
 		ctx.setModuleOutput(reg, instance.Path, instance.Platform, result.java.target, result.java.outRef, result.ModuleStmtName)
 	}
 
-	if inputs := reg.moduleInputs(moduleOutputPath(result)); inputs != nil {
-		for _, global := range inputs.Globals {
-			if info := reg.lookup(global); info != nil && info.OwnerModule == instance.Path {
-				ctx.setModuleOutput(reg, instance.Path, instance.Platform, global, info.ProducerRef, 0)
-			}
-		}
-	}
+	// A ${global;output} of a command (the resource pack of a Python module) is linked
+	// with the module but is not a module node: ymake gives target_properties.module_type
+	// to the main output of a module and to its .global.a only, and BuildPlan
+	// (devtools/ya/build/build_plan/build_plan.pyx) takes the build dependencies of a test
+	// from the nodes of its project that have one.
 }
 
 func (ctx *GenCtx) projectModuleIndex(suites []*TestSuite) (map[VFS][]NodeRef, map[VFS][]NodeRef) {

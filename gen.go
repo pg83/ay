@@ -158,6 +158,7 @@ type ModuleEmitResult struct {
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
 	InducedDeps                     ParsedIncludeSet
+	noStartTarget                   bool
 	cowShared                       *SharedCompileScope
 	cowPartial                      bool
 	ModuleStmtName                  TOK
@@ -2635,6 +2636,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		r := ctx.results.one()
 
 		*r = ModuleEmitResult{
+			// TModuleState (devtools/ymake/module_state.cpp): IsStartTarget is
+			// $START_TARGET != "no".
+			noStartTarget:                   env.string(envStartTarget) == "no",
 			TestSuites:                      e.styleSuites(resourceGlobalsClosure),
 			ModuleVariants:                  d.moduleVariants,
 			IncludedDeps:                    ownIncludedDeps,

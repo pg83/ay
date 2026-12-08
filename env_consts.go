@@ -236,6 +236,7 @@ var (
 	envMODULE_PREFIX                          = internEnv("MODULE_PREFIX")
 	envMODULE_SUFFIX                          = internEnv("MODULE_SUFFIX")
 	envMODULE_TAG                             = internEnv("MODULE_TAG")
+	envStartTarget                            = internEnv("START_TARGET")
 	envMODULE_TYPE                            = internEnv("MODULE_TYPE")
 	envMOST_USED_CUDA                         = internEnv("MOST_USED_CUDA")
 	envMSAN_OPTIONS                           = internEnv("MSAN_OPTIONS")

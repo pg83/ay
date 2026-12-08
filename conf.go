@@ -2100,6 +2100,19 @@ func (t *confTables) module(name STR, tag string) *confModule {
 	return module
 }
 
+// The multimodule declares a submodule of that name.
+func (c *Conf) hasSubmodule(owner STR, sub string) bool {
+	variants, _ := c.tables.variants.get(owner)
+
+	for _, variant := range variants {
+		if strings.HasPrefix(variant.value, sub) && strings.HasPrefix(variant.value[len(sub):], "__from__") {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (t *confTables) plan(module *confModule) *confModule {
 	if module.planned {
 		return module

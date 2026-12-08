@@ -173,6 +173,16 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 		}
 	}
 
+	// PY3_BIN_LIB of PY3_PROGRAM (build/conf/python.conf) does not disable START_TARGET, so
+	// its outputs -- the resource pack of the program sources among them -- are results of
+	// the start directory as those of PY3_BIN are.
+	if target.Declaration != nil && target.Declaration.Name == tokPy3Program && ctx.target.conf.hasSubmodule(tokPy3Program.str(), "PY3_BIN_LIB") {
+		instance := ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration)
+
+		instance.Kind = KindLib
+		instances = append(instances, instance)
+	}
+
 	for _, language := range []Language{LangJava, LangPy, LangPy2, LangGo, LangDescProto, LangDocsProto, LangTS, LangRosBindings, LangPackage} {
 		if variants&(1<<language) == 0 {
 			continue
@@ -195,17 +205,18 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 
 		result := genModule(ctx, instance)
 
-		if result.java != nil {
-			ref := ctx.javaBuilder(result.java).use(result.java.target)
-
-			ctx.emit.result(ref)
-		} else {
+		switch {
+		case result.noStartTarget:
+		case result.java != nil:
+			ctx.emit.result(ctx.javaBuilder(result.java).use(result.java.target))
+			ctx.emitGlobalResults(result)
+		default:
 			for _, ref := range ctx.moduleResultRefs(instance, result) {
 				ctx.emit.result(ref)
 			}
-		}
 
-		ctx.emitGlobalResults(result)
+			ctx.emitGlobalResults(result)
+		}
 
 		results = append(results, result)
 	}
