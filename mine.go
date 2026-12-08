@@ -6,6 +6,8 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -56,6 +58,33 @@ func yaConfForHandler(conf map[string]any, handler string) map[string]any {
 	}
 
 	return out
+}
+
+func pythonInt(v any) int {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return 1
+		}
+
+		return 0
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+
+		if err != nil {
+			throwFmt("invalid literal for int() with base 10: %s", pyRepr(x))
+		}
+
+		return n
+	}
+
+	throwFmt("int() argument must be a string, a bytes-like object or a real number, not '%s'", pythonTypeName(v))
+
+	return 0
 }
 
 func pythonTruthy(v any) bool {

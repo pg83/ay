@@ -434,14 +434,14 @@ func parseMakeFlags(args []string) *MakeFlags {
 	state := getopt.NewState(append([]string{"ay-make"}, args...))
 
 	config := getopt.Config{
-		Opts: getopt.OptStr("GrdktThbx:D:j:B:o:I:C:"),
+		Opts: getopt.OptStr("GrdktAThbx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
 			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-traceback:," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
 			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:,tree-shared:,tree-compact,no-tree-index," +
-			"strip-idle-build-results,no-strip-idle-build-results,build-all"),
+			"strip-idle-build-results,no-strip-idle-build-results,build-all,run-tests,run-all-tests"),
 		Mode: getopt.ModeInOrder,
 		Func: getopt.FuncGetOptLong,
 	}
@@ -478,9 +478,12 @@ func parseMakeFlags(args []string) *MakeFlags {
 			parseKV(mf.tflags, "MUSL=yes")
 		case opt.Char == 'T' || opt.Name == "ninja":
 			mf.ninja = true
-		case opt.Char == 't':
+		case opt.Char == 't' || opt.Name == "run-tests":
 			mf.testLevel++
 			mf.runTests++
+		case opt.Char == 'A' || opt.Name == "run-all-tests":
+			mf.testLevel = max(mf.testLevel, 1)
+			mf.runTests = testRunAll
 		case opt.Char == 'o' || opt.Name == "output":
 			mf.outRoot = opt.OptArg
 		case opt.Char == 'I' || opt.Name == "install":
@@ -657,6 +660,12 @@ func (mf *MakeFlags) applyYaConf(conf map[string]any) {
 	if mf.stripIdleArg != nil {
 		mf.stripIdle = *mf.stripIdleArg
 	}
+
+	if mf.runTests == 1 {
+		if value, ok := conf["run_tests_size"]; ok {
+			mf.runTests = max(1, min(testRunAll, pythonInt(value)))
+		}
+	}
 }
 
 func findSourceRoot(start string) string {
@@ -708,6 +717,7 @@ execution flags:
                                 binaries through a loader: bin/java=/bin/ld.linux-so.2
   -T, --ninja                   Ninja-style per-line output (default: in-place repaint).
   -t, -tt, -ttt                 Generate test nodes (small / +medium / +large).
+  -A, --run-all-tests           Generate test nodes of all sizes.
   --stat                        Print the 10 longest tasks and per-kind totals after the build.
   -G, --dump-graph              With -j 0, write the generated graph as JSON to stdout.
   --strip-packages-from-results  Remove package results and their unreachable dependencies from the dump.

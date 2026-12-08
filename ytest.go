@@ -36,6 +36,7 @@ var (
 )
 
 const (
+	testRunAll              = 3
 	testNodeFinishingTime   = 300
 	testCmdFileStart        = "--ya-start-command-file"
 	testCmdFileEnd          = "--ya-end-command-file"
@@ -79,6 +80,14 @@ type TestOpts struct {
 	stripIdle         bool
 }
 
+func testRunSizes(mf *MakeFlags) []string {
+	if len(mf.testSizes) > 0 {
+		return mf.testSizes
+	}
+
+	return []string{"small", "medium", "large"}[:min(mf.runTests, testRunAll)]
+}
+
 func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 	if mf.testLevel == 0 {
 		return nil
@@ -96,7 +105,7 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 		commandFile:  yaConf["use_command_file_in_testtool"] == true,
 		jstyleServer: yaConf["use_jstyle_server"] == true,
 		outputStyle:  testOutputStyleNinja,
-		sizes:        mf.testSizes,
+		sizes:        testRunSizes(mf),
 		tagFilter:    newTestTagFilter(mf),
 		descriptor:   testPlatformDescriptor(mf),
 		context:      testContextLines(mf),

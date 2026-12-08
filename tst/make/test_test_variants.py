@@ -16,6 +16,28 @@ class TestVariantsTest(MakeTest):
         self.assertNotIn("--test-related-path", args)
         self.assertIn(f"$(S)/{PROJECT}/benchmark", node["inputs"])
 
+    def test_run_level_selects_suite_sizes(self):
+        self.write("ya.make", "RECURSE(small medium large)\n")
+        sizes = ("small", "medium", "large")
+        for size in sizes:
+            tag = "TAG(ya:fat)\n" if size == "large" else ""
+            self.write(f"{size}/ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nSIZE({size.upper()})\n{tag}END()\n")
+            self.write(f"{size}/test_answer.py", "def test_answer():\n    assert 6 * 7 == 42\n")
+        cases = (
+            (("-t",), {"small"}),
+            (("-tt",), {"small", "medium"}),
+            (("-ttt",), {"small", "medium", "large"}),
+            (("-A",), {"small", "medium", "large"}),
+            (("--run-all-tests",), {"small", "medium", "large"}),
+            (("-t", "--test-size=medium"), {"medium"}),
+            (("-t", "--test-size=MEDIUM", "--test-size=large"), {"medium", "large"}),
+        )
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                outputs = {output for node in self.graph(*flags)["graph"] for output in node["outputs"]}
+                found = {size for size in sizes if f"$(B)/{PROJECT}/{size}/test-results/py3test/meta.json" in outputs}
+                self.assertEqual(expected, found)
+
     def test_explicit_data_keeps_project_input(self):
         self.write("ya.make", "UNITTEST()\nSRCS(answer_ut.cpp)\nEXPLICIT_DATA()\nEND()\n")
         self.write("answer_ut.cpp", "#include <library/cpp/testing/unittest/registar.h>\nY_UNIT_TEST_SUITE(Answer) { Y_UNIT_TEST(Value) { UNIT_ASSERT_VALUES_EQUAL(6 * 7, 42); } }\n")
