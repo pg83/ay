@@ -1870,6 +1870,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genResourcesLibrary()
 	}
 
+	if d.moduleStmt.Name == tokNotsBundleRunner {
+		return e.genModuleCommand()
+	}
+
 	if d.moduleStmt.Name == tokPrebuiltProgram {
 		env.setString(envMODULE_SUFFIX, instance.Platform.programSuffix())
 

@@ -101,6 +101,7 @@ type ConfFile struct {
 	commands map[string]*confCommand
 	selfPeer map[STR][]string
 	tagOff   map[STR]bool
+	cmd      map[STR]string
 	aliases  map[STR]map[STR]STR
 	limits   map[STR]*confMacroLimits
 
@@ -273,6 +274,16 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				for macro := range strings.FieldsSeq(list) {
 					limits.set(name).add(internStr(macro))
 				}
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".CMD="); ok && top.block == "module" && !top.skipped {
+				if conf.cmd == nil {
+					conf.cmd = map[STR]string{}
+				}
+
+				conf.cmd[internStr(top.guard)] = strings.TrimSpace(property)
 
 				continue
 			}
@@ -966,6 +977,7 @@ type confModule struct {
 	sub           STR
 	selfPeers     []STR
 	tagOff        bool
+	cmd           string
 	stmts         []ConfMacroCall
 	stmtsDone     bool
 	aliases       map[STR]STR
@@ -1259,6 +1271,7 @@ func (t *confTables) build() {
 	body := map[STR][]ConfMacroCall{}
 	selfPeers := map[STR][]string{}
 	tagOff := map[STR]bool{}
+	commands := map[STR]string{}
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
 
@@ -1318,6 +1331,10 @@ func (t *confTables) build() {
 
 			for guard, off := range r.file.tagOff {
 				tagOff[guard] = off
+			}
+
+			for guard, cmd := range r.file.cmd {
+				commands[guard] = cmd
 			}
 
 			for guard, pairs := range r.file.aliases {
@@ -1449,6 +1466,7 @@ func (t *confTables) build() {
 	for _, module := range t.modules.vals.s {
 		if module != nil {
 			module.calls = calls[module.variable.str()]
+			module.cmd = commands[module.variable.str()]
 			module.body = body[module.variable.str()]
 			module.aliases = aliases[module.variable.str()]
 			module.own = limits[module.variable.str()]
@@ -2415,6 +2433,16 @@ func (c *Conf) recalcPut(key uint64, target ENV, original STR, value ConfValue) 
 
 func (c *Conf) module(name STR, tag string) *confModule {
 	return c.tables.module(name, tag)
+}
+
+func (c *Conf) moduleCommand(module *confModule) string {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if module.cmd != "" {
+			return module.cmd
+		}
+	}
+
+	return ""
 }
 
 func (c *Conf) moduleAlias(module *confModule, name STR) STR {

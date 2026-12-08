@@ -148,6 +148,56 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	ev.emit(e)
 }
 
+func (e *EmitContext) genModuleCommand() *ModuleEmitResult {
+	ctx, instance, d := e.ctx, e.instance, e.d
+	text := instance.Platform.conf.moduleCommand(d.confModule)
+
+	if text == "" {
+		throwFmt("gen: %s: module %s has no .CMD", instance.Path.relString(), d.moduleStmt.Name.string())
+	}
+
+	own := e.resourceDeclarations()
+	closure := e.resourcesLibraryPeerClosure(own)
+
+	for _, decl := range own {
+		emitResourceFetch(ctx, decl)
+	}
+
+	e.frame.peerCtx = PeerContext{ResourceGlobals: closure.resourceGlobals}
+	e.peers = &e.frame.peerCtx
+
+	env := Environment{s: &e.frame.ifEnv}
+
+	for _, decl := range closure.resourceGlobals {
+		env.setResource(decl)
+	}
+
+	target := build(instance.Path.relString(), "/", env.expand(env.string(envREALPRJNAME))+env.expand(env.string(envMODULE_SUFFIX)))
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals = nil
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, d.moduleStmt.Name.str())
+
+	targets := [1]ANY{target.any()}
+
+	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
+	ev.render(ctx.cmdFragment(internStr(text)).script)
+
+	ref := ev.emitNode(e, target)
+	result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name, isPROGRAM: true, LDRef: ref, LDPath: &target, ResourceGlobalClosure: closure.resourceGlobals}
+
+	ctx.memoPut(instance, result)
+
+	return result
+}
+
 func (e *EmitContext) cmdInstance() ModuleInstance {
 	return e.instance
 }
@@ -1185,6 +1235,10 @@ func (ev *CmdEval) render(script CmdScript) {
 }
 
 func (ev *CmdEval) emit(e *EmitContext) {
+	ev.emitNode(e, 0)
+}
+
+func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	na := e.ctx.na
 
 	if len(ev.cmds) != 1 {
@@ -1212,14 +1266,20 @@ func (ev *CmdEval) emit(e *EmitContext) {
 		text = append(text, input.path)
 	}
 
-	outputs := na.vfs.alloc(len(ev.outputs))[:0]
+	outputs := na.vfs.alloc(len(ev.outputs) + 1)[:0]
+
+	if target != 0 {
+		outputs = append(outputs, target)
+	}
 
 	for _, output := range ev.outputs {
-		if !output.noauto {
+		if !output.noauto && target == 0 {
 			ev.unsupported("an output that is added to the module sources")
 		}
 
-		outputs = append(outputs, output.path)
+		if output.path != target {
+			outputs = append(outputs, output.path)
+		}
 	}
 
 	na.vfs.commit(len(outputs))
@@ -1243,7 +1303,15 @@ func (ev *CmdEval) emit(e *EmitContext) {
 
 	ref := e.emitNode(node)
 
+	if target != 0 {
+		e.register(GeneratedFileSpec{OutputPath: target, ProducerRef: ref, GeneratorRefs: toolRefs})
+	}
+
 	for _, output := range ev.outputs {
+		if output.path == target {
+			continue
+		}
+
 		e.register(GeneratedFileSpec{OutputPath: output.path, ProducerRef: ref, GeneratorRefs: toolRefs})
 
 		if output.global {
@@ -1251,6 +1319,8 @@ func (ev *CmdEval) emit(e *EmitContext) {
 			e.moduleGlobalInputs = append(e.moduleGlobalInputs, output.path)
 		}
 	}
+
+	return ref
 }
 
 func (ctx *GenCtx) sharedKV(kv KV) *KV {
