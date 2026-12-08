@@ -2809,12 +2809,23 @@ func (c *Conf) expandArgs(env Environment, text STR) []ANY {
 	return memo.args
 }
 
+// The module chain sets MODULE_LANG when its last assignment of the variable gives it a
+// value: CPP_COW_PROTO derives from LIBRARY through _CPP_PROTO and clears it with
+// SET(MODULE_LANG), so the makefile of that submodule sees an empty language.
 func (c *Conf) setsModuleLang(module *confModule) bool {
 	if module.lang == 0 {
 		module.lang = 1
 
-		if slices.ContainsFunc(c.tables.plan(module).steps, func(step confInitStep) bool { return step.variable == envMODULE_LANG && step.value != 0 }) {
-			module.lang = 2
+		steps := c.tables.plan(module).steps
+
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].variable == envMODULE_LANG {
+				if steps[i].value.string() != "" {
+					module.lang = 2
+				}
+
+				break
+			}
 		}
 	}
 

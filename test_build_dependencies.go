@@ -109,7 +109,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 			{LangDescProto, true},
 			{LangProtoDescriptions, true},
 		} {
-			excluded, specified := d.excludeTags[protoModuleTag(unit.language, true)]
+			excluded, specified := d.excludeTags[protoModuleTag(unit.language, true, 0)]
 
 			if excluded || d.onlyTags && !specified || !unit.included && !specified {
 				continue

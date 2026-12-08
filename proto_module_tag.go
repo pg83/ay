@@ -1,11 +1,13 @@
 package main
 
-func protoModuleTag(language Language, schema bool) STR {
+// The MODULE_TAG of a submodule of PROTO_LIBRARY is its name in the multimodule; alt picks
+// the second submodule of one kind and language (CPP_COW_PROTO next to CPP_PROTO).
+func protoModuleTag(language Language, schema bool, alt uint8) STR {
 	owner := tokProtoLibrary.str()
 
 	if schema {
 		owner = strProtoSchema
 	}
 
-	return multimoduleSub(owner, KindLib, language, 0)
+	return multimoduleSub(owner, KindLib, language, alt)
 }

@@ -70,6 +70,8 @@ type EmitContext struct {
 	resStrBuf          []byte
 	prodVFS            []VFS
 	ccWrappers         map[VFS]*renderedFragment
+	cowSibling         *SharedCompileScope
+	cowSiblingLoaded   bool
 	arPlugin           *renderedFragment
 	arPluginDone       bool
 	linkLibExtra       *renderedFragment

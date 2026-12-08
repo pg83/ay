@@ -274,6 +274,8 @@ type ModuleData struct {
 	gpuCodegen []GpuCodegenStmt
 
 	cowProtos []CowProtoStmt
+	// The submodule is configured only as the sibling of CPP_PROTO, without its own wrappers.
+	cowPartial bool
 
 	yqlPrebuiltTool         bool
 	yqlUdfProbe             bool
@@ -1754,7 +1756,7 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
 	if d.cowProtoModule() {
-		d.cowProtoEpilogue(modulePath, env, onWarn, platform)
+		d.cowProtoEpilogue(ctx, modulePath, env, onWarn, platform)
 	}
 
 	d.pythonLint.bind(env)
@@ -2736,7 +2738,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if v.Name == tokProtoLibrary {
-				env.setStringID(envMODULE_TAG, protoModuleTag(language, v.Schema))
+				env.setStringID(envMODULE_TAG, protoModuleTag(language, v.Schema, d.alt))
 			}
 
 			moduleLang := sbomComponentLang(d.moduleStmt.Name)

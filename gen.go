@@ -158,6 +158,8 @@ type ModuleEmitResult struct {
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
 	InducedDeps                     ParsedIncludeSet
+	cowShared                       *SharedCompileScope
+	cowPartial                      bool
 	ModuleStmtName                  TOK
 	persisted                       bool
 	fixedName                       bool
@@ -189,6 +191,8 @@ func protoResultWholeArchiveCmdPaths(res *ProtoSrcsResult) []VFS {
 }
 
 type GenCtx struct {
+	// The CPP_COW_PROTO instance being configured as the sibling of its CPP_PROTO.
+	cowSibling          ModuleInstance
 	cmdEvals            []*CmdEval
 	cmdFragments        map[STR]*CmdTemplate
 	cmdKVs              map[KV]*KV
@@ -1571,7 +1575,7 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 }
 
 func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
-	if existing := ctx.memoGet(instance); existing != nil {
+	if existing := ctx.memoGet(instance); existing != nil && (!existing.cowPartial || ctx.cowSiblingOnly(instance.Path.rel(), instance.Platform)) {
 		return existing
 	}
 
@@ -1804,7 +1808,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	if d.nots != nil {
 		if d.moduleStmt.Name == tokProtoLibrary {
-			_, included := d.excludeTags[protoModuleTag(instance.Language, d.moduleStmt.Schema)]
+			_, included := d.excludeTags[protoModuleTag(instance.Language, d.moduleStmt.Schema, 0)]
 
 			if !included {
 				result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name}
@@ -3167,6 +3171,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result.SbomComponentPath = ownSbomPath
 	result.ResourceGlobalClosure = resourceGlobalsClosure
 
+	if d.cppProtoModule() && instance.Alt == 0 {
+		result.cowShared = e.sharedCompileScope(local, global)
+	}
+
+	result.cowPartial = d.cowPartial
+
 	if isGoModuleType(d.moduleStmt.Name) {
 		result.TestSuites = append(result.TestSuites, e.goTestSuites(arRef, build(arPath.relString(), ".vet.txt"), resourceGlobalsClosure)...)
 	}
@@ -3196,6 +3206,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	ctx.memoPut(instance, result)
+
+	if result.cowShared != nil {
+		ctx.genCowProtoSibling(instance)
+	}
 
 	return result
 }

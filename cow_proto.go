@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // CPP_COW_PROTO is the submodule build/internal/conf/project_specific/apphost.conf adds to
 // PROTO_LIBRARY: a consumer that calls USE_COW_PROTO() peers it through PEERDIR_TAGS, and
@@ -24,6 +27,126 @@ func (d *ModuleData) cowProtoModule() bool {
 	return d.confModule != nil && d.confModule.sub == strCppCowProto
 }
 
+// TDirParser (devtools/ymake/makefile_loader.cpp) reads the makefile of a multimodule once
+// for every submodule its tags allow, so whichever submodule a PEERDIR asks for, the
+// directory gets all of them; CPP_COW_PROTO is the last one of PROTO_LIBRARY (apphost.conf
+// extends the multimodule after proto.conf). It does DISABLE(START_TARGET), so its archive
+// is not a result and its own nodes reach the graph only through a consumer that peers it;
+// what it changes for CPP_PROTO are the outputs both add, whose command the last module
+// assembles (TNodeAddCtx::AddOutput, SetReassemble).
+//
+// Configured that way, nothing of its own is linked, so its .cow wrappers are left out:
+// rendering their commands for every PROTO_LIBRARY costs about a tenth of the generation
+// time. The result is marked partial, and a consumer that peers the submodule configures
+// it in full. Known gap: ymake has the wrappers of every such submodule, so a source that
+// includes a .cow.pb.h without peering the submodule resolves it there and not in ay.
+func (ctx *GenCtx) genCowProtoSibling(cpp ModuleInstance) {
+	instance := cpp
+
+	instance.Alt, instance.Peer, instance.PeerFrom, instance.PeerTags = 1, 0, 0, 0
+
+	outer := ctx.cowSibling
+
+	ctx.cowSibling = instance
+	ctx.emit.deferPublication++
+
+	genModule(ctx, instance)
+
+	ctx.emit.deferPublication--
+	ctx.cowSibling = outer
+}
+
+func (ctx *GenCtx) cowSiblingOnly(path STR, platform *Platform) bool {
+	return ctx.cowSibling.Alt == 1 && ctx.cowSibling.Path.rel() == path && ctx.cowSibling.Platform == platform
+}
+
+// What CPP_PROTO gives the objects that CPP_COW_PROTO adds after it. The command of a node
+// is assembled by the last module that adds its output (TNodeAddCtx::AddOutput with
+// SetReassemble, devtools/ymake/add_node_context_inline.h), so the local variables of the
+// compile -- CFLAGS, CLANG_WARNINGS, the wrapper -- are those of CPP_COW_PROTO; the include
+// directories and the global variables are substituted when the graph is rendered, from the
+// module of the walk (TJSONVisitor::AddAddincls and AddGlobalVars,
+// devtools/ymake/json_visitor.cpp), which is CPP_PROTO, the start target that reaches them.
+type SharedCompileScope struct {
+	addIncl, peerAddInclGlobal                                   []VFS
+	pchFlagsGlobal                                               []ANY
+	peerCFlagsGlobal, ownCFlagsGlobal, peerCXXFlagsGlobal        []ANY
+	ownCXXFlagsGlobal, peerCOnlyFlagsGlobal, ownCOnlyFlagsGlobal []ANY
+	objects                                                      map[VFS]NodeRef
+}
+
+var strCppProtoSub = internStr("CPP_PROTO")
+
+func (d *ModuleData) cppProtoModule() bool {
+	return d.confModule != nil && d.confModule.sub == strCppProtoSub && d.moduleStmt != nil && d.moduleStmt.Name == tokProtoLibrary
+}
+
+func (e *EmitContext) sharedCompileScope(objects ...CollectedObjs) *SharedCompileScope {
+	cc := &e.d.cc
+	scope := &SharedCompileScope{
+		addIncl: cc.AddIncl, peerAddInclGlobal: cc.PeerAddInclGlobal,
+		pchFlagsGlobal:   slices.Clone(cc.PchFlagsGlobal),
+		peerCFlagsGlobal: slices.Clone(cc.PeerCFlagsGlobal), ownCFlagsGlobal: slices.Clone(cc.OwnCFlagsGlobal),
+		peerCXXFlagsGlobal: slices.Clone(cc.PeerCXXFlagsGlobal), ownCXXFlagsGlobal: slices.Clone(cc.OwnCXXFlagsGlobal),
+		peerCOnlyFlagsGlobal: slices.Clone(cc.PeerCOnlyFlagsGlobal), ownCOnlyFlagsGlobal: slices.Clone(cc.OwnCOnlyFlagsGlobal),
+	}
+
+	for _, collected := range objects {
+		for i, out := range collected.outs {
+			if scope.objects == nil {
+				scope.objects = map[VFS]NodeRef{}
+			}
+
+			scope.objects[out] = collected.refs[i]
+		}
+	}
+
+	return scope
+}
+
+// The object CPP_PROTO has already added under the same output: CPP_COW_PROTO assembles
+// its command in place, in the scope of CPP_PROTO.
+func (e *EmitContext) cowSharedObject(out VFS, in ModuleCCInputs) (NodeRef, ModuleCCInputs, bool) {
+	if !e.d.cowProtoModule() {
+		return 0, in, false
+	}
+
+	if !e.cowSiblingLoaded {
+		e.cowSiblingLoaded = true
+
+		sibling := ModuleInstance{Path: e.instance.Path, Kind: e.instance.Kind, Language: e.instance.Language, Platform: e.instance.Platform}
+
+		if result := e.ctx.memoGet(sibling); result != nil {
+			e.cowSibling = result.cowShared
+		}
+	}
+
+	scope := e.cowSibling
+
+	if scope == nil {
+		return 0, in, false
+	}
+
+	ref, ok := scope.objects[out]
+
+	if !ok {
+		return 0, in, false
+	}
+
+	env := *in.ModuleCompileEnv
+
+	env.CFlags = in.CFlags
+	env.AddIncl, env.PeerAddInclGlobal, env.PchFlagsGlobal = scope.addIncl, scope.peerAddInclGlobal, scope.pchFlagsGlobal
+	env.PeerCFlagsGlobal, env.OwnCFlagsGlobal = scope.peerCFlagsGlobal, scope.ownCFlagsGlobal
+	env.PeerCXXFlagsGlobal, env.OwnCXXFlagsGlobal = scope.peerCXXFlagsGlobal, scope.ownCXXFlagsGlobal
+	env.PeerCOnlyFlagsGlobal, env.OwnCOnlyFlagsGlobal = scope.peerCOnlyFlagsGlobal, scope.ownCOnlyFlagsGlobal
+	env.CCBlocks = composeCCModuleArgBlocks(e.ctx.na, e.instance.Platform, &env)
+
+	in.ModuleCompileEnv, in.AddIncl, in.CCBlocks = &env, env.AddIncl, &env.CCBlocks
+
+	return ref, in, true
+}
+
 // _APPHOST_COW_PROTO_SRCS(Files...) appends ${ext=.proto:Files} to _APPHOST_COW_PROTO_FILES.
 func (d *ModuleData) collectCowProtoSource(src ANY) {
 	if strings.HasSuffix(src.string(), ".proto") {
@@ -37,10 +160,14 @@ func (d *ModuleData) collectCowProtoSource(src ANY) {
 // generates nothing. The variables the body sets are what the command of the submodule
 // reads ($CPP_PROTO_OPTS, $CPP_PROTO_OUTS), so they are set in the module the way the base
 // macros of a flattened body set them (TModuleDef::ProcessBaseMacro).
-func (d *ModuleData) cowProtoEpilogue(modulePath string, env Environment, onWarn func(Warn), platform *Platform) {
+func (d *ModuleData) cowProtoEpilogue(ctx *GenCtx, modulePath string, env Environment, onWarn func(Warn), platform *Platform) {
 	enabled := env.string(internEnv("_APPHOST_COW_PROTO_ENABLED"))
 
-	if enabled != "yes" {
+	if ctx.cowSiblingOnly(d.pathID, platform) {
+		d.cowPartial = true
+	}
+
+	if enabled != "yes" || d.cowPartial {
 		d.cowProtos = nil
 
 		return
