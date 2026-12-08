@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"slices"
+	"strings"
 )
 
 var emptyAppendArgs = []ANY{strEmpty.any()}
@@ -101,7 +102,10 @@ func (s *EnvStore) settle(e ENV) {
 
 			ranges := s.textInputs[e]
 
-			if text := bytesString(buf); vfsHasPrefix(text) {
+			// A value of several words is a string even when it starts with a path: the
+			// kind of a path holds one file, and the command engine splits the words of a
+			// string value into arguments of their own.
+			if text := bytesString(buf); vfsHasPrefix(text) && strings.IndexByte(text, ' ') < 0 {
 				Environment{s: s}.setVFS(e, intern(text))
 			} else {
 				Environment{s: s}.setStrID(e, internBytes(buf))
@@ -434,7 +438,10 @@ func (e Environment) setFromString(id ENV, v string) {
 
 func (e Environment) setFromSTR(id ENV, v STR) {
 	if strHasDollar(v.any()) {
-		if s := v.string(); vfsHasPrefix(s) {
+		// A value of several words is a string even when it starts with a path: the kind
+		// of a path holds one file, and the command engine splits the words of a string
+		// value into arguments of their own.
+		if s := v.string(); vfsHasPrefix(s) && strings.IndexByte(s, ' ') < 0 {
 			e.setVFS(id, intern(s))
 
 			return
