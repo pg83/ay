@@ -1318,8 +1318,15 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 	inputs = appendInputChunks(na, inputs, na.rootInputList(testInputs))
 
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
-	deps := na.noderefs.alloc(len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + len(peerSbomRefs) + 2)
-	k := copy(deps, objBuildRefs)
+	deps := na.noderefs.alloc(len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + len(peerSbomRefs) + 3)
+	k := 0
+
+	if goRes.SymabisRef != 0 {
+		deps[k] = goRes.SymabisRef
+		k++
+	}
+
+	k += copy(deps[k:], objBuildRefs)
 
 	k += copy(deps[k:], peerArchiveRefs)
 
