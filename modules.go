@@ -2371,6 +2371,14 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			d.confModule = platform.conf.module(owner, moduleConfTag(owner, kind, language, d))
 
+			for _, tag := range platform.conf.defaultOffTags(owner) {
+				if d.excludeTags == nil {
+					d.excludeTags = make(map[STR]bool)
+				}
+
+				d.excludeTags[tag] = true
+			}
+
 			_, prjName := env.s.lookup(envREALPRJNAME)
 
 			platform.conf.initModule(env, d.confModule, &d.setVars)

@@ -100,6 +100,7 @@ type ConfFile struct {
 	inits    map[STR]*ConfMacro
 	commands map[string]*confCommand
 	selfPeer map[STR][]string
+	tagOff   map[STR]bool
 	aliases  map[STR]map[STR]STR
 	limits   map[STR]*confMacroLimits
 
@@ -272,6 +273,16 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				for macro := range strings.FieldsSeq(list) {
 					limits.set(name).add(internStr(macro))
 				}
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".INCLUDE_TAG="); ok && top.block == "module" && !top.skipped {
+				if conf.tagOff == nil {
+					conf.tagOff = map[STR]bool{}
+				}
+
+				conf.tagOff[internStr(top.guard)] = utilIsFalse(strings.TrimSpace(property))
 
 				continue
 			}
@@ -954,6 +965,7 @@ type confModule struct {
 	owner         STR
 	sub           STR
 	selfPeers     []STR
+	tagOff        bool
 	stmts         []ConfMacroCall
 	stmtsDone     bool
 	aliases       map[STR]STR
@@ -1246,6 +1258,7 @@ func (t *confTables) build() {
 	calls := map[STR][]string{}
 	body := map[STR][]ConfMacroCall{}
 	selfPeers := map[STR][]string{}
+	tagOff := map[STR]bool{}
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
 
@@ -1301,6 +1314,10 @@ func (t *confTables) build() {
 
 			for guard, tags := range r.file.selfPeer {
 				selfPeers[guard] = tags
+			}
+
+			for guard, off := range r.file.tagOff {
+				tagOff[guard] = off
 			}
 
 			for guard, pairs := range r.file.aliases {
@@ -1477,6 +1494,8 @@ func (t *confTables) build() {
 				for _, sub := range selfPeers[module.variable.str()] {
 					module.selfPeers = append(module.selfPeers, internStr(sub))
 				}
+
+				module.tagOff = tagOff[module.variable.str()]
 			}
 		}
 	}
@@ -1521,6 +1540,18 @@ func (t *confTables) peerVariants(owner string, variants []string) []confPeerVar
 
 	for i, entry := range list {
 		out[i] = entry.variant
+	}
+
+	return out
+}
+
+func (c *Conf) defaultOffTags(owner STR) []STR {
+	var out []STR
+
+	for _, variant := range c.peerVariants(owner) {
+		if module := c.tables.module(owner, variant.sub.string()); module != nil && module.tagOff {
+			out = append(out, variant.sub)
+		}
 	}
 
 	return out
