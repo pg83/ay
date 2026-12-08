@@ -1365,7 +1365,7 @@ func (ctx *GenCtx) autoincludeStmts(dir string, onWarn func(Warn)) []Stmt {
 	return stmts
 }
 
-func applyImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) {
+func applyImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData, env Environment) {
 	needProto := isPythonProtoModule(d)
 	hasProto := false
 
@@ -1414,17 +1414,9 @@ func applyImplicitPeerdirs(ctx *GenCtx, instance ModuleInstance, d *ModuleData) 
 		}
 	}
 
-	if isPyProgramType(d.moduleStmt.Name) {
-		var latePeers []string
-
-		if !d.noCheckImportsDisabled {
-			latePeers = append(latePeers, "library/python/testing/import_test")
-		}
-
-		for _, peer := range latePeers {
-			if instance.Path.relString() != peer {
-				d.peerdirs = append(d.peerdirs, internStr(peer).any())
-			}
+	if pyImportCheckRequested(instance, d, env) {
+		if peer := strLibraryPythonTestingImportTest; instance.Path.rel() != peer {
+			d.peerdirs = append(d.peerdirs, peer.any())
 		}
 	}
 
@@ -1890,7 +1882,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genPrebuiltProgram()
 	}
 
-	applyImplicitPeerdirs(ctx, instance, d)
+	applyImplicitPeerdirs(ctx, instance, d, env)
 
 	if isGoModuleType(d.moduleStmt.Name) {
 		applyGoImplicitPeerdirs(ctx, instance, d)

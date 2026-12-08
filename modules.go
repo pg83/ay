@@ -5613,10 +5613,6 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 		}
 	}
 
-	if d.pythonSourceProgram && !d.noCheckImportsDisabled && !env.bool(envCppAnalysisMode) {
-		*peers = append(*peers, strLibraryPythonTestingImportTest.any())
-	}
-
 	return true
 }
 

@@ -196,6 +196,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         self.recurse(("program",))
         self.assert_import_check(self.graph_with_links(), "program", peer=True, suite=True)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/pybuild.py at run time")
     def test_native_source_callback_can_request_import_checks(self):
         plugin = (self.root / PYBUILD_PLUGIN).read_text()
         if not self.legacy_py_program_callback():

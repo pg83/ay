@@ -274,6 +274,7 @@ var (
 	strAVX512CFlags                                                                          = internStr("-mavx512f -mavx512cd -mavx512bw -mavx512dq -mavx512vl")
 	strAVXCFlags                                                                             = internStr("-mavx -mpclmul")
 	strAccumulatorPath                                                                       = internStr("--accumulator-path")
+	strAddCheckPyImports                                                                     = internStr("ADD_CHECK_PY_IMPORTS")
 	strAddClasspathClashCheck                                                                = internStr("_ADD_CLASSPATH_CLASH_CHECK")
 	strAddClasspathClashCheckIfNotUberjar                                                    = internStr("_ADD_CLASSPATH_CLASH_CHECK_IF_NOT_UBERJAR")
 	strAddClasspathClashCheckIfUberjar                                                       = internStr("_ADD_CLASSPATH_CLASH_CHECK_IF_UBERJAR")

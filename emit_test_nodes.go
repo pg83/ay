@@ -115,19 +115,16 @@ func (e *EmitContext) testRunSuites(binary VFS, ref NodeRef, globals []ResourceD
 }
 
 func (e *EmitContext) importTestSuites(binary VFS, globals []ResourceDecl) []*TestSuite {
-	d := e.d
+	d, env := e.d, Environment{s: &e.frame.ifEnv}
 
-	if !e.ctx.testMode || !isPyProgramType(d.moduleStmt.Name) && !d.pythonSourceProgram || d.noCheckImportsDisabled {
-		return nil
-	}
-
-	if e.instance.Platform.ifEnv.bool(envCppAnalysisMode) {
+	if !e.ctx.testMode || !pyImportCheckRequested(e.instance, d, env) {
 		return nil
 	}
 
 	s := &TestSuite{p: e.ctx.target, projectPath: e.instance.Path.rel(), name: strImportTest, testType: strImportTest, ciType: strTest, size: strSmall,
 		timeout: 60, runInputs: []VFS{e.instance.Path.rel().source()}, checkFiles: []VFS{binary}, globals: globals,
-		env: d.test.env, supportsTestParameters: true, smoothShutdown: []string{"SIGUSR2"}, importCheckEnv: true, noRetries: true, projectBuildDeps: true}
+		env: d.test.env, supportsTestParameters: true, smoothShutdown: []string{"SIGUSR2"}, importCheckEnv: true, noRetries: true, projectBuildDeps: true,
+		skipped: !env.is(envExternalPyFiles, strEmpty)}
 
 	skips := slices.Clone(d.noCheckImports)
 

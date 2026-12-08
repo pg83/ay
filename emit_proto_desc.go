@@ -151,7 +151,7 @@ func descProtoOutputRel(instancePath, srcRel, resolvedRel string) string {
 func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 	ctx, instance, d := e.ctx, e.instance, e.d
 
-	applyImplicitPeerdirs(ctx, instance, d)
+	applyImplicitPeerdirs(ctx, instance, d, Environment{s: &e.frame.ifEnv})
 
 	span := descPeerClosure(e, d.peerdirs, d.needGoogleProtoPeerdirs, d.useCommonGoogleAPIs)
 	protoInclude := dedup(d.protoIncludeLocal, span.includes)

@@ -167,3 +167,9 @@ func legacyConfigurationCommand(text string, env Environment, variable, value, b
 
 	return CompilerFlagValue{Args: args, Resources: resources}
 }
+
+// ADD_CHECK_PY_IMPORTS of build/plugins/ytest.py: the module body has to call it, and
+// it leaves the import check out under CPP_ANALYSIS_MODE or with an empty mask.
+func pyImportCheckRequested(instance ModuleInstance, d *ModuleData, env Environment) bool {
+	return instance.Platform.conf.checksPyImports(d.confModule) && !d.noCheckImportsDisabled && !env.bool(envCppAnalysisMode)
+}

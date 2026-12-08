@@ -1031,6 +1031,7 @@ type confModule struct {
 	lang          uint8
 	checkProvides int8
 	noLicense     int8
+	importChecks  int8
 }
 
 type confInitStep struct {
@@ -3842,6 +3843,14 @@ func (c *Conf) requiresNoLicense(module *confModule) bool {
 	return c.callsMacro(module, &module.noLicense, strDontRequireLicense)
 }
 
+// Only a module whose body calls ADD_CHECK_PY_IMPORTS gets the import check of
+// build/plugins/ytest.py: build/conf/python.conf calls it from _BASE_PY3_PROGRAM and
+// not from _BASE_PY_PROGRAM, and py_program of build/plugins/pybuild.py does not ask
+// for it either.
+func (c *Conf) checksPyImports(module *confModule) bool {
+	return c.callsMacro(module, &module.importChecks, strAddCheckPyImports)
+}
+
 func (c *Conf) confErrors() []string {
 	return c.tables.errors
 }
@@ -3855,7 +3864,7 @@ func (c *Conf) callsMacro(module *confModule, verdict *int8, name STR) bool {
 		*verdict = 1
 
 		for base := module; base != nil; base = c.tables.module(base.parent, "") {
-			if slices.ContainsFunc(base.body, func(call ConfMacroCall) bool { return call.name == name }) {
+			if slices.ContainsFunc(base.body, func(call ConfMacroCall) bool { return c.macroReaches(call.name, name, 0) }) {
 				*verdict = 2
 
 				break
@@ -3864,4 +3873,20 @@ func (c *Conf) callsMacro(module *confModule, verdict *int8, name STR) bool {
 	}
 
 	return *verdict == 2
+}
+
+// A module body runs the macros its own calls lead to, so a macro called through
+// another one counts as called.
+func (c *Conf) macroReaches(from, name STR, depth int) bool {
+	if from == name {
+		return true
+	}
+
+	macro := c.alias(from)
+
+	if macro == nil || depth == confMacroCallStackSize {
+		return false
+	}
+
+	return slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return c.macroReaches(call.name, name, depth+1) })
 }
