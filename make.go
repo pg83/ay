@@ -194,7 +194,10 @@ func cmdMake(g GlobalFlags, args []string) int {
 	}
 
 	parsers := newIncludeParserManagerFS(fs, newSharedParseCache())
-	rootYaConf := readYaConf(fs, "ya.conf")
+	rootYaConf := yaConfForHandler(readYaConf(fs, "ya.conf"), "make")
+
+	mf.applyYaConf(rootYaConf)
+
 	hostP, targetP := makePlatforms(fs, mf, parsers, rootYaConf)
 	tests := newTestOpts(mf, rootYaConf)
 	events := newEventQueue()
@@ -620,13 +623,19 @@ func parseMakeFlags(args []string) *MakeFlags {
 		mf.stripPackagesFromResults = true
 	}
 
+	return mf
+}
+
+func (mf *MakeFlags) applyYaConf(conf map[string]any) {
+	if !mf.dist {
+		mf.dist = pythonTruthy(conf["use_distbuild"])
+	}
+
 	if mf.dist {
 		for name, value := range yaDistbuildFlags {
 			mf.dflags[name] = value
 		}
 	}
-
-	return mf
 }
 
 func findSourceRoot(start string) string {

@@ -26,6 +26,61 @@ func readYaConf(fs *Tree, rel string) map[string]any {
 	return root
 }
 
+func yaConfForHandler(conf map[string]any, handler string) map[string]any {
+	plane, ok := conf[handler].(map[string]any)
+
+	if !ok {
+		return conf
+	}
+
+	out := maps.Clone(conf)
+
+	for _, name := range slices.Sorted(maps.Keys(plane)) {
+		value := plane[name]
+
+		if name == "flags" || name == "host_platform_flags" {
+			base, _ := out[name].(map[string]any)
+			update, _ := value.(map[string]any)
+			merged := maps.Clone(base)
+
+			if merged == nil {
+				merged = map[string]any{}
+			}
+
+			maps.Copy(merged, update)
+
+			value = merged
+		}
+
+		out[name] = value
+	}
+
+	return out
+}
+
+func pythonTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case int64:
+		return x != 0
+	case float64:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case []map[string]any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	}
+
+	return true
+}
+
 func yaConfStringTable(v any) map[string]string {
 	tbl, ok := v.(map[string]any)
 
