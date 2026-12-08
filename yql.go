@@ -7,7 +7,7 @@ import (
 
 func setupYqlModule(d *ModuleData, name TOK, env Environment) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
-	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll
+	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll || name == tokYqlInternalizedLibrary
 
 	setupYqlUdfModule(d, name, env)
 
@@ -70,6 +70,12 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 	d.yqlPrebuiltAliases = false
 	d.yqlPrebuiltResource = selectYqlPrebuiltResource(modulePath, env, d)
 
+	if d.moduleStmt.Name == tokYqlInternalizedLibrary {
+		d.yqlInternalizedEpilogue(ctx, instance, env, onWarn)
+
+		return
+	}
+
 	if d.yqlPrebuiltResource == "" {
 		if d.yqlUdfShared {
 			d.peerdirs = append(d.peerdirs, internAnys(yqlUdfImplicitPeers())...)
@@ -101,24 +107,98 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 	})
 }
 
+// _YQL_INTERNALIZED_PREBUILT_EPILOGUE of build/conf/project_specific/yql_udf.conf. With a
+// resource, _YQL_INTERNALIZED_PREBUILT_SELECT("yes") checks the sanitizer, fetches the
+// archive with FROM_SANDBOX(FILE $Resource RENAME RESOURCE OUT_NOAUTO
+// ${REALPRJNAME}.prebuilt.a) and enables _YQL_USE_STATIC_PREBUILT, which turns the .CMD of
+// the module, $_YQL_STATIC_LINK_CMD, into the copy of that archive; without one,
+// _YQL_INTERNALIZED_SOURCE_FINALIZE (build/plugins/yql_prebuilt.py) restores the sources and
+// the peers the aliases of SRCS and PEERDIR set aside.
+func (d *ModuleData) yqlInternalizedEpilogue(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {
+	modulePath := instance.Path.relString()
+
+	if d.yqlPrebuiltResource == "" {
+		collectStmts(ctx, modulePath, instance.Kind, instance.Language, []Stmt{
+			&SrcsStmt{Sources: d.yqlSourceSrcs}, &PeerdirStmt{Paths: d.yqlSourcePeers},
+		}, env, d, onWarn, instance.Platform)
+
+		return
+	}
+
+	assertMacro(modulePath, internAnys([]string{"_YQL_FAT_SANITIZER_SUPPORTED", "Internalized", "archives", "are", "incompatible", "with",
+		"UBSan", "vptr", "checks.", "Set", "the", "UBSAN", "resource", "to", "None", "to", "build", "from", "sources."}), env, onWarn)
+
+	name := env.expand(env.string(envREALPRJNAME))
+	prebuilt := name + ".prebuilt.a"
+
+	d.fromSandboxes = append(d.fromSandboxes, &FromSandboxStmt{
+		DeclSeq:    d.nextDeclSeq(),
+		ResourceId: internStr(d.yqlPrebuiltResource).any(), File: true,
+		ArchiveExtraction: ArchiveExtraction{
+			Prefix:  ".",
+			Renames: []ANY{kwRESOURCE.any()}, OUTNoAutoFiles: []ANY{internStr(prebuilt).any()},
+		},
+	})
+
+	path, use := internEnv("_YQL_STATIC_PREBUILT_PATH"), internEnv("_YQL_USE_STATIC_PREBUILT")
+
+	env.setString(path, "${BINDIR}/"+prebuilt)
+	instance.Platform.conf.set(env, path, &d.setVars)
+	env.setBool(use, true)
+	instance.Platform.conf.set(env, use, &d.setVars)
+}
+
+// The conditions of build/conf/project_specific/yql_udf.conf that set _YQL_SELECTED_RESOURCE
+// and _YQL_HAVE_PLATFORM_RESOURCE: the resource of the sanitizer in use, the RELWITHDEBINFO
+// one over the default when the build type asks for it, none for OPENSOURCE,
+// BUILD_YQL_FROM_SOURCES or a "None" value, and only on Linux x86-64 outside the analysis
+// mode. The prefix is ${toupper:REALPRJNAME}_RESOURCE.
+// The archive of YQL_INTERNALIZED_LIBRARY with a resource: its .CMD, $_YQL_STATIC_LINK_CMD,
+// is $_YQL_STATIC_PREBUILT_CMD once _YQL_USE_STATIC_PREBUILT is on, the copy of the fetched
+// archive to $TARGET, rendered from the configuration by the command engine.
+func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []ResourceDecl) *ModuleEmitResult {
+	ctx, instance, d := e.ctx, e.instance, e.d
+	text := instance.Platform.conf.moduleCommand(d.confModule)
+
+	if text == "" {
+		throwFmt("gen: %s: module %s has no .CMD", instance.Path.relString(), d.moduleStmt.Name.string())
+	}
+
+	target := buildJoined(instance.Path.relString(), e.arName(instance.Path.relString(), d.unit.ARPrefix, archiveName))
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals = nil
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, d.moduleStmt.Name.str())
+
+	targets := [1]ANY{target.any()}
+
+	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
+	ev.render(ctx.cmdFragment(internStr(text)).script)
+
+	ref := ev.emitNode(e, target)
+	result := &ModuleEmitResult{
+		ModuleStmtName: d.moduleStmt.Name, ARRef: ref, ARPath: ptr(target), LDRef: ref, LDPath: ptr(target),
+		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals),
+	}
+
+	ctx.memoPut(instance, result)
+
+	return result
+}
+
 func selectYqlPrebuiltResource(modulePath string, env Environment, d *ModuleData) string {
 	if env.bool(envOPENSOURCE) || env.bool(envBuildYqlFromSources) {
 		return ""
 	}
 
-	variant := "DEFAULT"
-
-	switch sanitizer := env.string(envSANITIZER_TYPE); sanitizer {
-	case "":
-	case "address":
-		variant = "ASAN"
-	case "memory":
-		variant = "MSAN"
-	case "thread":
-		variant = "TSAN"
-	case "undefined":
-		variant = "UBSAN"
-	default:
+	if !env.bool(envOS_LINUX) || !env.bool(envARCH_X86_64) || env.bool(envCppAnalysisMode) {
 		return ""
 	}
 
@@ -132,13 +212,38 @@ func selectYqlPrebuiltResource(modulePath string, env Environment, d *ModuleData
 		name = d.moduleStmt.Args[0].string()
 	}
 
-	resource := env.string(internEnv(strings.ToUpper(name) + "_RESOURCE_" + variant))
+	value := func(variant string) string {
+		resource := env.string(internEnv(strings.ToUpper(name) + "_RESOURCE_" + variant))
 
-	if resource == "" || resource == "None" {
-		return ""
+		if resource == "None" {
+			return ""
+		}
+
+		return resource
 	}
 
-	return resource
+	var selected string
+
+	switch env.string(envSANITIZER_TYPE) {
+	case "":
+		selected = value("DEFAULT")
+
+		if env.string(envBUILD_TYPE) == "RELWITHDEBINFO" {
+			if resource := value("RELWITHDEBINFO"); resource != "" {
+				selected = resource
+			}
+		}
+	case "address":
+		selected = value("ASAN")
+	case "memory":
+		selected = value("MSAN")
+	case "thread":
+		selected = value("TSAN")
+	case "undefined":
+		selected = value("UBSAN")
+	}
+
+	return selected
 }
 
 func yqlPrebuiltOutput(instance ModuleInstance, d *ModuleData) VFS {
