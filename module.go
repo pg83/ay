@@ -82,7 +82,9 @@ type ModuleInstance struct {
 	Peer       PeerRequest
 	PeerTags   STR
 	Demand     ModuleDemand
-	YqlCurrent bool
+	// The submodule of a multimodule that shares its kind and language with another one
+	// (YQL_LIBRARY_CURRENT next to YQL_LIBRARY_STABLE): 0 is the first of them.
+	Alt uint8
 }
 
 func newToolInstance(host *Platform, path string) ModuleInstance {

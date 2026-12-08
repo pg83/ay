@@ -1727,7 +1727,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.moduleVariants = sandboxVariants
 	}
 
-	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.YqlCurrent)
+	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.Alt)
 	excluded := tag != 0 && (moduleExcludesTag(d, tag) || instance.Platform.conf.excludesSubmodule(tag))
 
 	if isSandboxPythonTask(moduleName) {
@@ -3310,9 +3310,7 @@ func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint16 {
 		pbit = variantPIC
 	}
 
-	if in.YqlCurrent {
-		pbit |= 1 << 13
-	}
+	pbit |= uint16(in.Alt&1) << 13
 
 	return uint16(in.Path&1)<<15 | uint16(in.Kind)<<8 | uint16(in.Demand)<<variantDemandShift | uint16(in.Language)<<1 | pbit
 }
@@ -3527,7 +3525,7 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 		library.Kind = KindLib
 
 		for _, current := range []bool{false, true} {
-			library.YqlCurrent = current
+			library.Alt = altOf(current)
 			genModule(ctx, library)
 		}
 	}

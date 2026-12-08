@@ -89,7 +89,7 @@ type javaUnit struct {
 }
 
 func (u *javaUnit) confTag(conf *Conf, name TOK) string {
-	if sub := multimoduleSub(name.str(), u.sub, LangJava, false); sub != 0 {
+	if sub := multimoduleSub(name.str(), u.sub, LangJava, 0); sub != 0 {
 		for _, variant := range conf.peerVariants(name.str()) {
 			if variant.sub == sub {
 				return variant.tag.string()

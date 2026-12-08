@@ -167,7 +167,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 		for _, current := range []bool{false, true} {
 			peer := instance
 
-			peer.Kind, peer.YqlCurrent = KindLib, current
+			peer.Kind, peer.Alt = KindLib, altOf(current)
 			instances = append(instances, peer)
 		}
 	}
@@ -175,7 +175,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 	selected := instances[:0]
 
 	for _, peer := range instances {
-		tag := multimoduleSub(multimoduleOwner(declaration), peer.Kind, peer.Language, peer.YqlCurrent)
+		tag := multimoduleSub(multimoduleOwner(declaration), peer.Kind, peer.Language, peer.Alt)
 
 		if tag == 0 {
 			tag = resolveModuleUnit(name, peer.Kind, peer.Language).Tag

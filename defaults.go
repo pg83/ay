@@ -37,7 +37,7 @@ func (e *EmitContext) confSelfPeerInstances() []ModuleInstance {
 
 		self := instance
 
-		self.Kind, self.Language, self.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
+		self.Kind, self.Language, self.Alt = shape.kind, shape.language, shape.alt
 		out = append(out, self)
 	}
 

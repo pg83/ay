@@ -54,7 +54,7 @@ var multimoduleShapes = map[STR]map[STR]variantShape{
 	tokYqlUdfYdb.str():         yqlUdfShapes(),
 	tokYqlUdfContrib.str():     yqlUdfShapes(),
 	tokYqlLibrary.str(): shapeTable(map[string]variantShape{
-		"YQL_LIBRARY_STABLE": shapeLibCPP, "YQL_LIBRARY_CURRENT": {kind: KindLib, language: LangCPP, yqlCurrent: true},
+		"YQL_LIBRARY_STABLE": shapeLibCPP, "YQL_LIBRARY_CURRENT": {kind: KindLib, language: LangCPP, alt: 1},
 	}),
 	tokDllJava.str():                        shapeTable(map[string]variantShape{"JNI_DLL": shapeLibCPP, "JAR_COMPILATION": shapeJava}),
 	tokDynamicLibrary.str():                 shapeTable(map[string]variantShape{"DLL_BIN": shapeBinCPP, "DLL_LIB": shapeLibCPP}),
@@ -92,13 +92,13 @@ func multimoduleOwner(stmt *ModuleStmt) STR {
 	return stmt.Name.str()
 }
 
-func multimoduleSub(owner STR, kind ModuleKind, language Language, yqlCurrent bool) STR {
+func multimoduleSub(owner STR, kind ModuleKind, language Language, alt uint8) STR {
 	var sub STR
 
 	best := -1
 
 	for name, shape := range multimoduleShapes[owner] {
-		if shape.language != language || shape.yqlCurrent != yqlCurrent {
+		if shape.language != language || shape.alt != alt {
 			continue
 		}
 
@@ -168,7 +168,7 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 		instance.Kind = KindLib
 
 		for _, current := range []bool{false, true} {
-			instance.YqlCurrent = current
+			instance.Alt = altOf(current)
 			instances = append(instances, instance)
 		}
 	}
@@ -190,7 +190,7 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 	}
 
 	for _, instance := range instances {
-		ctx.roots[ModuleInstance{Path: instance.Path, Kind: instance.Kind, Language: instance.Language, Platform: instance.Platform, YqlCurrent: instance.YqlCurrent}] = true
+		ctx.roots[ModuleInstance{Path: instance.Path, Kind: instance.Kind, Language: instance.Language, Platform: instance.Platform, Alt: instance.Alt}] = true
 		ctx.rootPaths[instance.Path] = true
 
 		result := genModule(ctx, instance)
@@ -214,9 +214,17 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 }
 
 type variantShape struct {
-	kind       ModuleKind
-	language   Language
-	yqlCurrent bool
+	kind     ModuleKind
+	language Language
+	alt      uint8
+}
+
+func altOf(second bool) uint8 {
+	if second {
+		return 1
+	}
+
+	return 0
 }
 
 func javaLibraryShapes() map[STR]variantShape {
@@ -233,7 +241,7 @@ func javaTestShapes(compilation string) map[STR]variantShape {
 
 func yqlUdfShapes() map[STR]variantShape {
 	return shapeTable(map[string]variantShape{
-		"YQL_UDF_SHARED": shapeBinCPP, "YQL_UDF_STATIC": shapeLibCPP, "YQL_UDF_STATIC_CURRENT": {kind: KindLib, language: LangCPP, yqlCurrent: true},
+		"YQL_UDF_SHARED": shapeBinCPP, "YQL_UDF_STATIC": shapeLibCPP, "YQL_UDF_STATIC_CURRENT": {kind: KindLib, language: LangCPP, alt: 1},
 	})
 }
 

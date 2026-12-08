@@ -278,7 +278,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 			owner := multimoduleOwner(v)
 			platform := jm.instance.Platform
 
-			d.confModule = platform.conf.module(owner, multimoduleSub(owner, jm.unit.sub, LangJava, false).string())
+			d.confModule = platform.conf.module(owner, multimoduleSub(owner, jm.unit.sub, LangJava, 0).string())
 			d.earlyDM = javaEarlyBodyArgs(jm, d, env)
 
 			platform.conf.initModule(env, d.confModule, &d.setVars)

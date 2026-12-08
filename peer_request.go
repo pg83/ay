@@ -35,7 +35,7 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		peer.Kind = ModuleKind(entry.resolved >> 8 & 31)
 		peer.Language = Language(entry.resolved >> 1 & 15)
 		peer.Demand = ModuleDemand(entry.resolved & variantDemandMask >> variantDemandShift)
-		peer.YqlCurrent = entry.resolved&(1<<13) != 0
+		peer.Alt = uint8(entry.resolved >> 13 & 1)
 
 		if entry.resolved&variantPIC != 0 {
 			peer.Platform = peer.Platform.pic()
@@ -228,7 +228,7 @@ func (ctx *GenCtx) selectPeerVariant(peer *ModuleInstance, request ModuleInstanc
 
 		candidate := *peer
 
-		candidate.Kind, candidate.Language, candidate.YqlCurrent = shape.kind, shape.language, shape.yqlCurrent
+		candidate.Kind, candidate.Language, candidate.Alt = shape.kind, shape.language, shape.alt
 		candidate = ctx.finishPeerInstance(candidate, request.Peer, declaration.Name)
 
 		result := genModule(ctx, candidate)

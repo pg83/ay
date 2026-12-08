@@ -1067,7 +1067,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	d.ifReplay = replay
 	d.pythonSQLite3 = true
 	d.needGoogleProtoPeerdirs = true
-	d.yqlCurrent = instance.YqlCurrent
+	d.yqlCurrent = instance.Alt != 0
 	initPythonImportMask(env, d)
 
 	entry := ctx.entryOf(d)
@@ -1705,7 +1705,7 @@ func pyModuleTypeUsesPython3(name TOK) bool {
 }
 
 func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData) string {
-	if sub := multimoduleSub(owner, kind, language, d.yqlCurrent); sub != 0 {
+	if sub := multimoduleSub(owner, kind, language, altOf(d.yqlCurrent)); sub != 0 {
 		return sub.string()
 	}
 

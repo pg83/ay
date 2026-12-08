@@ -7,5 +7,5 @@ func protoModuleTag(language Language, schema bool) STR {
 		owner = strProtoSchema
 	}
 
-	return multimoduleSub(owner, KindLib, language, false)
+	return multimoduleSub(owner, KindLib, language, 0)
 }

@@ -64,7 +64,7 @@ func selectedSandboxPythonTaskVariants(instance ModuleInstance, name TOK, d *Mod
 	var variants uint16
 
 	for _, sub := range sandboxPythonTaskInstances(instance, name) {
-		tag := multimoduleSub(name.str(), sub.Kind, sub.Language, false)
+		tag := multimoduleSub(name.str(), sub.Kind, sub.Language, 0)
 
 		if !moduleExcludesTag(d, tag) && !slices.Contains(excluded, tag.string()) {
 			variants |= sandboxPythonTaskVariantBit(sub)
@@ -122,7 +122,7 @@ func setupSandboxPythonTask(name TOK, modulePath string, kind ModuleKind, langua
 	}
 
 	d.multimodule = name
-	d.unit.HashTag = multimoduleSub(name.str(), kind, language, false)
+	d.unit.HashTag = multimoduleSub(name.str(), kind, language, 0)
 
 	if name == tokSandboxPy233Task && kind == KindLib && language != LangPy2 {
 		prefix := "libpy3"
