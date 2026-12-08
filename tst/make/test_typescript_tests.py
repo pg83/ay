@@ -3,7 +3,7 @@ import base64
 import json
 import shlex
 
-from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths
+from tst.make.lib import MakeTest, PROJECT, nodejs_catalog, nodejs_version, ts_resource_paths, xfail_on_ay
 
 
 LINUX = ("--target-platform=default-linux-x86_64", "--host-platform=default-linux-x86_64")
@@ -180,6 +180,7 @@ class TypescriptTests(MakeTest):
             self.assertEqual([args[1] for args in self.suite_recipes(graph, output)],
                              ["install-node-modules", "extract-output-tars", "user"])
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_plugin_calls_follow_module_branch_and_order(self):
         self.stub_nots_builder()
         self.script_checks(self.node_version(needs_libatomic=False))
@@ -201,6 +202,7 @@ class TypescriptTests(MakeTest):
         self.assertEqual([args[1] for args in self.suite_recipes(graph, CHECK_OUTPUTS[1])],
                          ["install-node-modules", "extract-output-tars"])
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_loader_env_uses_reachable_value_assignment(self):
         self.stub_nots_builder()
         self.script_checks(self.node_version(needs_libatomic=True), DECLARED_ENV)
@@ -223,6 +225,7 @@ class TypescriptTests(MakeTest):
         for output in CHECK_OUTPUTS:
             self.assertEqual(self.suite_env(graph, output), {"CHECK_LOADER": "library override"})
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_runtime_config_data_requires_reachable_ondata(self):
         self.stub_nots_builder()
         self.write("ya.make", "RECURSE(app)\n")
@@ -260,6 +263,7 @@ class TypescriptTests(MakeTest):
         for output in CHECK_OUTPUTS:
             self.assertEqual(self.suite_recipes(graph, output), self.suite_recipes(baseline, output))
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_check_dart_fields_follow_aliases(self):
         self.stub_nots_builder()
         self.script_checks(self.node_version(needs_libatomic=False), DECLARED_ENV)

@@ -40,6 +40,20 @@ var yamlFact = newFact("yaml", 1, func(_ string, data [][]byte, w *FactWriter) {
 	return YAMLDoc{value: value}
 })
 
+var yamlAnyFact = newFact("yaml-any", 1, func(_ string, data [][]byte, w *FactWriter) {
+	var v any
+
+	if !extractFailure(w, func() { throw(yaml.Unmarshal(concatChunks(data), &v)) }) {
+		encodeDoc(w, v)
+	}
+}, func(r *FactReader, _ string) YAMLAnyDoc {
+	if r.int() != 0 {
+		return YAMLAnyDoc{err: r.text()}
+	}
+
+	return YAMLAnyDoc{value: decodeDoc(r)}
+})
+
 var bundleFact = newFact("bundle", 1, func(_ string, data [][]byte, w *FactWriter) {
 	text := concatChunks(data)
 	_, jsonErr := readConfJSON(text)
@@ -87,46 +101,6 @@ var cfgVarsFact = newFact("cfg-vars", 1, func(_ string, data [][]byte, w *FactWr
 	}
 }, func(r *FactReader, _ string) []string {
 	return r.texts(r.strs())
-})
-
-var lockFact = newFact("pnpm-lock", 1, func(_ string, data [][]byte, w *FactWriter) {
-	text := concatChunks(data)
-	version, entries, ok := notsLockfileScan(text)
-
-	if extractFailure(w, func() {
-		if !ok {
-			version, entries = notsLockfileDecode(text)
-		}
-	}) {
-		return
-	}
-
-	w.text(version)
-	w.int(uint32(len(entries)))
-
-	for _, e := range entries {
-		w.text(e.name)
-		w.text(e.typ)
-		w.text(e.tarball)
-		w.text(e.integrity)
-		w.flag(e.requiresBuild)
-		w.flag(e.hasAddons)
-	}
-}, func(r *FactReader, _ string) LockDoc {
-	if r.int() != 0 {
-		return LockDoc{err: r.text()}
-	}
-
-	doc := LockDoc{version: r.text(), entries: make([]notsLockEntry, r.int())}
-
-	for i := range doc.entries {
-		e := &doc.entries[i]
-
-		e.name, e.typ, e.tarball, e.integrity = r.text(), r.text(), r.text(), r.text()
-		e.requiresBuild, e.hasAddons = r.int() != 0, r.int() != 0
-	}
-
-	return doc
 })
 
 var prebuildKeysFact = newFact("nots-prebuild", 1, func(_ string, data [][]byte, w *FactWriter) {
@@ -462,16 +436,15 @@ type YAMLDoc struct {
 	err   string
 }
 
+type YAMLAnyDoc struct {
+	value any
+	err   string
+}
+
 type ResourceBundleDoc struct {
 	jsonErr string
 	err     string
 	entries map[string]ResourceBundleEntry
-}
-
-type LockDoc struct {
-	version string
-	entries []notsLockEntry
-	err     string
 }
 
 type CanonDoc struct {

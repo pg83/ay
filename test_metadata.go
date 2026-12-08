@@ -170,7 +170,9 @@ func (t *TestMeta) expandValues(env Environment) string {
 	}
 
 	for i, value := range t.recipes {
-		t.recipes[i] = expandConfigMacroBody(value, env)
+		if strings.ContainsRune(value, '$') {
+			t.recipes[i] = substMacroDeeply(value, nil, env, nil, &substPolicy{keepModifiers: true, literal: rootVar})
+		}
 	}
 
 	return shlexSplitError(value)

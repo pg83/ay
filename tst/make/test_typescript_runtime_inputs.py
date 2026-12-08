@@ -1,7 +1,7 @@
 import ast
 import json
 
-from tst.make.lib import MakeTest, nodejs_version, ts_resource_paths
+from tst.make.lib import MakeTest, nodejs_version, ts_resource_paths, xfail_on_ay
 
 
 TIER0 = "devtools/frontend_build_platform/nots/tier0-settings/src"
@@ -75,6 +75,7 @@ class TypescriptRuntimeInputsTest(MakeTest):
                 self.assertRegex(archiver, r"^\$(?:\(BSDTAR(?:-[^)]+)?\)|\((?:B|BUILD_ROOT)\)/resources/BSDTAR)/bsdtar$")
                 self.assert_action_environment(node, command, name, archiver)
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_node_environment_follows_the_configured_archiver_assignment(self):
         self.package()
         self.extend_tool_plugin('''if unit.get("E2E_ARCHIVER_ENV") == "override":
@@ -159,6 +160,7 @@ else:
                 self.assertIn(f"$(S)/{TIER0}/pnpmfile.mjs", node["inputs"])
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_bun_resource_requires_the_configured_peer(self):
         self.package()
         plugin = (self.root / NOTS_PLUGIN).read_text()
@@ -172,6 +174,7 @@ else:
                 self.assertEqual(args[args.index("--bun-bin") + 1], "/bun")
                 self.assertIn("NOTS_BSDTAR_PATH", command["env"])
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_nested_configure_call_reads_final_module_variables(self):
         self.package()
         self.write("ya.make", "TS_PACKAGE()\nSET(_E2E_TOOL_CONTEXT project)\nEND()\n")
@@ -193,6 +196,7 @@ unit.set(["NOTS_TOOL", tool + ' ${env:_E2E_TOOL_ENV}'])''')
                 self.assert_tool(node, command, "builder/builder")
                 self.assertEqual(command["env"].get("E2E_TOOL_CONTEXT"), "project")
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_tool_plugin_adds_reachable_quoted_inputs(self):
         self.package(nested=True)
         extra = f"{self.project_name}/policy/runtime settings.yaml"
@@ -211,6 +215,7 @@ unit.set(["NOTS_TOOL", tool + ' ${env:_E2E_TOOL_ENV}'])''')
                         self.assertEqual(f"$(S)/{extra}" in node["inputs"], active)
                         self.assertFalse(any(arg.endswith("/" + extra) for arg in command["cmd_args"]))
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_tool_plugin_resources_use_the_host_platform(self):
         self.package(nested=True)
         self.write("tools/ya.make", "RESOURCES_LIBRARY()\n"

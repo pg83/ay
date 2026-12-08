@@ -119,8 +119,6 @@ type GeneratedFileSpec struct {
 	ModuleIncludedDeps *ModuleIncludedDeps
 	ModuleInputs       *ModuleInputInfo
 	CollectionPeers    *CollectionPeerInfo
-	Nots               *NotsPrepared
-	NotsInputs         []VFS
 	Sandbox            *SandboxRecipe
 	BuildInputs        []VFS
 	OnUse              *PendingEmit
@@ -278,8 +276,6 @@ func newCodegenRegistry(na *NodeArenas) *CodegenRegistry {
 		attributes: GeneratedFileAttributes{
 			gztProto:        newSparseMap[uint32, *GztProtoProducer](16),
 			collectionPeers: newSparseMap[uint32, *CollectionPeerInfo](64),
-			nots:            newSparseMap[uint32, *NotsPrepared](16),
-			notsInputs:      newSparseMap[uint32, []VFS](16),
 			sandbox:         newSparseMap[uint32, *SandboxRecipe](256),
 			fbsFlatc:        newSparseMap[uint32, *FbsFlatcRecipe](16),
 			fbsNative:       newSparseMap[uint32, *FbsNativeRecipe](16),

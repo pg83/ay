@@ -1567,18 +1567,10 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	d.notsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	d.pythonLint.bind(env)
 	d.finishResourcePeerPolicy()
-
-	if d.nots != nil {
-		report := func(msg string) {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
-		}
-
-		d.nots.finish(env, report)
-		d.nots.configureErrors(ctx, modulePath, d.moduleStmt, env, report)
-	}
 
 	d.unit.HashTag = env.str(envMODULE_TAG)
 	d.pyNamespacePython2 = env.is(envPYTHON2, strYes)
@@ -1834,6 +1826,8 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 		})
 
 		platform.conf.setGuard(env, macro, &d.setVars)
+	} else if d.runNotsPlugin(ctx, modulePath, kind, language, call, env, onWarn, platform) {
+		return
 	}
 
 	applyUnknownStmt(ctx.fs, modulePath, call, d, env, onWarn)
@@ -2281,6 +2275,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			continue
 		}
 
+		if d.nots != nil && d.moduleStmt != nil && !d.moduleEnded && !d.interpreting {
+			s = d.notsAliased(s, platform)
+		}
+
 		if d.moduleStmt != nil && !d.moduleEnded && !d.interpreting && !parseTimeStmt(s) && (d.discovering || d.deferStmt(ctx, modulePath, kind, language, s, env, onWarn, platform)) {
 			continue
 		}
@@ -2346,19 +2344,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if isNotsModule(v.Name) || v.Name == tokProtoLibrary && (language == LangTS || language == LangTSPrepare) {
-				d.nots = newNotsModule(v.Name, language, env)
-				d.nots.AutoProto = v.Name == tokProtoLibrary && !fs.isFilePathClean(modulePath+"/package.json")
-
-				if language != LangTSPrepare {
-					d.nots.Forbids = platform.conf.forbiddenMacros(v.Name.str())
-				}
-
-				switch v.Name {
-				case tokTsLibrary, tokTsPackage, tokTsTsc, tokTsVite, tokTsNext, tokTsRspack:
-					env.setString(envTsModName, v.Name.string())
-				case tokTsTestFor:
-					env.setString(envAllowRelForPath, "no")
-				}
+				d.nots = &NotsModule{Kind: v.Name}
 			}
 
 			if v.Name == tokProtoLibrary && language == LangTS {
@@ -2381,12 +2367,18 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			_, prjName := env.s.lookup(envREALPRJNAME)
 
+			if d.nots != nil && platform.conf.argsParser(d.confModule) == "Raw" {
+				env.setString(envModuleArgsRaw, strings.Join(anyStrs(v.Args), " "))
+			}
+
 			platform.conf.initModule(env, d.confModule, &d.setVars)
 			d.syncPythonVersion(env)
 
 			if _, conf := env.s.lookup(envREALPRJNAME); conf == prjName {
-				if arg := moduleRealPrjNameArg(v); arg != 0 {
+				if arg := moduleRealPrjNameArg(v); arg != 0 && (d.nots == nil || platform.conf.argsParser(d.confModule) != "Raw") {
 					env.setANY(envREALPRJNAME, arg)
+				} else if d.nots != nil {
+					env.setString(envREALPRJNAME, platform.conf.defaultName(d.confModule, modulePath))
 				} else {
 					env.setString(envREALPRJNAME, moduleDerivedPrjName(modulePath, d.unit))
 				}
@@ -2401,6 +2393,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			d.moduleBodyDirs(ctx, modulePath, kind, language, env, onWarn, platform)
+			d.notsModuleBody(ctx, modulePath, kind, language, env, onWarn, platform)
 
 			if isDllModuleType(d.unit.Type) {
 				env.setString(envMODULE_TAG, "DLL")
@@ -2723,10 +2716,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 				if !v.Implicit && pTok.str() == unittestForPeer(d.moduleStmt) {
 					d.unitTestPeerExplicit = true
-				}
-
-				if !v.Implicit && d.nots != nil && d.nots.Kind == tokProtoLibrary {
-					d.nots.ProtoPeers = append(d.nots.ProtoPeers, pTok)
 				}
 			}
 		case *SetStmt:
@@ -3174,6 +3163,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.lintersTop = linters
 			collectStmts(ctx, modulePath, kind, language, taken, env, d, onWarn, platform)
 		case *UnknownStmt:
+			if d.interpreting && d.runNotsPlugin(ctx, modulePath, kind, language, *v, env, onWarn, platform) {
+				continue
+			}
+
 			if v.Name == tokSubscriber {
 				for _, arg := range expandStmtTokens(v.Args, env) {
 					d.subscribers = append(d.subscribers, arg.str())
@@ -3708,18 +3701,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		return true
 	}
 
-	if d.nots != nil {
-		if forbid, ok := d.nots.Forbids[v.macroName()]; ok {
-			d.macroCalls = append(d.macroCalls, UnknownStmt{Name: tokInvalid, Raw: forbid, Args: v.Args, Line: v.Line})
-
-			return true
-		}
-
-		if applyNotsStmt(v, d.nots, env) {
-			return true
-		}
-	}
-
 	if d.docs != nil && d.docs.apply(v, modulePath, d) {
 		recordHandledMacro(v.Name, v.Args)
 
@@ -3824,8 +3805,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 	case tokGenerateYtRecord:
 		applyYtRecord(modulePath, v, d, env)
-	case tokRunJavascriptAfterBuildProcessInputs:
-		applyRunJavascriptAfterBuildProcessInputs(v.Args, env)
 	case tokGolaunchSrcs, tokGolaunchSrcdir, tokRuntimePeerdir, tokResourcePeerdir, tokGolaunchFunction, tokGolaunchOverride, tokNoGolaunchSrcs, tokGenerateGolaunchCallbacks, tokGolaunchCompositeComps:
 		applyMlaunchStmt(modulePath, v, env, d)
 	case tokGlob, tokLateGlob:

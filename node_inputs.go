@@ -14,6 +14,7 @@ var (
 type InputSpec struct {
 	roots          InputChunks
 	text           []VFS
+	tools          []VFS
 	root           VFS
 	existingSource VFS
 }

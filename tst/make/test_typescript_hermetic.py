@@ -2,7 +2,7 @@ import base64
 import json
 import shlex
 
-from tst.make.lib import MakeTest, nodejs_version
+from tst.make.lib import MakeTest, nodejs_version, xfail_on_ay
 
 
 LINUX = ("--host-platform=default-linux-x86_64", "--target-platform=default-linux-x86_64")
@@ -88,6 +88,7 @@ class TypescriptHermeticTest(MakeTest):
         self.assert_hermetic_actions(AUTOCHECK, hermetic=False, local_cli="no")
         self.assert_hermetic_check(AUTOCHECK, hermetic=False)
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_hermetic_predicate_is_evaluated_in_each_configured_sibling(self):
         declarations = "build/conf/ts/ts_library.conf"
         config = (self.root / declarations).read_text()

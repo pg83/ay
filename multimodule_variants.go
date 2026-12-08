@@ -29,6 +29,10 @@ var multimoduleShapes = map[STR]map[STR]variantShape{
 		"PROTO_DESCRIPTIONS_": {kind: KindLib, language: LangProtoDescriptions},
 	}),
 	tokFbsLibrary.str(): shapeTable(map[string]variantShape{"CPP_FBS": shapeLibCPP, "PY3_FBS": shapeLibPy, "GO_FBS": shapeLibGo, "JAVA_FBS": shapeJava}),
+	tokTsPackage.str():  notsShapes("BUILD"),
+	tokTsLibrary.str():  notsShapes("BUILD"),
+	tokTsProgram.str():  notsShapes("BUILD"),
+	tokTsTestFor.str():  notsShapes("TS_TEST_FOR"),
 	tokRosLibrary.str(): shapeTable(map[string]variantShape{
 		"CPP_ROS": shapeLibCPP, "PY3_CPP_ROS": {kind: KindLib, language: LangRosBindings}, "PY3_ROS": shapeLibPy, "GO_ROS": shapeLibGo,
 	}),
@@ -71,6 +75,10 @@ var multimoduleShapes = map[STR]map[STR]variantShape{
 }
 
 const defaultProtoVariants = 1<<LangCPP | 1<<LangJava | 1<<LangPy | 1<<LangGo | 1<<LangDescProto
+
+func notsShapes(build string) map[STR]variantShape {
+	return shapeTable(map[string]variantShape{build: shapeLibCPP, "TS_PREPARE_DEPS": {kind: KindLib, language: LangTSPrepare}})
+}
 
 func multimoduleOwner(stmt *ModuleStmt) STR {
 	if stmt == nil {

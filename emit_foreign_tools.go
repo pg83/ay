@@ -373,7 +373,7 @@ func (ctx *GenCtx) toolFor(p *Platform, path ARG) *ModuleEmitResult {
 	host := ctx.toolResult(path)
 	suffix := p.programSuffix()
 
-	if !host.isPROGRAM || suffix == ctx.host.programSuffix() {
+	if !host.isPROGRAM || host.fixedName || suffix == ctx.host.programSuffix() {
 		return host
 	}
 

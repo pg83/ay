@@ -162,6 +162,12 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
 }
 
+func (b *ArchiveBackend) isLink(rel string) bool {
+	i := b.lookupRel(rel)
+
+	return i >= 0 && b.tree.mode(i)&indexedModeLink != 0
+}
+
 func (b *ArchiveBackend) testPathReadError(rel string) error {
 	if err, cached := b.testReadErrors[rel]; cached {
 		return err

@@ -816,25 +816,33 @@ type pyJSONScanner struct {
 }
 
 func pyJSONDecodeError(data []byte) string {
+	if text := pyJSONDecodeText(data); text != "" {
+		return "JSONDecodeError(" + pyRepr(text) + ")"
+	}
+
+	return ""
+}
+
+func pyJSONDecodeText(data []byte) string {
 	p := &pyJSONScanner{s: []rune(string(data))}
 
 	if len(p.s) > 0 && p.s[0] == '\ufeff' {
-		return p.repr("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
+		return p.text("Unexpected UTF-8 BOM (decode using utf-8-sig)", 0)
 	}
 
 	end, ok := p.value(p.ws(0))
 
 	switch {
 	case !ok:
-		return p.repr(p.msg, p.pos)
+		return p.text(p.msg, p.pos)
 	case p.ws(end) != len(p.s):
-		return p.repr("Extra data", p.ws(end))
+		return p.text("Extra data", p.ws(end))
 	}
 
 	return ""
 }
 
-func (p *pyJSONScanner) repr(msg string, pos int) string {
+func (p *pyJSONScanner) text(msg string, pos int) string {
 	line, col := 1, pos+1
 
 	for i, r := range p.s[:pos] {
@@ -843,7 +851,7 @@ func (p *pyJSONScanner) repr(msg string, pos int) string {
 		}
 	}
 
-	return "JSONDecodeError(" + pyRepr(fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)) + ")"
+	return fmt.Sprintf("%s: line %d column %d (char %d)", msg, line, col, pos)
 }
 
 func (p *pyJSONScanner) fail(msg string, pos int) (int, bool) {
@@ -1544,94 +1552,6 @@ func utilUint32(v string) bool {
 
 func tsConfErrorMessage(args []string) string {
 	return tsColors.Replace(strings.ReplaceAll(strings.Join(args, " "), "\\n", "\n"))
-}
-
-func (c *NotsModule) configureErrors(ctx *GenCtx, modulePath string, decl *ModuleStmt, env Environment, report func(string)) {
-	if c.OutputPrefixInvalid {
-		report("TS_OUTPUT_PREFIX accepts at most one path")
-	}
-
-	switch c.Kind {
-	case tokTsLibrary, tokTsPackage:
-		c.libraryConfigureErrors(ctx, modulePath, env, report)
-	case tokTsTestFor:
-		if len(c.Checks) == 0 && env.string(envCppAnalysisMode) != "yes" {
-			report(tsRed + "Missing test script" + tsReset + " \n" + tsCyan + "TS_TEST_FOR" + tsReset + " requires to use at least one " + tsCyan + "TS_TEST" + tsReset + " macro \nhttps://docs.yandex-team.ru/frontend-in-arcadia/references/TS_TEST_FOR")
-		}
-	}
-
-	if decl == nil || c.Kind != tokTsTestFor {
-		return
-	}
-
-	relative, target := false, ""
-
-	for _, arg := range decl.Args {
-		if arg == kwRELATIVE.any() {
-			relative = true
-		} else {
-			target = arg.string()
-		}
-	}
-
-	switch {
-	case target == "." || target == "./":
-		report("Tests should be for parent module but got path '" + target + "'")
-	case relative && env.string(envAllowRelForPath) == "no":
-		report("TS_TEST_FOR does not support RELATIVE path.\nUpdate your module to " + tsCyan + "TS_TEST_FOR(" + path.Clean(modulePath+"/"+target) + ")" + tsReset + "\nSee more details in https://st.yandex-team.ru/FBP-3073")
-	case !relative && strings.HasPrefix(target, "."):
-		report("You are using a relative path for a module. You have to add RELATIVE key, like (RELATIVE " + target + ")")
-	}
-}
-
-func (c *NotsModule) libraryConfigureErrors(ctx *GenCtx, modulePath string, env Environment, report func(string)) {
-	pkg := c.Kind == tokTsPackage
-
-	if c.BuildScript == "" && !pkg {
-		report("Module build script is required but not set.\nUse macro " + tsCyan + "TS_BUILD_SCRIPT(nots:build)" + tsReset + " to set it up.")
-
-		return
-	}
-
-	normalize := func(p string) string { return strings.Trim(strings.TrimPrefix(p, "./"), "/") }
-
-	var outputs []string
-
-	for _, output := range c.Outputs {
-		outputs = append(outputs, normalize(output))
-	}
-
-	if len(outputs) == 0 {
-		if !pkg {
-			report("Module outputs are required but not set.\nUse macro " + tsCyan + "TS_BUILD_OUTPUTS(build)" + tsReset + " to set it up.")
-		}
-
-		return
-	}
-
-	parsed := ctx.parsers.parsedJSONID(internStr(joinRel(modulePath, "package.json")))
-	pj, _ := parsed.Value.(map[string]any)
-	declared, _ := pj["files"].([]any)
-
-	var files, missing []string
-
-	for _, file := range declared {
-		if name, ok := file.(string); ok {
-			files = append(files, normalize(name))
-		}
-	}
-
-	for _, output := range outputs {
-		if !slices.ContainsFunc(files, func(file string) bool {
-			return file == output || strings.HasPrefix(file, output+"/") || strings.HasPrefix(output, file+"/")
-		}) {
-			missing = append(missing, output)
-		}
-	}
-
-	if len(missing) > 0 && env.string(envTsLegacyFacade) != "yes" {
-		report("Directories from " + tsCyan + "TS_BUILD_OUTPUTS()" + tsReset + " are expected to be listed in " + tsCyan + "package.json#files" + tsReset + ".\nFollowing directories are missing in " + tsCyan + "package.json#files" + tsReset + ": " + tsRed + strings.Join(missing, ", ") + tsReset)
-	}
 }
 
 func dropAbsoluteSources(sources []ANY, modulePath string, onWarn func(Warn)) []ANY {

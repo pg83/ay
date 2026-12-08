@@ -87,6 +87,12 @@ func (b *DirBackend) pathExists(rel string) bool {
 	return err == nil
 }
 
+func (b *DirBackend) isLink(rel string) bool {
+	info, err := os.Lstat(filepath.Join(b.fs.srcRoot, rel))
+
+	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
 func (b *DirBackend) confRoot() string {
 	return b.fs.srcRoot
 }

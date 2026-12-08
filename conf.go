@@ -3,10 +3,10 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"github.com/zeebo/xxh3"
+	"path"
 	"slices"
 	"strings"
-
-	"github.com/zeebo/xxh3"
 )
 
 const (
@@ -102,6 +102,9 @@ type ConfFile struct {
 	selfPeer map[STR][]string
 	tagOff   map[STR]bool
 	cmd      map[STR]string
+	epilogue map[STR]string
+	parsers  map[STR]string
+	namers   map[STR]string
 	aliases  map[STR]map[STR]STR
 	limits   map[STR]*confMacroLimits
 
@@ -284,6 +287,36 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				}
 
 				conf.cmd[internStr(top.guard)] = strings.TrimSpace(property)
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".EPILOGUE="); ok && top.block == "module" && !top.skipped {
+				if conf.epilogue == nil {
+					conf.epilogue = map[STR]string{}
+				}
+
+				conf.epilogue[internStr(top.guard)] = strings.TrimSpace(property)
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".ARGS_PARSER="); ok && top.block == "module" && !top.skipped {
+				if conf.parsers == nil {
+					conf.parsers = map[STR]string{}
+				}
+
+				conf.parsers[internStr(top.guard)] = strings.TrimSpace(property)
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".DEFAULT_NAME_GENERATOR="); ok && top.block == "module" && !top.skipped {
+				if conf.namers == nil {
+					conf.namers = map[STR]string{}
+				}
+
+				conf.namers[internStr(top.guard)] = strings.TrimSpace(property)
 
 				continue
 			}
@@ -978,6 +1011,9 @@ type confModule struct {
 	selfPeers     []STR
 	tagOff        bool
 	cmd           string
+	epilogue      STR
+	argsParser    string
+	nameGenerator string
 	stmts         []ConfMacroCall
 	stmtsDone     bool
 	aliases       map[STR]STR
@@ -1016,6 +1052,7 @@ type ConfAssignment struct {
 
 type confProgram struct {
 	stmts       []ConfStmtRef
+	files       []*ConfFile
 	macros      map[STR]*ConfMacro
 	inits       map[STR]*ConfMacro
 	commands    map[string]*confCommand
@@ -1035,6 +1072,7 @@ type confTables struct {
 	macros      map[STR]*ConfMacro
 	inits       map[STR]*ConfMacro
 	source      []ConfStmtRef
+	files       []*ConfFile
 	byVariable  DenseMap[ENV, []ENV]
 	byTarget    DenseMap[ENV, []ConfStmtRef]
 	targetReads DenseMap[ENV, []ENV]
@@ -1071,12 +1109,12 @@ func (s *ConfState) tablesFor(program *confProgram) *confTables {
 	stmts := program.stmts
 
 	for _, t := range s.tables {
-		if t.matches(stmts) {
+		if t.matches(stmts) && slices.Equal(t.files, program.files) {
 			return t
 		}
 	}
 
-	t := &confTables{state: s, macros: program.macros, inits: program.inits, lintersOK: program.lintersOK}
+	t := &confTables{state: s, macros: program.macros, inits: program.inits, lintersOK: program.lintersOK, files: program.files}
 
 	for _, r := range stmts {
 		if confTableInput(r) {
@@ -1144,6 +1182,12 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 
 		p.stmts = append(p.stmts, imported.stmts...)
 
+		for _, file := range imported.files {
+			if !slices.Contains(p.files, file) {
+				p.files = append(p.files, file)
+			}
+		}
+
 		for name, macro := range imported.macros {
 			if previous, ok := p.macros[name]; !ok || previous != nil {
 				p.macros[name] = macro
@@ -1163,6 +1207,10 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		for name := range imported.lintersOK {
 			p.lintersOK[name] = true
 		}
+	}
+
+	if len(f.modules) != 0 || len(f.variants) != 0 || len(f.calls) != 0 {
+		p.files = append(p.files, f)
 	}
 
 	p.markDirBodies()
@@ -1272,6 +1320,9 @@ func (t *confTables) build() {
 	selfPeers := map[STR][]string{}
 	tagOff := map[STR]bool{}
 	commands := map[STR]string{}
+	epilogues := map[STR]string{}
+	parsers := map[STR]string{}
+	namers := map[STR]string{}
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
 
@@ -1284,69 +1335,87 @@ func (t *confTables) build() {
 
 	conditionalCount := 0
 
-	for _, r := range t.source {
-		if !seen[r.file] {
-			for name, parent := range r.file.modules {
-				module := &confModule{index: t.moduleCount, parent: internStr(parent), variable: internEnvSTR(internV("env", name))}
-
-				t.moduleCount++
-				t.modules.put(internStr(name), module)
-			}
-
-			for owner, own := range r.file.variants {
-				all, known := variants[owner]
-
-				if !known {
-					owners = append(owners, owner)
-				}
-
-				for _, variant := range own {
-					if !slices.Contains(all, variant) {
-						all = append(all, variant)
-					}
-				}
-
-				variants[owner] = all
-
-				ids := make([]ConfVariant, len(all))
-
-				for i, variant := range all {
-					ids[i] = ConfVariant{name: internStr(variant), value: variant}
-				}
-
-				t.variants.put(internStr(owner), ids)
-			}
-
-			for guard, names := range r.file.calls {
-				calls[guard] = names
-			}
-
-			for guard, calls := range r.file.body {
-				body[guard] = calls
-			}
-
-			for guard, tags := range r.file.selfPeer {
-				selfPeers[guard] = tags
-			}
-
-			for guard, off := range r.file.tagOff {
-				tagOff[guard] = off
-			}
-
-			for guard, cmd := range r.file.cmd {
-				commands[guard] = cmd
-			}
-
-			for guard, pairs := range r.file.aliases {
-				aliases[guard] = pairs
-			}
-
-			for guard, own := range r.file.limits {
-				limits[guard] = own
-			}
-
-			seen[r.file] = true
+	register := func(f *ConfFile) {
+		if seen[f] {
+			return
 		}
+
+		seen[f] = true
+
+		for name, parent := range f.modules {
+			module := &confModule{index: t.moduleCount, parent: internStr(parent), variable: internEnvSTR(internV("env", name))}
+
+			t.moduleCount++
+			t.modules.put(internStr(name), module)
+		}
+
+		for owner, own := range f.variants {
+			all, known := variants[owner]
+
+			if !known {
+				owners = append(owners, owner)
+			}
+
+			for _, variant := range own {
+				if !slices.Contains(all, variant) {
+					all = append(all, variant)
+				}
+			}
+
+			variants[owner] = all
+
+			ids := make([]ConfVariant, len(all))
+
+			for i, variant := range all {
+				ids[i] = ConfVariant{name: internStr(variant), value: variant}
+			}
+
+			t.variants.put(internStr(owner), ids)
+		}
+
+		for guard, names := range f.calls {
+			calls[guard] = names
+		}
+
+		for guard, calls := range f.body {
+			body[guard] = calls
+		}
+
+		for guard, tags := range f.selfPeer {
+			selfPeers[guard] = tags
+		}
+
+		for guard, off := range f.tagOff {
+			tagOff[guard] = off
+		}
+
+		for guard, cmd := range f.cmd {
+			commands[guard] = cmd
+		}
+
+		for guard, epilogue := range f.epilogue {
+			epilogues[guard] = epilogue
+		}
+
+		for guard, parser := range f.parsers {
+			parsers[guard] = parser
+		}
+
+		for guard, namer := range f.namers {
+			namers[guard] = namer
+		}
+
+		for guard, pairs := range f.aliases {
+			aliases[guard] = pairs
+		}
+
+		for guard, own := range f.limits {
+			limits[guard] = own
+		}
+	}
+
+	for _, r := range t.source {
+		register(r.file)
 
 		if r.stmt.branch == 0 {
 			continue
@@ -1362,6 +1431,10 @@ func (t *confTables) build() {
 		r.file.condVars(r.stmt.branch, func(variable ENV) {
 			dependencies = append(dependencies, confDependency{variable, target})
 		})
+	}
+
+	for _, f := range t.files {
+		register(f)
 	}
 
 	names := make([]ENV, 0, len(counts.vals.s))
@@ -1467,6 +1540,13 @@ func (t *confTables) build() {
 		if module != nil {
 			module.calls = calls[module.variable.str()]
 			module.cmd = commands[module.variable.str()]
+
+			if epilogue := epilogues[module.variable.str()]; epilogue != "" {
+				module.epilogue = internStr(epilogue)
+			}
+
+			module.argsParser = parsers[module.variable.str()]
+			module.nameGenerator = namers[module.variable.str()]
 			module.body = body[module.variable.str()]
 			module.aliases = aliases[module.variable.str()]
 			module.own = limits[module.variable.str()]
@@ -2455,6 +2535,62 @@ func (c *Conf) moduleAlias(module *confModule, name STR) STR {
 	return name
 }
 
+func (c *Conf) setsVariable(module *confModule, variable ENV) bool {
+	if module == nil {
+		return false
+	}
+
+	for _, step := range c.tables.plan(module).steps {
+		if step.variable == variable {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (c *Conf) argsParser(module *confModule) string {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if module.argsParser != "" {
+			return module.argsParser
+		}
+	}
+
+	return ""
+}
+
+func (c *Conf) defaultName(module *confModule, dir string) string {
+	generator := "ThreeDirNames"
+
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if module.nameGenerator != "" {
+			generator = module.nameGenerator
+
+			break
+		}
+	}
+
+	depth := 0
+
+	switch generator {
+	case "DirName":
+	case "TwoDirNames":
+		depth = 1
+	case "ThreeDirNames":
+		depth = 2
+	default:
+		throwFmt("conf: the name generator %s is not modelled", generator)
+	}
+
+	name := path.Base(dir)
+
+	for parent := path.Dir(dir); parent != "." && depth > 0; parent, depth = path.Dir(parent), depth-1 {
+		name = path.Base(parent) + "-" + name
+	}
+
+	return name
+}
+
 func (c *Conf) bodyCalls(module *confModule) []ConfMacroCall {
 	if module.stmtsDone {
 		return module.stmts
@@ -3255,6 +3391,10 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 
 func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, handled bool, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	macro := platform.conf.alias(v.Raw)
+
+	if macro == nil && !handled && d.runNotsPlugin(ctx, modulePath, kind, language, v, env, onWarn, platform) {
+		return
+	}
 
 	switch {
 	case macro != nil:

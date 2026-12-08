@@ -5,8 +5,6 @@ type GeneratedFileAttributes struct {
 	moduleIncludedDeps DenseMap[uint32, *ModuleIncludedDeps]
 	moduleInputs       DenseMap[uint32, *ModuleInputInfo]
 	collectionPeers    SparseMap[uint32, *CollectionPeerInfo]
-	nots               SparseMap[uint32, *NotsPrepared]
-	notsInputs         SparseMap[uint32, []VFS]
 	sandbox            SparseMap[uint32, *SandboxRecipe]
 	scoped             DenseMap[uint32, *ScopedCommand]
 	parsedIncludes     DenseMap[uint32, ParsedIncludeSet]
@@ -34,18 +32,6 @@ func (info *GeneratedFileInfo) moduleInputs() *ModuleInputInfo {
 
 func (info *GeneratedFileInfo) collectionPeers() *CollectionPeerInfo {
 	value, _ := info.attributes.collectionPeers.get(info.id)
-
-	return value
-}
-
-func (info *GeneratedFileInfo) nots() *NotsPrepared {
-	value, _ := info.attributes.nots.get(info.id)
-
-	return value
-}
-
-func (info *GeneratedFileInfo) notsInputs() []VFS {
-	value, _ := info.attributes.notsInputs.get(info.id)
 
 	return value
 }
@@ -128,14 +114,6 @@ func (r *CodegenRegistry) store(dst *GeneratedFileInfo, spec GeneratedFileSpec) 
 		r.attributes.collectionPeers.put(dst.id, spec.CollectionPeers)
 	}
 
-	if spec.Nots != nil {
-		r.attributes.nots.put(dst.id, spec.Nots)
-	}
-
-	if spec.NotsInputs != nil {
-		r.attributes.notsInputs.put(dst.id, spec.NotsInputs)
-	}
-
 	if spec.Sandbox != nil {
 		r.attributes.sandbox.put(dst.id, spec.Sandbox)
 	}
@@ -167,8 +145,6 @@ func (info *GeneratedFileInfo) specification() GeneratedFileSpec {
 		ModuleIncludedDeps:  info.moduleIncludedDeps(),
 		ModuleInputs:        info.moduleInputs(),
 		CollectionPeers:     info.collectionPeers(),
-		Nots:                info.nots(),
-		NotsInputs:          info.notsInputs(),
 		Sandbox:             info.sandbox(),
 		BuildInputs:         info.buildInputs(),
 		OnUse:               info.onUse(),

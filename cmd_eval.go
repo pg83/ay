@@ -77,6 +77,9 @@ type CmdEval struct {
 	inputDir  string
 	buildDir  string
 	resources []STR
+	uris      []STR
+	peers     []VFS
+	syntactic int
 	kv        KV
 	kvExts    []KVExt
 }
@@ -187,11 +190,14 @@ func (e *EmitContext) genModuleCommand() *ModuleEmitResult {
 
 	targets := [1]ANY{target.any()}
 
+	ev.peers = concat(closure.archivePaths, closure.sbomPaths)
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
 	ev.render(ctx.cmdFragment(internStr(text)).script)
 
 	ref := ev.emitNode(e, target)
-	result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name, isPROGRAM: true, LDRef: ref, LDPath: &target, ResourceGlobalClosure: closure.resourceGlobals}
+
+	result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name, isPROGRAM: true, LDRef: ref, LDPath: &target, ResourceGlobalClosure: closure.resourceGlobals,
+		PeerSbomClosureRefs: closure.sbomRefs, PeerSbomClosurePaths: closure.sbomPaths, fixedName: instance.Platform.conf.setsVariable(d.confModule, envMODULE_SUFFIX)}
 
 	ctx.memoPut(instance, result)
 
@@ -220,7 +226,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.vars = Environment{s: host.cmdVars(), resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
-	ev.resources, ev.kvExts, ev.reqs = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0]
+	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil
 	ev.kv = KV{}
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
@@ -290,6 +296,8 @@ func (ev *CmdEval) local(name STR) ([]ANY, bool) {
 func (ev *CmdEval) termWords(t CmdTerm, out []ANY) []ANY {
 	switch t.kind {
 	case cmdTermText:
+		ev.syntactic++
+
 		return append(out, t.text)
 	case cmdTermVar:
 		return ev.varWords(t, out)
@@ -446,6 +454,8 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	}
 
 	if values, ok := ev.local(t.name); ok {
+		ev.syntactic++
+
 		return append(out, values...)
 	}
 
@@ -454,8 +464,11 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 	switch kind {
 	case envAbsent:
+		ev.syntactic++
+
 		return out
 	case envVFS:
+		ev.syntactic++
 		ev.vars.recordResourceUse(id)
 
 		return append(out, VFS(uint32(value)).any())
@@ -507,6 +520,8 @@ func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
 		return ev.termWords(arg[0], out)
 	}
 
+	ev.syntactic++
+
 	var buf [128]byte
 
 	text := buf[:0]
@@ -524,7 +539,7 @@ func (ev *CmdEval) renderArg(arg CmdArg, out []ANY) []ANY {
 		out = out[:mark]
 	}
 
-	if s := bytesString(text); vfsHasPrefix(s) {
+	if s := bytesString(text); vfsHasPrefix(s) && len(s) > vfsPrefixLen {
 		return append(out, intern(s).any())
 	}
 
@@ -552,6 +567,10 @@ func (ev *CmdEval) modText(arg CmdArg) string {
 }
 
 func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
+	if len(x.mods) != 0 {
+		ev.syntactic++
+	}
+
 	mark := len(out)
 
 	out = ev.termWords(x.body, out)
@@ -719,6 +738,15 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 		out = out[:mark+len(kept)]
 	case cmdFnHide:
+		out = out[:mark]
+	case cmdFnQuo, cmdFnQuoteEach:
+	case cmdFnResourceURI:
+		if w, ok := ev.single(mod.fn, words); ok {
+			if uri := internStr(ev.writerText(w)); !slices.Contains(ev.uris, uri) {
+				ev.uris = append(ev.uris, uri)
+			}
+		}
+
 		out = out[:mark]
 	case cmdFnKeyValue:
 		ev.setKV(words)
@@ -924,7 +952,23 @@ func (ev *CmdEval) inputPath(w ANY) VFS {
 		throwFmt("%s: Unexpected empty path", ev.name.string())
 	}
 
+	if path := cmdTypedPath(w.string()); path != 0 {
+		return path
+	}
+
 	return ev.host.cmdInput(w)
+}
+
+func cmdTypedPath(text string) VFS {
+	if rel, ok := strings.CutPrefix(text, "$S/"); ok {
+		return internClean("$(S)/" + rel)
+	}
+
+	if rel, ok := strings.CutPrefix(text, "$B/"); ok {
+		return internClean("$(B)/" + rel)
+	}
+
+	return 0
 }
 
 func (ev *CmdEval) addInput(input CmdInput) {
@@ -952,6 +996,10 @@ func (ev *CmdEval) outputPath(o CmdOutput) VFS {
 
 	if name == "" {
 		throwFmt("%s: Unexpected empty path", ev.name.string())
+	}
+
+	if path := cmdTypedPath(name); path != 0 {
+		return build(path.relString())
 	}
 
 	if strings.ContainsRune(name, '$') {
@@ -1212,26 +1260,127 @@ func breakQuotedExec(s, delim string, allSpace bool, topQuote byte) (string, byt
 }
 
 func (ev *CmdEval) render(script CmdScript) {
+	for _, command := range script {
+		if len(command) == 1 && len(command[0]) == 1 && ev.inlineScript(command[0][0]) {
+			continue
+		}
+
+		ev.renderCommand(command)
+	}
+}
+
+func (ev *CmdEval) inlineScript(t CmdTerm) bool {
+	switch t.kind {
+	case cmdTermXfm:
+		return len(t.xfm.mods) == 0 && t.xfm.body.kind == cmdTermVar && ev.inlineScript(t.xfm.body)
+	case cmdTermVar:
+		for s := ev.scope; s >= 0; s = ev.scopes[s].base {
+			for i := range ev.scopes[s].params {
+				if ev.scopes[s].params[i].name == t.name {
+					return false
+				}
+			}
+		}
+
+		if _, ok := ev.local(t.name); ok {
+			return false
+		}
+
+		id := t.env
+		kind, value := ev.vars.s.lookup(id)
+
+		if kind == envAbsent || kind == envVFS {
+			return false
+		}
+
+		ev.vars.recordResourceUse(id)
+
+		if kind != envStr {
+			value = internStr(ev.vars.string(id))
+		}
+
+		if value == 0 || value == strEmpty {
+			return true
+		}
+
+		if slices.Contains(ev.expanding, id) {
+			ev.unsupported("variable $" + t.name.string() + " that refers to itself")
+		}
+
+		ev.expanding = append(ev.expanding, id)
+		ev.render(ev.ctx.cmdFragment(value).script)
+		ev.expanding = ev.expanding[:len(ev.expanding)-1]
+
+		return true
+	case cmdTermCall:
+		call := t.call
+
+		if call.name == kwIF {
+			scope := ev.bindCall(call, &cmdIfSignature)
+			cond := scope.params[2].args
+
+			if len(cond) != 1 || len(cond[0]) != 1 {
+				throwFmt("%s: Bad condition shape", ev.name.string())
+			}
+
+			branch := scope.params[0].args
+
+			if !ev.condition(cond[0][0]) {
+				branch = scope.params[1].args
+			}
+
+			ev.render(CmdScript{branch})
+
+			return true
+		}
+
+		program := ev.instance.Platform.conf.program
+		command := program.commands[call.name.string()]
+		macro := program.macros[call.name]
+
+		if command == nil || macro == nil {
+			return false
+		}
+
+		ev.scopes = append(ev.scopes, ev.bindCall(call, &macro.sig))
+
+		saved := ev.scope
+
+		ev.scope = len(ev.scopes) - 1
+		ev.render(command.template().script)
+		ev.scope = saved
+		ev.scopes = ev.scopes[:len(ev.scopes)-1]
+
+		return true
+	}
+
+	return false
+}
+
+func (ev *CmdEval) renderCommand(command CmdCommand) {
 	na := ev.ctx.na
 
-	for _, command := range script {
-		ev.args = ev.args[:0]
-		ev.cmdEnv, ev.envDone = append(ev.cmdEnv[:0], envVarsVCS...), false
-		ev.cwd, ev.stdout = 0, 0
-		ev.resources = ev.resources[:0]
+	ev.args = ev.args[:0]
+	ev.cmdEnv, ev.envDone = append(ev.cmdEnv[:0], envVarsVCS...), false
+	ev.cwd, ev.stdout = 0, 0
+	ev.resources = ev.resources[:0]
+	ev.syntactic = 0
 
-		for _, arg := range command {
-			ev.args = ev.renderArg(arg, ev.args)
-		}
-
-		cmd := Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.cmdEnv...), Cwd: ev.cwd, Stdout: ev.stdout}
-
-		if len(ev.resources) > 0 {
-			cmd.Resources = na.strs.list(ev.resources...)
-		}
-
-		ev.cmds = append(ev.cmds, cmd)
+	for _, arg := range command {
+		ev.args = ev.renderArg(arg, ev.args)
 	}
+
+	if ev.syntactic == 0 {
+		return
+	}
+
+	cmd := Cmd{CmdArgs: na.chunkList(na.anyList(ev.args...)), Env: na.envList(ev.cmdEnv...), Cwd: ev.cwd, Stdout: ev.stdout}
+
+	if len(ev.resources) > 0 {
+		cmd.Resources = na.strs.list(ev.resources...)
+	}
+
+	ev.cmds = append(ev.cmds, cmd)
 }
 
 func (ev *CmdEval) emit(e *EmitContext) {
@@ -1241,8 +1390,8 @@ func (ev *CmdEval) emit(e *EmitContext) {
 func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	na := e.ctx.na
 
-	if len(ev.cmds) != 1 {
-		ev.unsupported("a script of several commands")
+	if len(ev.cmds) == 0 {
+		ev.unsupported("a script without commands")
 	}
 
 	var refs []NodeRef
@@ -1258,12 +1407,17 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 			throwFmt("%s: no producer for %s", ev.name.string(), input.path.string())
 		}
 
-		if !input.text && e.ctx.parsers.registry.scansIncludes(input.path.relString()) {
-			ev.unsupported("an input whose includes are scanned")
-		}
-
 		sources = append(sources, input.path)
-		text = append(text, input.path)
+
+		if input.text {
+			text = append(text, input.path)
+		}
+	}
+
+	for _, peer := range ev.peers {
+		if !slices.Contains(sources, peer) {
+			sources = append(sources, peer)
+		}
 	}
 
 	outputs := na.vfs.alloc(len(ev.outputs) + 1)[:0]
@@ -1285,20 +1439,44 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	na.vfs.commit(len(outputs))
 
 	toolRefs := na.refList(refs...)
-	cmd := ev.cmds[0]
+	env := ev.cmds[0].Env
+
+	if len(ev.cmds) > 1 {
+		joined := append(EnvVars(nil), env...)
+
+		for _, cmd := range ev.cmds[1:] {
+			for _, v := range cmd.Env {
+				if i := slices.IndexFunc(joined, func(known EnvVar) bool { return known.Name == v.Name }); i >= 0 {
+					joined[i].Value = v.Value
+				} else {
+					joined = append(joined, v)
+				}
+			}
+		}
+
+		env = na.envList(joined...)
+	}
 
 	node := NodeSpec{Node: Node{Platform: e.instance.Platform,
-		Cmds: na.cmdList(cmd), Env: cmd.Env,
+		Cmds: na.cmdList(ev.cmds...), Env: env,
 		Inputs:         na.rootInputList(na.vfsList(binaries...), appendRootInputRuns(nil, sources)...),
 		Outputs:        outputs[:len(outputs):len(outputs)],
 		KV:             e.ctx.sharedKV(ev.kv),
-		ForeignDepRefs: toolRefs}, input: InputSpec{text: text},
+		ForeignDepRefs: toolRefs}, input: InputSpec{text: text, tools: binaries},
 	}
 
 	node.Requirements = ev.requirements()
 
 	if len(ev.kvExts) > 0 {
 		node.Extra = nodeExtraKVExts(append([]KVExt(nil), ev.kvExts...))
+	}
+
+	if len(ev.uris) > 0 {
+		if node.Extra == nil {
+			node.Extra = &NodeExtra{}
+		}
+
+		node.Extra.ResourceURIs = append([]STR(nil), ev.uris...)
 	}
 
 	ref := e.emitNode(node)
@@ -1358,17 +1536,20 @@ func (ev *CmdEval) requirements() *Requirements {
 
 	for name, value := range entries {
 		switch name {
-		case "cpu", "ram":
+		case "cpu", "ram", "ram_disk":
 			n, err := strconv.ParseFloat(value, 64)
 
 			if err != nil {
 				throwFmt("%s: bad requirement %s:%s", ev.name.string(), name, value)
 			}
 
-			if name == "cpu" {
+			switch name {
+			case "cpu":
 				req.CPU = n
-			} else {
+			case "ram":
 				req.RAM = n
+			default:
+				req.HasRAMDisk, req.RAMDisk = true, n
 			}
 		case "network":
 			switch value {

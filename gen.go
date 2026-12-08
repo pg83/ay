@@ -160,6 +160,7 @@ type ModuleEmitResult struct {
 	InducedDeps                     ParsedIncludeSet
 	ModuleStmtName                  TOK
 	persisted                       bool
+	fixedName                       bool
 	DescClosure                     []DescProtoPeer
 	ResourceGlobalClosure           []ResourceDecl
 	privateResourceGlobals          []ResourceDecl

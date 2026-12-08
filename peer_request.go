@@ -109,7 +109,7 @@ func makePeerRequest(d *ModuleData) PeerRequest {
 }
 
 func consumerPeerTags(d *ModuleData, env Environment) STR {
-	if d.confModule == nil || d.nots != nil {
+	if d.confModule == nil {
 		return 0
 	}
 

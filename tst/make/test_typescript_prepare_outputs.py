@@ -1,7 +1,7 @@
 import json
 import re
 
-from tst.make.lib import MakeTest, nodejs_version
+from tst.make.lib import MakeTest, nodejs_version, xfail_on_ay
 from tst.make.test_nots_versions import INTEGRITY, REGISTRY
 
 
@@ -172,6 +172,7 @@ class TypescriptPrepareOutputsTest(MakeTest):
                                            "__tarballs__/left-pad/-/left-pad-1.3.0.tgz", "inventory.receipt"))
         self.assert_outputs(graph, "control", (*base, "inventory.receipt"))
 
+    @xfail_on_ay("ay ports build/plugins/nots.py to Go by hand and does not read the plugin at run time")
     def test_prepare_directives_follow_executed_helper_and_module_values(self):
         self.alias_outputs()
         self.workspace_with_selection()
