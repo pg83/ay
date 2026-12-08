@@ -210,6 +210,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 					inputs = append(inputs, ins...)
 				} else {
 					inputs = append(inputs, e.schedulingSourceANY(src, decl.Resolved))
+					inputs = e.appendBuildCandidates(inputs, src, decl.Resolved)
 				}
 			}
 

@@ -269,6 +269,34 @@ func (e *EmitContext) schedulingSourceANY(token ANY, resolved ResolvedSource) VF
 	return resolved.Path
 }
 
+func (e *EmitContext) appendBuildCandidates(inputs []VFS, token ANY, resolved ResolvedSource) []VFS {
+	if resolved.Fixed {
+		return inputs
+	}
+
+	if resolved.GeneratedDirs > 1 {
+		for _, dir := range e.d.srcDirs[1:resolved.GeneratedDirs] {
+			if dir.isBuild() {
+				inputs = append(inputs, buildJoinClean(dir.relString(), token.string()))
+			}
+		}
+	}
+
+	if root, ok := buildRootCandidate(cleanRel(token.string())); ok && !resolved.Existing && resolved.Path.isSource() {
+		inputs = append(inputs, root)
+	}
+
+	return inputs
+}
+
+func buildRootCandidate(rel string) (VFS, bool) {
+	if rel == "" || rel == ".." || strings.HasPrefix(rel, "../") || !pathIsClean(rel) {
+		return 0, false
+	}
+
+	return build(rel), true
+}
+
 func (e *EmitContext) schedulingSource(token string, resolved ResolvedSource) VFS {
 	if resolved.Path.isSource() && !resolved.Existing {
 		return moduleInputCandidateVFS(e.instance.Path.relString(), token)

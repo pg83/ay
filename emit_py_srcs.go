@@ -207,6 +207,8 @@ func (e *EmitContext) collectPySrcGroup(gi int, group PySrcGroup) {
 
 			if e.codegen.lookupSplit(instance.Path, rel) != nil {
 				path = build(module, "/", rel.string())
+			} else if root, ok := buildRootCandidate(rel.string()); ok && e.codegen.lookup(root) != nil {
+				path = root
 			}
 		}
 
