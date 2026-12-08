@@ -939,6 +939,31 @@ func (ev *CmdEval) ifWords(call *CmdCall, out []ANY) []ANY {
 }
 
 func (ev *CmdEval) condition(t CmdTerm) bool {
+	// ymake inlines the condition before it evaluates it, so a conditional may be the
+	// condition of another one and the branch it selects becomes that condition (the
+	// TBuiltinIf case of TCommands::Compile calls InlineScalarTerm and only then
+	// TPreevaluator::EvalTerm, devtools/ymake/command_store.cpp).
+	if t.kind == cmdTermCall && t.call.name == kwIF {
+		scope := ev.bindCall(t.call, &cmdIfSignature)
+		cond := scope.params[2].args
+
+		if len(cond) != 1 || len(cond[0]) != 1 {
+			throwFmt("%s: Bad condition shape", ev.name.string())
+		}
+
+		branch := scope.params[0].args
+
+		if !ev.condition(cond[0][0]) {
+			branch = scope.params[1].args
+		}
+
+		if len(branch) != 1 || len(branch[0]) != 1 {
+			throwFmt("%s: boolean condition expected", ev.name.string())
+		}
+
+		return ev.condition(branch[0][0])
+	}
+
 	if t.kind != cmdTermXfm {
 		throwFmt("%s: boolean condition expected", ev.name.string())
 	}
