@@ -17,7 +17,7 @@ var ()
 
 const (
 	notsERMPath   = "devtools/frontend_build_platform/erm/erm-packages.json"
-	notsTier0Path = "devtools/frontend_build_platform/nots/constants/src/tier0-settings.yaml"
+	notsTier0Path = "devtools/frontend_build_platform/nots/tier0-settings/src/settings.yaml"
 )
 
 type NotsPackage struct {
