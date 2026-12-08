@@ -3109,16 +3109,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	var arRef NodeRef
 
-	arBaseName := arNameFn(instance.Path.relString())
-	arInstance := instance
-
-	var arPluginVFS *VFS
-
-	if d.arPlugin != nil {
-		v := source(instance.Path.relString(), "/", d.arPlugin.string())
-
-		arPluginVFS = &v
-	}
+	arBaseName, arInstance, arPluginVFS := arNameFn(instance.Path.relString()), instance, e.arPluginRecipe(false)
 
 	var arPath *VFS
 
@@ -3177,7 +3168,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	} else if len(globalRefs) > 0 {
 		globalBaseName := globalArNameFn(instance.Path.relString())
 		globalTag := d.unit.GlobalARTag
-		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalTag, globalRefs, globalOutputs, d.tc, ctx.host, ctx.emit)
+		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalTag, globalRefs, globalOutputs, e.arPluginRecipe(true), d.tc, ctx.host, ctx.emit)
 
 		result.GlobalRef = &globalRef
 		result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))

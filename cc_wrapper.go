@@ -96,3 +96,103 @@ func (e *EmitContext) ccWrapperFor(src VFS) *renderedFragment {
 
 	return &rendered
 }
+
+// $_LD_ARCHIVER (build/conf/linkers/ld.conf) ends every archive command, the plain one
+// and the global one, with $_LD_ARCHIVER_KV_PLUGIN: the recipe that hands the archive
+// plugin of the module (AR_PLUGIN) to link_lib.py. The configuration leaves that recipe
+// empty without a plugin and under SYSTEM_STATIC_ANALYZE, and it names the plugin with
+// ${input:_AR_PLUGIN}, so a generated plugin brings its producer along.
+func (e *EmitContext) arPluginRecipe(global bool) *renderedFragment {
+	recipe := envLdArchiverKvPlugin
+
+	if !e.arPluginDone {
+		e.arPluginDone = true
+
+		env := Environment{s: &e.frame.ifEnv}
+
+		if value := env.str(recipe); value != 0 && value != strEmpty {
+			rendered := e.renderFragment(recipe.str(), value)
+
+			if len(rendered.args) > 0 || len(rendered.inputs) > 0 {
+				e.arPlugin = &rendered
+			}
+		}
+	}
+
+	if e.arPlugin == nil {
+		return nil
+	}
+
+	command := envLinkLib
+
+	if global {
+		command = envGlobalLinkLib
+	}
+
+	if !e.commandReadsVar(command, recipe, 0) {
+		return nil
+	}
+
+	return e.arPlugin
+}
+
+// Whether a command of the configuration reads a variable, through the variables it
+// refers to: build/conf/linkers/ld.conf keeps the archive plugin recipe in
+// $_LD_ARCHIVER, which both LINK_LIB and GLOBAL_LINK_LIB use, but a configuration may
+// put it in one of them only.
+func (e *EmitContext) commandReadsVar(command, name ENV, depth int) bool {
+	if command == name {
+		return true
+	}
+
+	if depth == confMacroCallStackSize {
+		return false
+	}
+
+	text := Environment{s: &e.frame.ifEnv}.str(command)
+
+	if text == 0 || text == strEmpty {
+		return false
+	}
+
+	for _, cmd := range e.ctx.cmdFragment(text).script {
+		for _, arg := range cmd {
+			if e.argReadsVar(arg, name, depth) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (e *EmitContext) argReadsVar(arg CmdArg, name ENV, depth int) bool {
+	for _, term := range arg {
+		switch term.kind {
+		case cmdTermVar:
+			if e.commandReadsVar(term.env, name, depth+1) {
+				return true
+			}
+		case cmdTermXfm:
+			if e.argReadsVar(CmdArg{term.xfm.body}, name, depth+1) {
+				return true
+			}
+
+			for _, mod := range term.xfm.mods {
+				for _, modArg := range mod.args {
+					if e.argReadsVar(modArg, name, depth+1) {
+						return true
+					}
+				}
+			}
+		case cmdTermCall:
+			for _, callArg := range term.call.args {
+				if e.argReadsVar(callArg, name, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}

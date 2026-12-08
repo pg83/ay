@@ -70,6 +70,8 @@ type EmitContext struct {
 	resStrBuf          []byte
 	prodVFS            []VFS
 	ccWrappers         map[VFS]*renderedFragment
+	arPlugin           *renderedFragment
+	arPluginDone       bool
 	cvScratch          []Closure
 	peerScratch        []string
 	orderedCC          []VFS

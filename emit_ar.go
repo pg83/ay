@@ -19,13 +19,13 @@ func (e *EmitContext) emitARNamed(
 	archiveBaseName string,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
+	arPlugin *renderedFragment,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPluginPath, tc, hostP, emit.nodeArenas())
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -45,12 +45,12 @@ func (e *EmitContext) emitARNamedTagged(
 	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
+	arPlugin *renderedFragment,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, arPluginPath, tc, hostP, emit)
+	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, arPlugin, tc, hostP, emit)
 }
 
 func (e *EmitContext) emitARGlobalNamedTagged(
@@ -59,6 +59,7 @@ func (e *EmitContext) emitARGlobalNamedTagged(
 	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
+	arPlugin *renderedFragment,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
@@ -67,7 +68,7 @@ func (e *EmitContext) emitARGlobalNamedTagged(
 
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
 
-	return e.emitARNode(instance, archivePath, tag, objRefs, objPaths, nil, tc, hostP, emit)
+	return e.emitARNode(instance, archivePath, tag, objRefs, objPaths, arPlugin, tc, hostP, emit)
 }
 
 func archiveTailFor(moduleDir string) string {
@@ -176,12 +177,12 @@ func (e *EmitContext) emitARNode(
 	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPluginPath *VFS,
+	arPlugin *renderedFragment,
 	tc ModuleToolchain,
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPluginPath, tc, hostP, emit.nodeArenas())
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -194,16 +195,22 @@ func (e *EmitContext) emitARNode(
 	return ref
 }
 
-func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPluginPath *VFS, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
+func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPlugin *renderedFragment, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
 	if instance.Platform.MSVC {
 		return composeMSVCLibNode(instance, archivePath, objRefs, objPaths, tc, na)
 	}
 
 	cmdEnv := hostP.toolEnv()
-	tail := na.anys.alloc(4 + len(objPaths))[:0]
+	plugin := 0
 
-	if arPluginPath != nil {
-		tail = append(tail, argPlugin.any(), (*arPluginPath).any())
+	if arPlugin != nil {
+		plugin = len(arPlugin.args)
+	}
+
+	tail := na.anys.alloc(2 + plugin + len(objPaths))[:0]
+
+	if arPlugin != nil {
+		tail = append(tail, arPlugin.args...)
 	}
 
 	tail = append(tail, arg2.any(), archivePath.any())
@@ -215,12 +222,18 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 	na.anys.commit(len(tail))
 
 	cmdArgs := na.chunkList(tc.ARCmdHead, tail[:len(tail):len(tail)])
-	inputTail := na.vfs.alloc(2)[:0]
+	inputs := 1
+
+	if arPlugin != nil {
+		inputs += len(arPlugin.inputs)
+	}
+
+	inputTail := na.vfs.alloc(inputs)[:0]
 
 	inputTail = append(inputTail, buildScriptsLinkLibPy)
 
-	if arPluginPath != nil {
-		inputTail = append(inputTail, *arPluginPath)
+	if arPlugin != nil {
+		inputTail = append(inputTail, arPlugin.inputs...)
 	}
 
 	na.vfs.commit(len(inputTail))

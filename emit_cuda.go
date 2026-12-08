@@ -239,7 +239,7 @@ func (e *EmitContext) emitSplitCudaSource(src ANY, arches []string, embedPTX boo
 	e.emitOneSource(SrcMeta{Source: hostOuts[1].any(), Prio: stmtPrioDefault, Compile: CompileSpec{CFlags: cudaHostFlags, FlatOutput: true}})
 }
 
-func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs, plugin *VFS) NodeRef {
+func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs, plugin *renderedFragment) NodeRef {
 	na, d := e.ctx.na, e.d
 	c := e.cudaSettings()
 	archive := build(e.instance.Path.relString(), "/", archiveName)
