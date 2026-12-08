@@ -58,6 +58,7 @@ var (
 	envCHECK_DEPENDENT_DIRS_RESTRICTIONS      = internEnv("CHECK_DEPENDENT_DIRS_RESTRICTIONS")
 	envCHECK_DEPENDENT_DIRS_TYPES             = internEnv("CHECK_DEPENDENT_DIRS_TYPES")
 	envCHECK_FEATURE_VERSION_CONFLICTS        = internEnv("CHECK_FEATURE_VERSION_CONFLICTS")
+	envCInclude                               = internEnv("_C__INCLUDE")
 	envCLANG                                  = internEnv("CLANG")
 	envCLANG16_RESOURCE_GLOBAL                = internEnv("CLANG16_RESOURCE_GLOBAL")
 	envCLANG18_RESOURCE_GLOBAL                = internEnv("CLANG18_RESOURCE_GLOBAL")

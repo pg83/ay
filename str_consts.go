@@ -549,6 +549,7 @@ var (
 	strGO_TEST_IMPORT_PATH                                                                   = internStr("GO_TEST_IMPORT_PATH")
 	strGdbPath                                                                               = internStr("--gdb-path")
 	strGenMutable                                                                            = internStr("--gen-mutable")
+	strGenPchFile                                                                            = internStr("GEN_PCH_FILE")
 	strGencode                                                                               = internStr("-gencode")
 	strGenerate                                                                              = internStr("--generate")
 	strGenerateDefaultRunnerYes                                                              = internStr("GENERATE_DEFAULT_RUNNER=yes")

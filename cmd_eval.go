@@ -235,7 +235,7 @@ func (e *EmitContext) cmdInput(name ANY) VFS {
 }
 
 func cmdCompilerFlagVar(id ENV) bool {
-	return id == envCflags || id == envCxxflags || id == envCFlagsPlatform
+	return id == envCflags || id == envCxxflags || id == envCFlagsPlatform || id == envCInclude
 }
 
 // The compiler flags of a command: build/conf/compilers/gnu_compiler.conf composes
@@ -260,6 +260,19 @@ func (e *EmitContext) cmdCompilerFlags(id ENV) ([]ANY, []STR, bool) {
 		return concat(flags, blocks.cxxTail), blocks.resources, true
 	case envCFlagsPlatform:
 		return e.instance.Platform.CCHead, nil, true
+	case envCInclude:
+		in := &e.d.cc
+		dirs := make([]ANY, 0, 2+len(in.AddIncl)+len(in.PeerAddInclGlobal))
+
+		dirs = append(dirs, bldRootDirVFS.any(), srcRootDirVFS.any())
+
+		for _, group := range [2][]VFS{in.AddIncl, in.PeerAddInclGlobal} {
+			for _, dir := range group {
+				dirs = append(dirs, dir.any())
+			}
+		}
+
+		return dirs, nil, true
 	}
 
 	return nil, nil, false
