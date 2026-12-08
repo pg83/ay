@@ -169,7 +169,7 @@ func literalCompilerFlag(arg ANY) bool {
 	return literal
 }
 
-func appendLiteralCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY) ([]ANY, []ANY) {
+func appendLiteralCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, export func([]ANY) bool) ([]ANY, []ANY) {
 	globalStart, ownStart := len(global), len(own)
 	nextGlobal := false
 
@@ -193,9 +193,15 @@ func appendLiteralCompilerFlags(args []ANY, env Environment, name string, allGlo
 		appendMacroEnvSTR(env, name, internAnyWords(own[ownStart:]))
 	}
 
-	if len(global) > globalStart {
-		appendMacroEnvSTR(env, name+"_GLOBAL", internAnyWords(global[globalStart:]))
+	if len(global) == globalStart {
+		return global, own
 	}
+
+	if !export(global[globalStart:]) {
+		return global[:globalStart], own
+	}
+
+	appendMacroEnvSTR(env, name+"_GLOBAL", internAnyWords(global[globalStart:]))
 
 	return global, own
 }
@@ -256,4 +262,102 @@ func compilerFlagWordResources(origins []compilerFlagResourceOrigin, span Source
 	}
 
 	return keys
+}
+
+// A module exports a variable to its consumers only when its .GLOBAL property lists it:
+// TModuleDef::ProcessSetAppendWithGlobal (devtools/ymake/module_loader.cpp) refuses the
+// export otherwise, and the error of that statement is reported as a syntax error by the
+// makefile reader (devtools/ymake/lang/makefile_reader.cpp).
+func (d *ModuleData) exportsGlobalOperands(ctx *GenCtx, modulePath, name string, line int, macro string, onWarn func(Warn), platform *Platform) func([]ANY) bool {
+	return func(operands []ANY) bool {
+		if d.confModule == nil || platform.conf.exportsVariable(d.confModule, internStr(name)) {
+			return true
+		}
+
+		onWarn(statementSyntaxErrorIn(ctx.fs, d.statementFile(ctx, modulePath), modulePath, line, macro,
+			"SET_APPEND with GLOBAL for "+name+" is not applied in this kind of module. Skip this options: "+vecDump(operands)))
+
+		return false
+	}
+}
+
+// SET_APPEND_WITH_GLOBAL (TModuleDef::ProcessSetAppendWithGlobal,
+// devtools/ymake/module_loader.cpp): every operand after a GLOBAL marker is appended to
+// <name>_GLOBAL, the rest to <name>. CFLAGS, CXXFLAGS and CONLYFLAGS are this macro over
+// the USER_*FLAGS variables, so a write to one of them goes through their statement.
+func (d *ModuleData) applySetAppendWithGlobal(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v *UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
+	args := expandStmtTokens(v.Args, env)
+
+	if len(args) == 0 {
+		return
+	}
+
+	name := args[0].str()
+
+	switch name {
+	case strUserCflags:
+		d.collectMacroCall(ctx, modulePath, kind, language, kwCFLAGS, args[1:], v.Line, env, onWarn, platform)
+
+		return
+	case strUserCxxflags:
+		d.collectMacroCall(ctx, modulePath, kind, language, kwCXXFLAGS, args[1:], v.Line, env, onWarn, platform)
+
+		return
+	case strUserConlyflags:
+		d.collectMacroCall(ctx, modulePath, kind, language, kwCONLYFLAGS, args[1:], v.Line, env, onWarn, platform)
+
+		return
+	}
+
+	var local, global []ANY
+
+	exported := false
+
+	for _, arg := range args[1:] {
+		if arg == kwGLOBAL.any() {
+			exported = true
+
+			continue
+		}
+
+		if exported {
+			global = append(global, arg)
+		} else {
+			local = append(local, arg)
+		}
+
+		exported = false
+	}
+
+	if len(local) > 0 {
+		d.collectMacroCall(ctx, modulePath, kind, language, strSetAppend, append([]ANY{args[0]}, local...), v.Line, env, onWarn, platform)
+	}
+
+	if len(global) == 0 || !d.exportsGlobalOperands(ctx, modulePath, name.string(), v.Line, v.Raw.string(), onWarn, platform)(global) {
+		return
+	}
+
+	d.collectMacroCall(ctx, modulePath, kind, language, strSetAppend, append([]ANY{internV(name.string(), "_GLOBAL").any()}, global...), v.Line, env, onWarn, platform)
+}
+
+func (d *ModuleData) collectMacroCall(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, macro STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) {
+	var scratch [1]Stmt
+
+	stmts := appendMacroCallStmts(scratch[:0], macro, args, args, line, func(format string, a ...any) {
+		throwFmt("%s: "+format, append([]any{macro.string()}, a...)...)
+	})
+
+	collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
+}
+
+func (d *ModuleData) statementFile(ctx *GenCtx, modulePath string) string {
+	if d.stmtFile != 0 {
+		return d.stmtFile.string()
+	}
+
+	if file := ctx.statementFile(); file != 0 {
+		return file.string()
+	}
+
+	return joinRel(modulePath, "ya.make")
 }

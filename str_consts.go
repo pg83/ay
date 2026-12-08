@@ -1051,6 +1051,7 @@ var (
 	strUseJstyleServer                                                                       = internStr("--use-jstyle-server")
 	strUseLightPy2cc                                                                         = internStr("USE_LIGHT_PY2CC")
 	strUserCflags                                                                            = internStr("USER_CFLAGS")
+	strUserConlyflags                                                                        = internStr("USER_CONLYFLAGS")
 	strUserCxxflags                                                                          = internStr("USER_CXXFLAGS")
 	strUsrvUnpackTarResourceGlobalUnpackTar                                                  = internStr("${USRV_UNPACK_TAR_RESOURCE_GLOBAL}/unpack-tar")
 	strUtf8                                                                                  = internStr("UTF-8")

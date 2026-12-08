@@ -241,6 +241,7 @@ type ModuleData struct {
 	discarded bool
 
 	confMacroDepth int
+	stmtFile       STR
 	conf           *Conf
 	sourceEnv      EnvStore
 
@@ -1787,6 +1788,7 @@ type PendingStmt struct {
 	key   uint64
 	seq   int
 	name  STR
+	file  STR
 	macro *ConfMacro
 	stmt  Stmt
 }
@@ -1843,7 +1845,7 @@ func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, 
 
 	d.declSeq += declSeqBlock
 
-	d.pending = append(d.pending, PendingStmt{key: key, seq: seq, name: statement.name, macro: platform.conf.alias(statement.name), stmt: derefStmt(d.bindBody(ctx, modulePath, kind, language, s, env, onWarn, platform), env)})
+	d.pending = append(d.pending, PendingStmt{key: key, seq: seq, name: statement.name, file: ctx.statementFile(), macro: platform.conf.alias(statement.name), stmt: derefStmt(d.bindBody(ctx, modulePath, kind, language, s, env, onWarn, platform), env)})
 
 	return true
 }
@@ -2143,7 +2145,7 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 	last := d.declSeq
 
 	for i := 0; i < len(d.pending); i++ {
-		d.declSeq = d.pending[i].seq
+		d.declSeq, d.stmtFile = d.pending[i].seq, d.pending[i].file
 
 		collectStmts(ctx, modulePath, kind, language, []Stmt{d.pending[i].stmt}, env, d, onWarn, platform)
 		d.statementCommandDirs(ctx, modulePath, kind, language, d.pending[i].stmt, env, onWarn, platform)
@@ -2153,6 +2155,7 @@ func interpretPending(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 
 	d.declSeq = declSeqModuleEnd | last
 	d.pending = d.pending[:0]
+	d.stmtFile = 0
 	d.interpreting = false
 }
 
@@ -3004,15 +3007,18 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 		case *CFlagsStmt:
 			d.checkFlagSyntax("USER_CFLAGS", v.Flags)
 
-			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon])
+			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon],
+				d.exportsGlobalOperands(ctx, modulePath, "USER_CFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 		case *CXXFlagsStmt:
 			d.checkFlagSyntax("USER_CXXFLAGS", v.Flags)
 
-			d.cxxFlagsGlobal, d.cxxFlags = appendCompilerFlags(v.Flags, env, "USER_CXXFLAGS", false, d.cxxFlagsGlobal, d.cxxFlags, &d.compilerFlagUses[compilerFlagsCxx])
+			d.cxxFlagsGlobal, d.cxxFlags = appendCompilerFlags(v.Flags, env, "USER_CXXFLAGS", false, d.cxxFlagsGlobal, d.cxxFlags, &d.compilerFlagUses[compilerFlagsCxx],
+				d.exportsGlobalOperands(ctx, modulePath, "USER_CXXFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 		case *CONLYFlagsStmt:
 			d.checkFlagSyntax("USER_CONLYFLAGS", v.Flags)
 
-			d.cOnlyFlagsGlobal, d.cOnlyFlags = appendCompilerFlags(v.Flags, env, "USER_CONLYFLAGS", false, d.cOnlyFlagsGlobal, d.cOnlyFlags, &d.compilerFlagUses[compilerFlagsCOnly])
+			d.cOnlyFlagsGlobal, d.cOnlyFlags = appendCompilerFlags(v.Flags, env, "USER_CONLYFLAGS", false, d.cOnlyFlagsGlobal, d.cOnlyFlags, &d.compilerFlagUses[compilerFlagsCOnly],
+				d.exportsGlobalOperands(ctx, modulePath, "USER_CONLYFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 		case *LDFlagsStmt:
 
 			value := joinAnys(expandStmtTokens(v.Flags, env), " ")
@@ -3392,6 +3398,13 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			if v.Name == tokAliceGenerateFunctionSpecs {
 				collectStmts(ctx, modulePath, kind, language, aliceFunctionSpecStmts(expandStmtTokens(v.Args, env), v.Line), env, d, onWarn, platform)
+
+				continue
+			}
+
+			if v.Name == tokSetAppendWithGlobal {
+				recordHandledMacro(v.Name, v.Args)
+				d.applySetAppendWithGlobal(ctx, modulePath, kind, language, v, env, onWarn, platform)
 
 				continue
 			}
@@ -7285,9 +7298,9 @@ func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
 	return conf
 }
 
-func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses) ([]ANY, []ANY) {
+func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses, export func([]ANY) bool) ([]ANY, []ANY) {
 	if slices.IndexFunc(args, func(arg ANY) bool { return !literalCompilerFlag(arg) }) < 0 {
-		return appendLiteralCompilerFlags(args, env, name, allGlobal, global, own)
+		return appendLiteralCompilerFlags(args, env, name, allGlobal, global, own, export)
 	}
 
 	var values []string
@@ -7365,9 +7378,15 @@ func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal boo
 		appendMacroEnv(env, name, strings.Join(ownValues, " "))
 	}
 
-	if len(globalValues) > 0 {
-		appendMacroEnv(env, name+"_GLOBAL", strings.Join(globalValues, " "))
+	if len(globalValues) == 0 {
+		return global, own
 	}
+
+	if !export(global[len(global)-len(globalValues):]) {
+		return global[:len(global)-len(globalValues)], own
+	}
+
+	appendMacroEnv(env, name+"_GLOBAL", strings.Join(globalValues, " "))
 
 	return global, own
 }

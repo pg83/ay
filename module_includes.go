@@ -72,3 +72,11 @@ func (ctx *GenCtx) withIncludedStmts(stmt *IncludeStmt, env Environment, visit f
 
 	visit(stmts)
 }
+
+func (ctx *GenCtx) statementFile() STR {
+	if n := len(ctx.includeStack); n > 0 {
+		return ctx.includeStack[n-1]
+	}
+
+	return 0
+}

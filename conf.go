@@ -101,6 +101,7 @@ type ConfFile struct {
 	generics map[STR]STR
 	commands map[string]*confCommand
 	selfPeer map[STR][]string
+	globals  map[STR][]string
 	tagOff   map[STR]bool
 	cmd      map[STR]string
 	epilogue map[STR]string
@@ -328,6 +329,16 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				}
 
 				conf.tagOff[internStr(top.guard)] = utilIsFalse(strings.TrimSpace(property))
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".GLOBAL="); ok && top.block == "module" && !top.skipped {
+				if conf.globals == nil {
+					conf.globals = map[STR][]string{}
+				}
+
+				conf.globals[internStr(top.guard)] = append(conf.globals[internStr(top.guard)], strings.Fields(property)...)
 
 				continue
 			}
@@ -1010,6 +1021,7 @@ type confModule struct {
 	owner         STR
 	sub           STR
 	selfPeers     []STR
+	globals       []STR
 	tagOff        bool
 	cmd           string
 	epilogue      STR
@@ -1354,6 +1366,7 @@ func (t *confTables) build() {
 	calls := map[STR][]string{}
 	body := map[STR][]ConfMacroCall{}
 	selfPeers := map[STR][]string{}
+	globals := map[STR][]string{}
 	tagOff := map[STR]bool{}
 	commands := map[STR]string{}
 	epilogues := map[STR]string{}
@@ -1419,6 +1432,10 @@ func (t *confTables) build() {
 
 		for guard, tags := range f.selfPeer {
 			selfPeers[guard] = tags
+		}
+
+		for guard, names := range f.globals {
+			globals[guard] = append(globals[guard], names...)
 		}
 
 		for guard, off := range f.tagOff {
@@ -1586,6 +1603,7 @@ func (t *confTables) build() {
 			module.body = body[module.variable.str()]
 			module.aliases = aliases[module.variable.str()]
 			module.own = limits[module.variable.str()]
+			module.globals = internStrs(globals[module.variable.str()])
 		}
 	}
 
@@ -3841,6 +3859,19 @@ func (c *Conf) checksProvides(module *confModule) bool {
 
 func (c *Conf) requiresNoLicense(module *confModule) bool {
 	return c.callsMacro(module, &module.noLicense, strDontRequireLicense)
+}
+
+// The .GLOBAL property of a module (TModuleConf::SetProperty, inherited by
+// TModuleConf::Inherit in devtools/ymake/config/config.cpp) lists the variables a
+// makefile of that module may export to its consumers with SET_APPEND_WITH_GLOBAL.
+func (c *Conf) exportsVariable(module *confModule, name STR) bool {
+	for base := module; base != nil; base = c.tables.module(base.parent, "") {
+		if slices.Contains(base.globals, name) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Only a module whose body calls ADD_CHECK_PY_IMPORTS gets the import check of

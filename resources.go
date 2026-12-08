@@ -948,7 +948,13 @@ func resourceCommandError(fs *Tree, modulePath string, line int, name, forVar, m
 }
 
 func statementSyntaxError(fs *Tree, modulePath string, line int, name, what string) Warn {
-	file := joinRel(modulePath, "ya.make")
+	return statementSyntaxErrorIn(fs, joinRel(modulePath, "ya.make"), modulePath, line, name, what)
+}
+
+// The makefile reader reports the error of a statement at the file the statement stands
+// in (devtools/ymake/lang/makefile_reader.cpp), which is the included file for a
+// statement an INCLUDE brought in.
+func statementSyntaxErrorIn(fs *Tree, file, modulePath string, line int, name, what string) Warn {
 	row, col := fs.statementEnd(file, line, name)
 	where := file + ":" + strconv.Itoa(row) + ":" + strconv.Itoa(col)
 
