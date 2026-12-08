@@ -187,11 +187,14 @@ func (pm *IncludeParserManager) notsVersion(tool, constraint string) string {
 }
 
 func (pm *IncludeParserManager) notsSelectVersion(tool, constraint string) (string, string) {
-	resource := notsObject(pm.notsJSON(notsERMPath)[tool])
+	return notsSelectVersionIn(notsERMPath, notsObject(pm.notsJSON(notsERMPath)[tool]), tool, constraint)
+}
+
+func notsSelectVersionIn(path string, resource map[string]any, tool, constraint string) (string, string) {
 	fallback := notsString(resource["default"])
 
 	if fallback == "" {
-		throwFmt("nots: no default version for %s in %s", tool, notsERMPath)
+		throwFmt("nots: no default version for %s in %s", tool, path)
 	}
 
 	if constraint == "" {

@@ -4,6 +4,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -401,7 +402,9 @@ func (e *EmitContext) notsBaseArgs(pj map[string]any) ([]string, []ResourceDecl,
 
 func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]string, []ResourceDecl, string) {
 	pm := e.ctx.parsers
-	version, err := pm.notsSelectVersion("nodejs", notsString(notsObject(pj["engines"])["node"]))
+	env := Environment{s: &e.frame.ifEnv}
+	catalog := env.string(envNodejsCatalogPath)
+	version, err := notsSelectVersionIn(catalog, notsObject(pm.notsJSON(catalog)), "nodejs", notsString(notsObject(pj["engines"])["node"]))
 
 	if err != "" {
 		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: err})
@@ -414,13 +417,14 @@ func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]strin
 	}
 
 	node := ""
+	nodeDir := "build/platform/nodejs/v" + strconv.Itoa(parts[0]) + "/v" + version
 
-	if decl, ok := e.notsResourceLookup("build/platform/nodejs/"+version, "NODEJS_"+strings.ReplaceAll(version, ".", "_")); ok {
+	if decl, ok := e.notsResourceLookup(nodeDir, "NODEJS_"+strings.ReplaceAll(version, ".", "_")); ok {
 		node = decl.Value.string()
 	}
 
 	pnpm := e.notsResource("build/external_resources/pnpm", "PNPM")
-	nodeResources := genModule(e.ctx, e.derivePeerInstance("build/platform/nodejs/"+version))
+	nodeResources := genModule(e.ctx, e.derivePeerInstance(nodeDir))
 	globals := append(slices.Clone(nodeResources.ResourceGlobalClosure), pnpm)
 	local := "no"
 
@@ -428,18 +432,13 @@ func (e *EmitContext) notsBaseArgsFor(pj map[string]any, c *NotsModule) ([]strin
 		local = "yes"
 	}
 
-	env := Environment{s: &e.frame.ifEnv}
-
 	env.setString(envPnpmRoot, pnpm.Value.string())
 
 	pmScript := env.expand(env.string(envPmScript))
 	args := []string{"--arcadia-root", "$(S)", "--arcadia-build-root", "$(B)", "--moddir", e.instance.Path.relString(), "--local-cli", local, "--nodejs-bin", node + "/node", "--pm-script", pmScript, "--pm-type", "pnpm"}
 
-	if parts[0] >= 25 && e.instance.Platform.OS == OSLinux {
-		atomic := e.notsResource("build/platform/nodejs/libatomic", "LIBATOMIC_1_2_0")
-
-		globals = append(globals, atomic)
-		args = append(args, "--ld-library-path", atomic.Value.string())
+	if parts[0] >= 25 && env.bool(envHostOsLinux) {
+		args = append(args, "--ld-library-path", node+"/libs")
 	}
 
 	if c.Hermetic {
