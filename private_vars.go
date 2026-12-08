@@ -13,9 +13,13 @@ func (c *Conf) canWritePrivate(name ENV) bool {
 	if c.defined == nil {
 		c.defined = map[ENV]bool{}
 
+		// CommandConf holds the assignments at the top level of the configuration; those of
+		// module blocks and when blocks are conditions, not definitions.
 		for _, file := range c.tables.files {
 			for _, stmt := range file.stmts {
-				c.defined[stmt.name] = true
+				if stmt.branch == 0 && stmt.name != 0 {
+					c.defined[stmt.name] = true
+				}
 			}
 		}
 	}
