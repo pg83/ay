@@ -44,11 +44,10 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 	var items []PyPackItem
 
 	for _, ps := range e.pySrcsReg {
-		if ps.Group != group || !wanted(ps) {
+		if ps.Group != group || !wanted(ps) || ps.Mock {
 			continue
 		}
 
-		module := strings.TrimSuffix(ps.Module.sharedString(), ".py")
 		arg := ps.written().string()
 
 		if ps.Kind == pySourceProto {
@@ -63,7 +62,7 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 
 		items = append(items, PyPackItem{
 			srcx: e.pyRootRelative(arg) + "-",
-			dest: "py/" + strings.ReplaceAll(module, ".", "/") + ".py",
+			dest: pyResfsDest(ps),
 			arg:  arg,
 			path: ps.Path,
 			src:  ps,
@@ -73,6 +72,55 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 	slices.SortStableFunc(items, func(a, b PyPackItem) int { return strings.Compare(a.dest, b.dest) })
 
 	return items
+}
+
+func pyResfsDest(ps PySrc) string {
+	return "py/" + strings.ReplaceAll(strings.TrimSuffix(ps.Module.sharedString(), ".py"), ".", "/") + ".py"
+}
+
+func (e *EmitContext) pyExternalMock(ps PySrc) bool {
+	if e.d.usePython2 || ps.Kind != pySourcePlain || srcExtClassOf(ps.Token) != srcExtPy {
+		return false
+	}
+
+	env := Environment{s: &e.frame.ifEnv}
+
+	if env.string(envExternalPyFiles) == "" && env.string(envYaIdeVenv) == "" {
+		return false
+	}
+
+	return e.pyExtendedSourceSearch(ps.written().string())
+}
+
+func (e *EmitContext) pyExtendedSourceSearch(path string) bool {
+	resolved, root := e.pyArcPath(path)
+	arc := strings.HasPrefix(path, "${ARCADIA_ROOT}/") || strings.HasPrefix(path, "${CURDIR}/") || root == 'S'
+
+	if !arc || e.d.noExtendedPySearch {
+		return false
+	}
+
+	return root != 'S' || !strings.HasPrefix(resolved, "contrib/python") && !strings.HasPrefix(resolved, "contrib/tools/python3")
+}
+
+func (e *EmitContext) emitPyResfsMocks(group int) {
+	var kvs []string
+	var cmds []STR
+
+	for _, ps := range e.pySrcsReg {
+		if ps.Group != group || !ps.Mock {
+			continue
+		}
+
+		kv := "resfs/src/resfs/file/" + pyResfsDest(ps) + "=" + e.pyRootrelArcSrc(ps.written().string())
+
+		kvs = append(kvs, kv)
+		cmds = append(cmds, internStr(kv))
+	}
+
+	if len(kvs) > 0 {
+		e.emitKvOnlyResource(e.d.unit.HashTag, kvs, cmds)
+	}
 }
 
 func (ps PySrc) written() ANY {

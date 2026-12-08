@@ -25,6 +25,14 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), py.Group, py.Module)
 		} else {
 			ps := PySrc{Path: src.vfs(), Existing: meta.Resolved.Existing, PySourceMeta: py}
+
+			if e.pyExternalMock(ps) {
+				ps.Mock = true
+				e.collectPySource(ps)
+
+				return
+			}
+
 			packed := e.pyStaticPacks()
 			yapyc := !packed && (!isProgramModuleType(e.d.moduleStmt.Name) || pyModuleTypeUsesPython3(e.d.moduleStmt.Name) || e.d.usePython2 || e.d.pythonSourceCallback) && (py.Kind == pySourceProto || !e.d.pyBuildNoPYC)
 

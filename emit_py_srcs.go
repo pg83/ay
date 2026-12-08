@@ -36,6 +36,7 @@ type PySourceMeta struct {
 	Group  int
 	Kind   PySourceKind
 	Event  bool
+	Mock   bool
 }
 
 func (e *EmitContext) addPyMeta(meta PySourceMeta) uint32 {
@@ -590,6 +591,7 @@ func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup) {
 		!strings.HasPrefix(instance.Path.relString(), "contrib/python") &&
 		!strings.HasPrefix(instance.Path.relString(), "contrib/tools/python3")
 
+	e.emitPyResfsMocks(gi)
 	e.emitPyAssertRewrite(gi)
 
 	if e.pyStaticPacks() {
@@ -625,7 +627,7 @@ func (e *EmitContext) emitPySrcGroupObjcopy(gi int, group PySrcGroup) {
 	}
 
 	for _, ps := range e.pySrcsReg {
-		if ps.Kind != pySourcePlain || ps.Group != gi {
+		if ps.Kind != pySourcePlain || ps.Group != gi || ps.Mock {
 			continue
 		}
 
