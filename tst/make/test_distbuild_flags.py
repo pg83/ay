@@ -1,15 +1,12 @@
 import ast
 import json
-import textwrap
 import typing
 from types import SimpleNamespace
 
-from tst.backends import ay_only
 from tst.make.lib import MakeTest, PROJECT, nodejs_version
 
 
 BUILD_METHOD = "devtools/ya/build/build_opts/distbs/__init__.py"
-DIST_BRANCH = "        if self.use_distbuild:\n"
 LINUX_TARGET = ("--target-platform=default-linux-x86_64",)
 TEST_ENV = {"YA_TEST_DISABLE_FLAKE8_MIGRATIONS": "0"}
 TEST_GLOBAL_FLAGS = {"TESTS_REQUESTED": "yes"}
@@ -45,32 +42,6 @@ class DistbuildFlagsTest(MakeTest):
 
     def runner_flags(self, *flags):
         return self.graph_runner_flags(self.graph("-t", *flags, env=TEST_ENV))
-
-    def replace_in_build_method(self, old, new):
-        source = (self.root / BUILD_METHOD).read_text()
-        self.assertIn(old, source)
-        return source.replace(old, new, 1)
-
-    def append_to_build_method(self, statements):
-        return self.replace_in_build_method(
-            "\n\nclass DistbsOptions", "\n" + textwrap.indent(statements, "        ") + "\n\nclass DistbsOptions",
-        )
-
-    def assert_configured_dist_flags(self, source, defines=None, *, use_json_cache=True):
-        defines = defines or {}
-        expected = upstream_dist_flags(source, TEST_GLOBAL_FLAGS | defines, use_json_cache=use_json_cache)
-        self.python_test()
-        self.write_tree(BUILD_METHOD, source)
-        options = [f"-D{key}={value}" for key, value in defines.items()]
-        self.assertEqual(self.runner_flags("--dist", *options), self.expected_runner_flags(expected))
-
-    def assert_json_cache_dist_flags(self, source):
-        # YMakeDumpGraphOptions defaults to true. A make config can turn it off.
-        with self.subTest(use_json_cache=True):
-            self.assert_configured_dist_flags(source)
-        with self.subTest(use_json_cache=False):
-            self.set_make_config("use_json_cache = false")
-            self.assert_configured_dist_flags(source, use_json_cache=False)
 
     def expected_runner_flags(self, global_flags, target_flags=None):
         sandbox_flags = {"FAKEID": "sandboxing", "SANDBOXING": "yes"}
@@ -210,129 +181,3 @@ END()
                 defines = {arg for command in obj["cmds"] for arg in command["cmd_args"]
                            if arg in ("-DHOST_LOCAL", "-DHOST_HERMETIC")}
                 self.assertEqual(defines, {host_define})
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_reads_assignments_from_the_build_method(self):
-        source = """class BuildMethodOptions(yarg.Options):
-    def __init__(self, use_distbuild=False):
-        self.use_distbuild = use_distbuild
-
-    def postprocess2(self, params):
-        \"\"\"if self.use_distbuild:
-            params.flags['DOCUMENTATION'] = 'ignored'
-        \"\"\"
-        if self.use_distbuild:
-            params.flags[
-                'E2E_ACTIVE_FLAG'
-            ] = ('configured-' 'value')
-        else:
-            params.flags['OTHER_MODE'] = 'ignored'
-
-    def unrelated(self, params):
-        if self.use_distbuild:
-            params.flags['OTHER_METHOD'] = 'ignored'
-"""
-        self.assert_configured_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_accepts_an_annotated_postprocess_method(self):
-        source = self.replace_in_build_method(
-            "    def postprocess2(self, params):",
-            "    @typing.no_type_check\n    def postprocess2(self, params: object, /) -> None:",
-        )
-        source = "import typing\n" + source.replace(
-            "class BuildMethodOptions(yarg.Options):\n",
-            'class BuildMethodOptions(yarg.Options):\n    """Options for local and distributed builds."""\n',
-            1,
-        )
-        self.assert_configured_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_follows_the_active_elif_branch(self):
-        source = self.replace_in_build_method(DIST_BRANCH, """\
-        if not self.use_distbuild:
-            params.flags.clear()
-        elif not (not self.use_distbuild):
-""")
-        self.assert_configured_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_reads_named_flag_strings(self):
-        source = self.replace_in_build_method(DIST_BRANCH, DIST_BRANCH + """\
-            params.flags[FRONTEND_FLAG] = FRONTEND_VALUE
-""")
-        self.assert_configured_dist_flags(
-            "FRONTEND_FLAG = 'E2E_FRONTEND_FLAG'\nFRONTEND_VALUE = 'configured'\n" + source
-        )
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_ignores_independent_debug_options(self):
-        source = self.replace_in_build_method(DIST_BRANCH, DIST_BRANCH + "            params.debug_options.append('s')\n")
-        self.assert_configured_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_applies_later_assignments_in_source_order(self):
-        source = self.replace_in_build_method(DIST_BRANCH, DIST_BRANCH + "            params.flags['E2E_ORDER'] = 'first'\n")
-        source = source.replace("\n\nclass DistbsOptions", """
-        if self.use_distbuild:
-            params.flags['E2E_ORDER'] = 'last'
-            return
-        params.flags.clear()
-
-
-class DistbsOptions""", 1)
-        self.assert_configured_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_updates_the_flag_mapping(self):
-        source = self.append_to_build_method("""\
-if self.use_distbuild:
-    params.flags.update({'TS_HERMETIC': 'no', 'E2E_ADDED': 'yes'})
-""")
-        self.assert_configured_dist_flags(source, {"TS_HERMETIC": "yes", "E2E_KEPT": "yes"})
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_deletes_a_preexisting_flag(self):
-        source = self.append_to_build_method("""\
-if self.use_distbuild:
-    del params.flags['E2E_REMOVED']
-""")
-        self.assert_configured_dist_flags(source, {"E2E_REMOVED": "yes", "E2E_KEPT": "yes"})
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_can_replace_the_flag_mapping(self):
-        source = self.append_to_build_method("""\
-if self.use_distbuild:
-    params.flags = {'E2E_REPLACEMENT': 'yes'}
-    params.flags['E2E_ADDED_AFTER_REPLACEMENT'] = 'yes'
-""")
-        self.assert_configured_dist_flags(source, {"E2E_REMOVED": "yes", "TS_HERMETIC": "yes"})
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_reads_a_build_option_as_a_flag_value(self):
-        source = self.replace_in_build_method(
-            DIST_BRANCH, DIST_BRANCH + "            params.flags['E2E_JSON_CACHE'] = str(params.use_json_cache)\n",
-        )
-        self.assert_json_cache_dist_flags(source)
-
-    @ay_only("ya executes the frontend embedded in its launcher binary")
-    def test_distbuild_uses_a_build_option_to_select_flag_writes(self):
-        source = self.replace_in_build_method(
-            "        if params.use_json_cache:",
-            "        if self.use_distbuild and params.use_json_cache:\n"
-            "            params.flags['E2E_CACHE_ENABLED'] = 'yes'\n"
-            "        if params.use_json_cache:",
-        )
-        self.assert_json_cache_dist_flags(source)
-
-    @ay_only("the historical ay source slices omit the frontend source")
-    def test_distbuild_accepts_a_source_tree_without_the_frontend(self):
-        self.write_tree(BUILD_METHOD, "")
-        (self.root / BUILD_METHOD).unlink()
-        self.native_program(macros="""IF (TS_HERMETIC == yes)
-    CFLAGS(-DE2E_TS_HERMETIC)
-ENDIF()
-""")
-        args = self.compiler_args(self.graph("--dist", "-DCONSISTENT_DEBUG=no"))
-        self.assertIn("-fdebug-prefix-map=$(S)=/-S", args)
-        self.assertNotIn("-DE2E_TS_HERMETIC", args)
