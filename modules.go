@@ -32,6 +32,11 @@ var dontExpandVarNames = func() (names [len(dontExpandVars)]string) {
 	return names
 }()
 
+var cythonSourceMacros = [...]STR{
+	internStr("_BUILDWITH_CYTHON_C_DEP"), internStr("_BUILDWITH_CYTHON_C_H"), internStr("_BUILDWITH_CYTHON_C_API_H"),
+	internStr("_BUILDWITH_CYTHON_CPP_DEP"), internStr("_BUILDWITH_CYTHON_CPP_H"), internStr("_BUILDWITH_CYTHON_CPP_API_H"),
+}
+
 const (
 	event2cppPluginName     = "event2cpp"
 	event2cppToolPath       = "tools/event2cpp"
@@ -345,7 +350,6 @@ type ModuleData struct {
 	pireInline              []DeclaredToken
 	pchFiles                []PchFileStmt
 	checkConfigHeaders      []DeclaredToken
-	cythonOptions           []ANY
 	cythonCpp               []*CythonStmt
 	swigC                   []SwigSrc
 	bisonGenExt             STR
@@ -940,7 +944,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	env.setVFS(envCURDIR, modulePathID.source())
 	env.setVFS(envBINDIR, modulePathID.build())
 	env.setVFS(envCmakeCurrentBinaryDir, modulePathID.build())
-	env.setDefaultString(envCythonOptions, cythonDefaultOptions(instance.Platform))
 	env.setDefaultString(envProtobufIncludePath, pbRuntimeBaseString)
 	env.setDefaultString(envPyProtoMypyEnabled, "yes")
 
@@ -1026,8 +1029,13 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 		if srcExtClassOf(meta.Source) == srcExtPyx {
 			native := meta
+			seq := meta.Seq
 
-			d.cythonCpp = append(d.cythonCpp, &CythonStmt{Src: meta.Source.string(), Seq: declSeqModuleEnd | meta.Seq, Native: &native, Python3: env.bool(envPYTHON3)})
+			if meta.Prio != stmtPrioDefault {
+				seq |= declSeqModuleEnd
+			}
+
+			d.cythonCpp = append(d.cythonCpp, &CythonStmt{Src: meta.Source.string(), Seq: seq, Native: &native, Macro: strSrcPyx, Args: append([]ANY{strPyx.any(), meta.Source}, meta.Compile.CFlags...)})
 		} else {
 			nativeSources = append(nativeSources, meta)
 		}
@@ -1056,7 +1064,11 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		for i, group := range d.pySrcGroups {
 			if group.Prio == priority && group.Statement != nil && group.Statement.Name == tokPySrcs {
 				d.declSeq = declSeqModuleEnd | group.DeclSeq
-				collectPySrcGroup(fs, modulePath, *group.Statement, d, env, onWarn, i)
+
+				collectPySrcGroup(fs, modulePath, *group.Statement, d, env, onWarn, i, func(macro STR, args []ANY) {
+					d.callCommandMacro(ctx, modulePath, instance.Kind, instance.Language, macro, args, env, onWarn, instance.Platform)
+				})
+
 				d.pySrcGroups[i].Statement = nil
 			}
 		}
@@ -1068,10 +1080,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 
 	d.test.canonizeSubPath = env.string(envCanonizeSubPath)
 	d.test.validateData = resourceValidationEnabled(env)
-
-	if len(d.cythonCpp) > 0 {
-		d.cythonOptions = internAnys(strings.Fields(env.string(envCythonOptions)))
-	}
 
 	d.collectPythonStyleChecks(env)
 
@@ -1246,6 +1254,18 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 
 	var seen []string
 
+	command := func(name string) {
+		dirs := platform.conf.commandDirs(name, env)
+
+		for _, peer := range dirs.peerIDs {
+			if peer != moduleID.any() {
+				peers = append(peers, peer)
+			}
+		}
+
+		addincls = append(addincls, dirs.addinclANY...)
+	}
+
 	apply := func(source ANY) {
 		ext := strings.TrimPrefix(filepath.Ext(source.relOrSelf().string()), ".")
 
@@ -1255,15 +1275,7 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 
 		seen = append(seen, ext)
 
-		dirs := platform.conf.commandDirs("_SRC:"+ext, env)
-
-		for _, peer := range dirs.peerIDs {
-			if peer != moduleID.any() {
-				peers = append(peers, peer)
-			}
-		}
-
-		addincls = append(addincls, dirs.addinclANY...)
+		command("_SRC:" + ext)
 	}
 
 	generated := func(outputs []ANY, stdout *ANY, noAuto bool) {
@@ -1288,8 +1300,25 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 		generated(stmt.OUTFiles, nil, true)
 	}
 
+	commands := d.cythonCpp
+
 	for _, meta := range d.srcs {
+		for len(commands) > 0 && commands[0].Native != nil && commands[0].Native.Seq < meta.Seq {
+			apply(commands[0].Native.Source)
+
+			commands = commands[1:]
+		}
+
 		apply(meta.Source)
+	}
+
+	for _, stmt := range commands {
+		switch {
+		case stmt.Native != nil:
+			apply(stmt.Native.Source)
+		case !stmt.Applied:
+			command(stmt.Macro.string())
+		}
 	}
 
 	return peers, addincls
@@ -4240,9 +4269,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 
 		d.cythonCpp = append(d.cythonCpp, &CythonStmt{
-			Src:     v.Args[0].string(),
-			Options: anyStrs(v.Args[1:]),
-			Seq:     d.nextDeclSeq(),
+			Src:   v.Args[0].string(),
+			Macro: tokBuildwithCythonCpp.str(),
+			Args:  v.Args,
+			Seq:   d.nextDeclSeq(),
 		})
 	case tokBuildwithCythonC:
 		if len(v.Args) == 0 {
@@ -4250,10 +4280,11 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 
 		d.cythonCpp = append(d.cythonCpp, &CythonStmt{
-			Src:     v.Args[0].string(),
-			Options: anyStrs(v.Args[1:]),
-			CMode:   true,
-			Seq:     d.nextDeclSeq(),
+			Src:   v.Args[0].string(),
+			Macro: tokBuildwithCythonC.str(),
+			Args:  v.Args,
+			CMode: true,
+			Seq:   d.nextDeclSeq(),
 		})
 	case tokBuildwithRagel6:
 		args := expandStmtTokens(v.Args, env)
@@ -5482,7 +5513,60 @@ func collectPythonSourceEntry(d *ModuleData, env Environment, peers *[]ANY) bool
 	return true
 }
 
-func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn), group int) {
+func (d *ModuleData) rootRelArcSrc(fs *Tree, modulePath, src string) string {
+	if rooted, ok := moduleRootedVFS(modulePath, src); ok {
+		return rooted.relString()
+	}
+
+	if fs.isFile(internStr(modulePath), src) {
+		return sourceJoinClean(modulePath, src).relString()
+	}
+
+	for _, dir := range d.srcDirs {
+		if dir.isSource() && fs.isFile(dir.rel(), src) {
+			return sourceJoinClean(dir.relString(), src).relString()
+		}
+	}
+
+	if fs.isFile(srcRootRel, src) {
+		return sourceClean(src).relString()
+	}
+
+	return src
+}
+
+func (d *ModuleData) callCommandMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, name STR, args []ANY, env Environment, onWarn func(Warn), platform *Platform) {
+	if macro := platform.conf.alias(name); macro != nil {
+		platform.conf.macroCalls(macro, UnknownStmt{Raw: name, Args: args}, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
+			if !baseMacro(callee) && !dirStatement(callee) {
+				d.callConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(callee), Raw: callee, Args: args}, env, onWarn, platform)
+
+				return
+			}
+
+			var scratch [1]Stmt
+
+			stmts := appendMacroCallStmts(scratch[:0], callee, args, args, 0, func(format string, a ...any) {
+				throwFmt("%s: %s: "+format, append([]any{macro.file, callee.string()}, a...)...)
+			})
+
+			markImplicitPeers(stmts)
+			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
+		})
+	}
+
+	dirs := platform.conf.commandDirs(name.string(), env)
+
+	if len(dirs.peerIDs) > 0 {
+		collectStmts(ctx, modulePath, kind, language, []Stmt{&PeerdirStmt{Paths: dirs.peerIDs, Implicit: true}}, env, d, onWarn, platform)
+	}
+
+	if len(dirs.addinclANY) > 0 {
+		collectStmts(ctx, modulePath, kind, language, []Stmt{splitAddInclPaths(dirs.addinclANY)}, env, d, onWarn, platform)
+	}
+}
+
+func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn), group int, call func(macro STR, args []ANY)) {
 	if isGoModuleType(d.unit.Type) && env.bool(envGO_PROTO) {
 		return
 	}
@@ -5513,7 +5597,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 	topLevel := false
 	mainNext := false
 	cythonizePy := false
-	cythonPlainCpp := false
 	cythonCMode := false
 	cythonHeader := false
 	cythonApiHeader := false
@@ -5574,7 +5657,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 			continue
 		case kwCYTHON_CPP.any():
-			cythonPlainCpp = true
 			cythonCMode = false
 			cythonHeader = false
 			cythonApiHeader = false
@@ -5582,7 +5664,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			continue
 		case kwCYTHON_C.any():
 			cythonCMode = true
-			cythonPlainCpp = false
 			cythonHeader = false
 			cythonApiHeader = false
 
@@ -5590,7 +5671,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		case strCythonCppH.any():
 
 			cythonCMode = false
-			cythonPlainCpp = false
 			cythonHeader = true
 			cythonApiHeader = false
 
@@ -5598,7 +5678,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		case strCythonCH.any():
 
 			cythonCMode = true
-			cythonPlainCpp = false
 			cythonHeader = true
 			cythonApiHeader = false
 
@@ -5606,7 +5685,6 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 		case strCythonCApiH.any(), strCythonCppApiH.any():
 
 			cythonCMode = a == strCythonCApiH.any()
-			cythonPlainCpp = false
 			cythonHeader = true
 			cythonApiHeader = true
 
@@ -5720,24 +5798,13 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 				modName = pythonModuleName(modulePath, src, topLevel, namespace)
 			}
 
-			stmt := &CythonStmt{
-				InitialPath: true,
-				Src:         src,
-				CMode:       cythonCMode,
-				Header:      cythonHeader,
-				ApiHeader:   cythonApiHeader,
-				Options: []string{
-					"--module-name", modName,
-					"--init-suffix", pythonInitSuffix(modName),
-					"--source-root", "$(S)",
-				},
-			}
+			pyxs = append(pyxs, pyxDeclaration{module: modName, stmt: &CythonStmt{
+				Src:       src,
+				CMode:     cythonCMode,
+				Header:    cythonHeader,
+				ApiHeader: cythonApiHeader,
+			}})
 
-			if cythonPlainCpp && !d.usePython2 {
-				stmt.Generated = ptr(src + ".cpp")
-			}
-
-			pyxs = append(pyxs, pyxDeclaration{stmt: stmt, module: modName})
 			mainNext = false
 
 			continue
@@ -5751,18 +5818,10 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			}
 
 			pyxs = append(pyxs, pyxDeclaration{module: modName, stmt: &CythonStmt{
-				InitialPath: true,
-				Src:         src,
-				CMode:       cythonCMode,
-				Header:      cythonHeader,
-				ApiHeader:   cythonApiHeader,
-
-				Pxd: strings.ReplaceAll(modName, ".", "/") + ".pxd",
-				Options: []string{
-					"--module-name", modName,
-					"--init-suffix", pythonInitSuffix(modName),
-					"--source-root", "$(S)",
-				},
+				Src:       src,
+				CMode:     cythonCMode,
+				Header:    cythonHeader,
+				ApiHeader: cythonApiHeader,
 			}})
 
 			mainNext = false
@@ -5842,19 +5901,30 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 
 	slices.SortStableFunc(pyxs, func(a, b pyxDeclaration) int { return cythonVariantBucket(a.stmt) - cythonVariantBucket(b.stmt) })
 
-	if env.is(envCythonCoverage, strYes) {
-		for _, pyx := range pyxs {
-			if rel, ok := pyxSourceRel(modulePath, pyx.stmt.Src); ok {
-				reportPyxMissingIncludes(fs, rel, !d.usePython2, map[string]bool{}, report)
+	for _, pyx := range pyxs {
+		stmt := pyx.stmt
+		dep := stmt.Src
+
+		if extIsPy(stmt.Src) {
+			if pxd := strings.ReplaceAll(pyx.module, ".", "/") + ".pxd"; fs.isFile(internStr(modulePath), pxd) {
+				dep = pxd
 			}
 		}
-	}
 
-	for _, pyx := range pyxs {
-		pyx.stmt.Seq = d.nextDeclSeq()
-		pyx.stmt.Directives = append(pyx.stmt.Directives, cythonDirectives...)
+		stmt.Seq = d.nextDeclSeq()
+		stmt.Macro = cythonSourceMacros[cythonVariantBucket(stmt)]
+		stmt.Applied = true
 
-		d.cythonCpp = append(d.cythonCpp, pyx.stmt)
+		stmt.Args = append(internAnys([]string{
+			stmt.Src, dep,
+			"--module-name", pyx.module,
+			"--init-suffix", pythonInitSuffix(pyx.module),
+			"--source-root", "${ARCADIA_ROOT}",
+			"-X", "set_initial_path=" + d.rootRelArcSrc(fs, modulePath, stmt.Src),
+		}), internAnys(cythonDirectives)...)
+
+		d.cythonCpp = append(d.cythonCpp, stmt)
+		call(stmt.Macro, stmt.Args)
 		appendPyRegister(d, pyx.module, false)
 	}
 

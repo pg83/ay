@@ -344,7 +344,6 @@ type ScanContext struct {
 	scInclude           []VFS
 	flatcInclude        []VFS
 	goAsmIncl           []VFS
-	cythonSys           []VFS
 	protoOutRoot        VFS
 	dontResolveIncludes bool
 }
@@ -370,7 +369,7 @@ func (ctx *ScanContext) modulePaths(domain ScanDomain) (own, peer []VFS) {
 	case scanDomainAsm:
 		return ctx.asmAddIncl, nil
 	case scanDomainCython:
-		return dedup(ctx.cythonAddIncl, ctx.cythonSys), ctx.cythonPeerIncl
+		return ctx.cythonAddIncl, ctx.cythonPeerIncl
 	case scanDomainProto:
 		return ctx.parsers.protoScanOwnPaths(ctx.protoOutRoot, ctx.protoInclude), nil
 	case scanDomainAux:
@@ -1061,12 +1060,16 @@ func (sc *ScanCtx) resolve(out []VFS, includerAbs, incDir VFS, d IncludeDirectiv
 
 	out = sc.resolveSearchPath(out, includerAbs, incDir, d)
 
-	searchOut := out[mark:]
-
 	var mappings []VFS
 	var hasMultiTarget bool
 	var sysinclClaimed bool
 	mappings, hasMultiTarget, sysinclClaimed = s.sysincl.lookup(includerAbs, d.target.str())
+
+	if _, cython := sc.parser.(CythonIncludeDirectiveParser); cython && !d.cythonProbe() {
+		out = sc.preferPy3CythonIncludes(out, mark, d, len(mappings) != 0 || sysinclClaimed)
+	}
+
+	searchOut := out[mark:]
 
 	if d.quotedLike() && len(searchOut) > 0 {
 		if len(mappings) == 0 {
@@ -1120,6 +1123,34 @@ func (sc *ScanCtx) resolve(out []VFS, includerAbs, incDir VFS, d IncludeDirectiv
 	}
 
 	return sc.sysinclTargets(out, mark, includerAbs, d, mappings)
+}
+
+func (sc *ScanCtx) preferPy3CythonIncludes(out []VFS, mark int, d IncludeDirective, claimed bool) []VFS {
+	fs := sc.scanner.parsers.fs
+
+	py3 := func(rel string) VFS {
+		if !fs.isFile(contribToolsCythonCythonIncludes.rel(), rel) {
+			return 0
+		}
+
+		return sourceJoined(contribToolsCythonCythonIncludes.relString(), rel)
+	}
+
+	for i := mark; i < len(out); i++ {
+		if rel, ok := strings.CutPrefix(out[i].relString(), contribToolsCythonPy2CythonIncludes.relString()+"/"); ok && out[i].isSource() {
+			if path := py3(rel); path != 0 {
+				out[i] = path
+			}
+		}
+	}
+
+	if len(out) == mark && !claimed && d.target.vfs() == 0 {
+		if path := py3(d.target.string()); path != 0 {
+			out = append(out, path)
+		}
+	}
+
+	return out
 }
 
 func (sc *ScanCtx) sysinclTargets(out []VFS, mark int, includerAbs VFS, d IncludeDirective, mappings []VFS) []VFS {

@@ -25,6 +25,7 @@ type CmdOutput struct {
 	noauto   bool
 	noRel    bool
 	toBinDir bool
+	addIncl  bool
 }
 
 type CmdTool struct {
@@ -627,7 +628,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 			words[j] = binary.any()
 		}
-	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir:
+	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl:
 		for j, w := range words {
 			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
 
@@ -644,6 +645,8 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				o.noauto = true
 			case cmdFnNoRel:
 				o.noRel = true
+			case cmdFnAddToIncl:
+				o.addIncl = true
 			default:
 				o.toBinDir = true
 			}
@@ -682,6 +685,18 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 		for j, w := range words {
 			words[j] = internAny(w.string() + suffix)
+		}
+	case cmdFnHasDefaultExt:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier defext expects an extension", ev.name.string())
+		}
+
+		ext := ev.modText(mod.args[0])
+
+		for j, w := range words {
+			if s := w.string(); strings.LastIndexByte(s, '.') <= strings.LastIndexByte(s, '/') {
+				words[j] = internAny(s + ext)
+			}
 		}
 	case cmdFnCutPath:
 		for j, w := range words {

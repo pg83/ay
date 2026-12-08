@@ -898,10 +898,6 @@ func (e *EmitContext) emitPyRegistration(registration PyRegistration) {
 	end := registration.CFlagsStart
 	spec := CompileSpec{ObjSuf: d.unit.ObjSuf, EnvCFlags: d.cc.CFlags[:end:end]}
 
-	if len(d.cythonCpp) > 0 {
-		spec.EnvAddIncl = appendCythonCCAddIncl(na, d.cc.AddIncl)
-	}
-
 	e.register(GeneratedFileSpec{
 		OutputPath:  regCppVFS,
 		ProducerRef: pyRef,

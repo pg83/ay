@@ -19,6 +19,7 @@ type ConfProduced struct {
 	outputs  []CmdOutput
 	includes []ANY
 	inputs   []VFS
+	sources  []VFS
 }
 
 func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) *ConfProduced {
@@ -75,6 +76,10 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 	for _, input := range ev.inputs {
 		if input.path.isBuild() {
 			produced.inputs = append(produced.inputs, input.path)
+		}
+
+		if !slices.Contains(produced.sources, input.path) {
+			produced.sources = append(produced.sources, input.path)
 		}
 	}
 

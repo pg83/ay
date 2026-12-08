@@ -1475,7 +1475,6 @@ func newModuleScanContext(ctx *GenCtx, instance ModuleInstance, d *ModuleData, c
 	scanCtx.cythonAddIncl = ctx.na.vfsList(d.cythonAddIncl...)
 	scanCtx.protoInclude = ctx.na.vfsList(protoInclude...)
 	scanCtx.swigInclude = ctx.na.vfsList(d.cc.SwigInclude...)
-	scanCtx.cythonSys = cythonSysIncludes(d)
 	scanCtx.goAsmIncl = instance.Platform.Go.AsmIncludeDirs
 
 	if root := protoCPPOutRootID(d); root != 0 {
@@ -2852,7 +2851,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	e = newEmitContextIn(frame, ctx, instance, d, &frame.peerCtx)
 
-	scanAddIncl := e.cythonAdjustModuleCCBlocks()
+	scanAddIncl := d.cc.AddIncl
 
 	e.sprotoAdjustProtoEnv()
 

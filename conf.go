@@ -98,6 +98,7 @@ type ConfFile struct {
 	calls    map[STR][]string
 	body     map[STR][]ConfMacroCall
 	inits    map[STR]*ConfMacro
+	generics map[STR]STR
 	commands map[string]*confCommand
 	selfPeer map[STR][]string
 	tagOff   map[STR]bool
@@ -1055,6 +1056,8 @@ type confProgram struct {
 	files       []*ConfFile
 	macros      map[STR]*ConfMacro
 	inits       map[STR]*ConfMacro
+	generics    map[STR]STR
+	specials    map[specialKey]*ConfMacro
 	commands    map[string]*confCommand
 	commandVars map[string]bool
 	lintersOK   map[STR]bool
@@ -1135,7 +1138,11 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		return f.program
 	}
 
-	p := &confProgram{macros: map[STR]*ConfMacro{}, inits: map[STR]*ConfMacro{}, commands: map[string]*confCommand{}, lintersOK: map[STR]bool{}}
+	p := &confProgram{macros: map[STR]*ConfMacro{}, inits: map[STR]*ConfMacro{}, generics: map[STR]STR{}, specials: map[specialKey]*ConfMacro{}, commands: map[string]*confCommand{}, lintersOK: map[STR]bool{}}
+
+	for name, first := range f.generics {
+		p.generics[name] = first
+	}
 
 	for _, name := range f.lintersOK {
 		p.lintersOK[name] = true
@@ -1204,6 +1211,10 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 			p.commands[name] = command
 		}
 
+		for name, first := range imported.generics {
+			p.generics[name] = first
+		}
+
 		for name := range imported.lintersOK {
 			p.lintersOK[name] = true
 		}
@@ -1211,6 +1222,18 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 
 	if len(f.modules) != 0 || len(f.variants) != 0 || len(f.calls) != 0 {
 		p.files = append(p.files, f)
+	}
+
+	for _, macro := range p.macros {
+		if macro == nil || macro.generic == 0 {
+			continue
+		}
+
+		if macro.sig.positional[0] == 0 {
+			macro.sig.positional[0] = p.generics[macro.generic]
+		}
+
+		p.specials[specialKey{macro.generic, macro.value}] = macro
 	}
 
 	p.markDirBodies()
@@ -1297,13 +1320,25 @@ func (p *confProgram) markDirBodies() {
 	for grown := true; grown; {
 		grown = false
 
+		var families map[STR]bool
+
+		for key, special := range p.specials {
+			if special.dirs {
+				if families == nil {
+					families = map[STR]bool{}
+				}
+
+				families[key.name] = true
+			}
+		}
+
 		for _, macro := range p.macros {
 			if macro == nil || macro.dirs {
 				continue
 			}
 
 			for _, call := range macro.calls {
-				if nested := call.macro; nested != nil && nested.dirs {
+				if nested := call.macro; nested != nil && nested.dirs || nested == nil && families[call.name] {
 					macro.dirs, grown = true, true
 
 					break
@@ -2949,6 +2984,8 @@ type ConfMacro struct {
 	command    bool
 	foreach    bool
 	guard      ENV
+	generic    STR
+	value      STR
 	locals     []confMacroLocal
 	expansions *IntMap[*confMacroExpansion]
 }
@@ -2982,6 +3019,14 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 	sig, specialized := f.state.parseMacroSignature(f.rel, params)
 	key := internStr(strings.TrimSpace(name))
 	calls := body.calls
+
+	if !specialized && len(sig.positional) > 0 {
+		if f.generics == nil {
+			f.generics = map[STR]STR{}
+		}
+
+		f.generics[key] = sig.positional[0]
+	}
 
 	if body.lintersOK {
 		f.lintersOK = append(f.lintersOK, key)
@@ -3027,6 +3072,14 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 
 	if specialized {
 		f.macros[key] = nil
+
+		value := strings.Trim(splitConfMacroParams(params, nil)[0], `"`)
+		special := internV(key.string(), ":", value)
+
+		if _, ok := f.macros[special]; !ok {
+			sig.positional = append([]STR{0}, sig.positional...)
+			f.macros[special] = &ConfMacro{file: f.rel, sig: sig, calls: calls, locals: body.locals, command: body.command, generic: key, value: internStr(value)}
+		}
 
 		return
 	}
@@ -3389,8 +3442,24 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 	return locals, ""
 }
 
+func (c *Conf) special(name STR, args []ANY) *ConfMacro {
+	if _, family := c.program.generics[name]; !family || len(args) == 0 {
+		return nil
+	}
+
+	return c.program.specials[specialKey{name, args[0].str()}]
+}
+
+type specialKey struct {
+	name, value STR
+}
+
 func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, handled bool, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	macro := platform.conf.alias(v.Raw)
+
+	if macro == nil {
+		macro = platform.conf.special(v.Raw, v.Args)
+	}
 
 	if macro == nil && !handled && d.runNotsPlugin(ctx, modulePath, kind, language, v, env, onWarn, platform) {
 		return

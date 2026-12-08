@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
 	"math"
@@ -215,32 +214,6 @@ var usrvFact = newFact("usrv-deps", 1, func(rel string, data [][]byte, w *FactWr
 var aliceMessagesFact = newFact("alice-messages", 1, func(_ string, data [][]byte, w *FactWriter) {
 	for _, message := range aliceProtoMessages(concatChunks(data)) {
 		w.text(message)
-	}
-}, func(r *FactReader, _ string) []string {
-	return r.texts(r.strs())
-})
-
-var pyxIncludesFact = newFact("pyx-includes", 1, func(_ string, data [][]byte, w *FactWriter) {
-	raw := concatChunks(data)
-
-	for len(raw) > 0 {
-		line, rest, newline := bytes.Cut(raw, []byte{'\n'})
-
-		raw = rest
-
-		if !newline {
-			break
-		}
-
-		target, ok := cutParserKeyword(trimParserSpace(line), "include")
-
-		if !ok || target[0] != '"' && target[0] != '\'' {
-			continue
-		}
-
-		if include, ok := parseCythonIncludeTarget(target); ok {
-			w.text(string(include))
-		}
 	}
 }, func(r *FactReader, _ string) []string {
 	return r.texts(r.strs())

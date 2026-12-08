@@ -962,12 +962,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 	for i := range cythonPlans {
 		plan := &cythonPlans[i]
 
-		plan.source = resolveSource(e.ctx, e.instance, plan.stmt.Src, d.srcDirs)
-
-		positions = append(positions, ProducerPos{kind: prodCython, index: i,
-			outs: append([]VFS{plan.generatedVFS}, plan.headerVFS...),
-			ins:  []VFS{e.schedulingSource(plan.stmt.Src, plan.source)},
-		})
+		positions = append(positions, ProducerPos{kind: prodCython, index: i, outs: plan.outputs(), ins: append(plan.generated, plan.produced.inputs...)})
 	}
 
 	if len(d.swigC) > 0 {

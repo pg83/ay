@@ -423,6 +423,10 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		}
 
 		for _, input := range chunk {
+			if slices.Contains(node.input.tools, input) {
+				continue
+			}
+
 			if info := e.codegen.lookup(input); info != nil {
 				if inputs := info.includedBuildInputs(); len(inputs) > 0 {
 					if included == nil {
@@ -437,6 +441,10 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 
 	for _, chunk := range node.input.roots {
 		for _, input := range chunk {
+			if slices.Contains(node.input.tools, input) {
+				continue
+			}
+
 			if deps := e.codegen.moduleIncludedDeps(input); deps != nil {
 				if included == nil {
 					included = inputChunkScratches.get()

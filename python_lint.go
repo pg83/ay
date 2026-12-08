@@ -59,7 +59,7 @@ func (e *EmitContext) pythonLinterFiles() []VFS {
 
 	if d.pythonLint.requested {
 		for _, stmt := range d.cythonCpp {
-			if stmt.Lint && stmt.Generated == nil && extIsPy(stmt.Src) {
+			if stmt.Lint && extIsPy(stmt.Src) {
 				v := resolveSourceOrGeneratedVFS(e.ctx, e.instance, stmt.Src, d.srcDirs)
 
 				if v.isSource() {
