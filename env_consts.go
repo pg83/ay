@@ -164,6 +164,8 @@ var (
 	envGoFmtAllowSkip                         = internEnv("_GO_FMT_ALLOW_SKIP")
 	envGoPackageOverride                      = internEnv("_GO_PACKAGE_VALUE")
 	envGoRos                                  = internEnv("GO_ROS")
+	envGoVetAddCheck                          = internEnv("_GO_VET_ADD_CHECK")
+	envGoVetLintConfigs                       = internEnv("_GO_VET_LINT_CONFIGS")
 	envHAVE_CUDA                              = internEnv("HAVE_CUDA")
 	envHAVE_MKL                               = internEnv("HAVE_MKL")
 	envHOME                                   = internEnv("HOME")

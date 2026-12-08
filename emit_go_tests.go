@@ -19,10 +19,9 @@ func (e *EmitContext) goTestSuites(goRef NodeRef, vetReport VFS, globals []Resou
 		return nil
 	}
 
-	instance := e.instance
 	suites := e.goFmtSuites(globals)
 
-	if goNeedLint(instance.Path) {
+	if e.goVet().check {
 		suites = append(suites, e.goVetSuite(vetReport, globals))
 	}
 

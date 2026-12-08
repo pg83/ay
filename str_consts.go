@@ -561,6 +561,7 @@ var (
 	strGoRosEmpty                                                                            = internStr("_GO_ROS_EMPTY")
 	strGoTest                                                                                = internStr("go_test")
 	strGoToolsResourceGlobalBinGofmt                                                         = internStr("GO_TOOLS_RESOURCE_GLOBAL/bin/gofmt")
+	strGoVetOutput                                                                           = internStr("$GO_VET_OUTPUT")
 	strGofmt                                                                                 = internStr("--gofmt")
 	strGofmt2                                                                                = internStr("gofmt")
 	strGoversion                                                                             = internStr("++goversion")

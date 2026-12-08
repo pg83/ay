@@ -244,6 +244,10 @@ func utilIsTrue(v string) bool {
 	return false
 }
 
+func ymakeTrue(v string) bool {
+	return v != "" && !utilIsFalse(v)
+}
+
 func utilIsFalse(v string) bool {
 	switch strings.ToLower(v) {
 	case "false", "f", "no", "n", "off", "0", "net":

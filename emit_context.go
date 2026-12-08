@@ -38,6 +38,7 @@ type EmitContext struct {
 	producerOutputs    map[VFS]int
 	pendingProducers   int
 	rosRendered        map[int]*ConfProduced
+	goVetted           *GoVet
 	deferCC            bool
 	ccPending          []CCPending
 	filePending        []func()

@@ -15,13 +15,9 @@ var (
 	strGoAsmTool          = internV("$(B)/resources/", "GO_TOOLS", "/pkg/tool/linux_amd64/asm")
 	strGoCgoTool          = internV("$(B)/resources/", "GO_TOOLS", "/pkg/tool/linux_amd64/cgo")
 	strGoToolsPkgInclude  = internV("$(B)/resources/", "GO_TOOLS", "/pkg/include")
-	strGoYolintTool       = internV("$(B)/resources/", "YOLINT", "/yolint")
 	strGoToolScript       = internV("$(S)/", "build/scripts/go_tool.py")
 	strGoVcsInfoScript    = internV("$(S)/", "build/scripts/vcs_info.py")
 	strGoVcsJson          = bldVcsJson.any()
-	strGoMigrationsCfg    = internV("-migration.config=", "$(S)/", "build/rules/go/migrations.yaml")
-	strGoScopelintCfg     = internV("-scopelint.config=", "$(S)/", "build/rules/go/extended_lint.yaml")
-	strGoRiskyCfg         = internV("-riskyimports.config=", "$(S)/", "build/rules/go/risky_imports.yaml")
 	goToolCmdFlags        = goToolCmdFlagsChunk(false)
 	goToolCmdFlagsPic     = goToolCmdFlagsChunk(true)
 	goToolCmdPeers        = []STR{internStr("++peers")}
@@ -38,9 +34,6 @@ var goToolScriptInputsChunk = []VFS{
 	source("build/scripts/go_tool.py"),
 	buildScriptsProcessCommandFilesPy,
 	source("build/scripts/process_whole_archive_option.py"),
-	source("build/rules/go/migrations.yaml"),
-	source("build/rules/go/extended_lint.yaml"),
-	source("build/rules/go/risky_imports.yaml"),
 }
 
 var goToolCmdMid = []ANY{
@@ -86,15 +79,65 @@ const (
 
 func goToolCmdVetChunk(debugRootMap string) []ANY {
 	return []ANY{
-		strVet.any(), strGoYolintTool.any(),
-		strVetFlags.any(),
-		strGoMigrationsCfg.any(),
-		strGoScopelintCfg.any(),
-		strGoRiskyCfg.any(),
 		strDebugRootMap.any(), internStr(debugRootMap).any(),
 		strToolsRoot.any(), strToolRoot.any(),
 		strSrcs.any(),
 	}
+}
+
+type GoVet struct {
+	args    []ANY
+	inputs  []VFS
+	outputs []VFS
+	check   bool
+}
+
+func (e *EmitContext) goVet() *GoVet {
+	if e.goVetted != nil {
+		return e.goVetted
+	}
+
+	env := Environment{s: &e.frame.ifEnv}
+	lint := goNeedLint(e.instance.Path)
+
+	if !lint {
+		env.setString(envGoVetLintConfigs, "")
+	}
+
+	ev := e.ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.auto = false
+
+		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
+	}()
+
+	ev.start(e.ctx, e, e.d.moduleStmt.Name.str())
+
+	ev.auto = true
+	ev.render(e.ctx.cmdFragment(strGoVetOutput).script)
+
+	vet := &GoVet{check: lint && ymakeTrue(env.string(envGoVetAddCheck))}
+
+	for _, cmd := range ev.cmds {
+		for _, chunk := range cmd.CmdArgs {
+			vet.args = append(vet.args, chunk...)
+		}
+	}
+
+	for _, input := range ev.inputs {
+		vet.inputs = append(vet.inputs, input.path)
+	}
+
+	for _, output := range ev.outputs {
+		vet.outputs = append(vet.outputs, output.path)
+	}
+
+	e.goVetted = vet
+
+	return vet
 }
 
 func goSymabisHeadChunk(trimpath string) []ANY {
@@ -1100,7 +1143,8 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 		extraBuilds = extraBuildBlock[:len(extraBuildBlock):len(extraBuildBlock)]
 	})
 
-	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds)
+	vet := e.goVet()
+	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds)
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
 	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged)
 	ndep := 0
@@ -1125,6 +1169,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 			na.anyList(instance.Path.rel().build().any()),
 			goToolCmdMid,
 			na.anyList(outPath.any()),
+			vet.args,
 			e.goToolCmdVetFor(),
 			srcArgs,
 			e.goToolCmdFlagsFor(),
@@ -1132,7 +1177,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 			goToolCmdEnd,
 		), Env: env}),
 		Env: env, Inputs: inputs, KV: &goKV,
-		Outputs:   na.vfsList(outPath, build(dir, "/", outName, ".a.vet.out"), build(dir, "/", outName, ".a.vet.txt")),
+		Outputs:   na.vfsList(append([]VFS{outPath}, vet.outputs...)...),
 		DepRefs:   depBlock[:ndep],
 		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
 	}
@@ -1149,6 +1194,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 
 func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objOuts []VFS, peerObjAddLibsGlobal []ANY, peerArchiveRefs []NodeRef, peerArchivePaths []VFS, peerGlobalRefs []NodeRef, peerGlobalPaths []VFS, peerSbomRefs []NodeRef, peerSbomPaths []VFS, resourceGlobals []ResourceDecl) (NodeRef, VFS) {
 	ctx, instance, d := e.ctx, e.instance, e.d
+	vet := e.goVet()
 	na := ctx.na
 	dir := instance.Path.relString()
 	outName := programBinaryName(instance, d.moduleStmt)
@@ -1306,6 +1352,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		cgoBuilds,
 		embedInputs,
 		goToolScriptInputsChunk,
+		vet.inputs,
 		dllInputs,
 		peerGlobalPaths,
 		ctx.scripts[ldVcsInfoVFS.rel()],
@@ -1358,6 +1405,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		na.anyList(instance.Path.rel().build().any()),
 		goToolCmdMid,
 		na.anyList(outPath.any()),
+		vet.args,
 		e.goToolCmdVetFor(),
 		srcArgs,
 		e.goToolCmdFlagsFor(),
@@ -1385,7 +1433,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		sbomObjcopyCmd = Cmd{CmdArgs: na.chunkList(composeLDCmdSbomObjcopy(na, d.tc, sbomJSON, outPath)), Env: goVcsEnv}
 	}
 
-	outputs := na.vfsList(outPath, build(dir, "/", outName, ".vet.txt"))
+	outputs := na.vfsList(append([]VFS{outPath}, vet.outputs...)...)
 
 	var copyHeaderCmd Cmd
 
@@ -1393,7 +1441,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		header := build(dir, "/", strings.TrimSuffix(outName, ".so"), ".h")
 
 		copyHeaderCmd = Cmd{CmdArgs: na.chunkList(na.anyList(d.tc.Python3, copyFsToolsVFS.any(), strFsToolsCopy.any(), build(dir, "/_cgo_export.h").any(), header.any())), Env: goVcsEnv}
-		outputs = na.vfsList(outPath, build(dir, "/", outName, ".vet.txt"), header)
+		outputs = na.vfsList(append(append([]VFS{outPath}, vet.outputs...), header)...)
 	}
 
 	node := NodeSpec{Node: Node{Platform: instance.Platform,

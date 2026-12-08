@@ -1626,7 +1626,7 @@ func (u *NotsUnit) checkConfigure(args []string) {
 		return
 	}
 
-	if utilIsTrue(u.subst("TS_COVERAGE")) {
+	if ymakeTrue(u.subst("TS_COVERAGE")) {
 		u.on("_PEERDIR_TS_RESOURCE", "nyc")
 	}
 
