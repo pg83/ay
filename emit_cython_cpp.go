@@ -1,9 +1,6 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 type CythonStmt struct {
 	Lint      bool
@@ -45,9 +42,7 @@ func (e *EmitContext) renderCython(stmt *CythonStmt) *ConfProduced {
 	}
 
 	for _, dir := range e.peers.CythonInclude {
-		if !slices.Contains(d.cythonAddIncl, dir) {
-			include = append(include, dir.any())
-		}
+		include = append(include, dir.any())
 	}
 
 	produced := e.renderConfCall(&ConfCall{macro: stmt.Macro, args: stmt.Args}, confMacroBinding{name: strCythonInclude, values: include, bound: true})
