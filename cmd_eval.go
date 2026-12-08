@@ -875,6 +875,24 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 		prefix := ev.modText(mod.args[0])
 
+		// The modifier joins the prefix to the value (TString::Join in
+		// TCommandInfo::ApplyMods, devtools/ymake/macro_processor.cpp) and the arguments of
+		// the command are separated afterwards, so a prefix that ends with a space makes an
+		// argument of its own.
+		if strings.ContainsAny(prefix, " \t") {
+			prefixed := slices.Clone(words)
+
+			out = out[:mark]
+
+			for _, w := range prefixed {
+				for field := range strings.FieldsSeq(prefix + w.string()) {
+					out = append(out, internStr(field).any())
+				}
+			}
+
+			break
+		}
+
 		for j, w := range words {
 			words[j] = internV(prefix, w.string()).any()
 		}

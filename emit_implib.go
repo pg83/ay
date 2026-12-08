@@ -2,13 +2,10 @@ package main
 
 import "path/filepath"
 
-var implibKV = KV{P: pkIL, PC: pcYellow}
-
 type ImplibStmt struct {
 	DeclSeq    int
+	Args       []ANY
 	Path       string
-	Soname     string
-	Callback   string
 	FromBundle bool
 }
 
@@ -17,7 +14,7 @@ func parseImplib(args []ANY) ImplibStmt {
 		throwFmt("GENERATE_IMPLIB requires a library name and path")
 	}
 
-	s := ImplibStmt{Path: args[1].string(), Callback: "_"}
+	s := ImplibStmt{Args: args, Path: args[1].string()}
 
 	for i := 2; i < len(args); i++ {
 		switch args[i] {
@@ -30,12 +27,6 @@ func parseImplib(args []ANY) ImplibStmt {
 
 			if i == len(args) {
 				throwFmt("GENERATE_IMPLIB: %s requires a value", key)
-			}
-
-			if key == "SONAME" {
-				s.Soname = args[i].string()
-			} else {
-				s.Callback = args[i].string()
 			}
 		default:
 			throwFmt("GENERATE_IMPLIB: unexpected argument %q", args[i].string())
@@ -51,54 +42,36 @@ func implibOutputs(module, path string) []VFS {
 	return []VFS{build(module, "/", base, ".init.c"), build(module, "/", base, ".tramp.S")}
 }
 
+// GENERATE_IMPLIB of build/ymake.core.conf builds the wrapper of an external dynamic
+// library with contrib/tools/implib, and its .CMD names the tools of the clang resource
+// the generator needs (--readelf, --cxxfilt) along with the target, the callback and the
+// outputs, so the command is rendered from the configuration by the command engine.
 func (e *EmitContext) emitImplib(stmt ImplibStmt) {
+	produced := e.renderConfCall(&ConfCall{macro: tokGenerateImplib.str(), args: stmt.Args})
+
+	if len(produced.outputs) == 0 {
+		return
+	}
+
 	na := e.ctx.na
-	toolRef, toolPath := e.tool(argContribToolsImplib)
-	outs := na.vfsList(implibOutputs(e.instance.Path.relString(), stmt.Path)...)
-	args := []ANY{toolPath.any(), strTarget2.any(), internStr(string(e.instance.Platform.ISA)).any(), strDlopenCallback.any(), internStr(stmt.Callback).any(), strOutdir.any(), e.instance.Path.rel().build().any()}
-
-	if stmt.Soname != "" {
-		args = append(args, strLibraryLoadName.any(), internStr(stmt.Soname).any())
-	}
-
-	var libInput VFS
-
-	if stmt.FromBundle {
-		libInput = e.runProgramInputVFS(stmt.Path)
-		args = append(args, libInput.any())
-	} else {
-		args = append(args, internStr(stmt.Path).any())
-	}
-
-	value := resourceGlobalArgumentValue(args, e.peers.ResourceGlobals, &e.ctx.resourceEnv)
-
-	args = value.Args
-
+	node := produced.node
 	ref := e.ctx.emit.reserve()
+	pending := e.pendingEmit(func() { e.emitReservedNode(node, ref) })
+	refs := na.refList(produced.toolRefs...)
+	main := produced.outputs[0].path
 
-	pending := e.pendingEmit(func() {
-		inputs := na.inputList(na.vfsList(toolPath))
+	for _, output := range produced.outputs {
+		spec := GeneratedFileSpec{OutputPath: output.path, ProducerRef: ref, GeneratorRefs: refs,
+			OnUse: pending, ProducerMainOut: main}
 
-		if libInput != 0 {
-			inputs = na.inputList(na.vfsList(toolPath), na.vfsList(libInput))
+		if output.path != main {
+			spec.ClosureLeaves = na.vfsList(main)
 		}
 
-		e.emitReservedNode(NodeSpec{Node: Node{Platform: e.instance.Platform,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS, Resources: value.Resources}),
-			Env:  envVarsVCS, Inputs: inputs, Outputs: outs,
-			KV:             &implibKV,
-			ForeignDepRefs: na.refList(toolRef)}, input: InputSpec{roots: inputs[1:]},
-		}, ref)
-	})
+		e.register(spec)
 
-	for i, out := range outs {
-		var leaves []VFS
-
-		if i > 0 {
-			leaves = na.vfsList(outs[0])
+		if !output.noauto && generatedOutputAutoCompiles(output.path.relString()) {
+			e.enqueueSrc(SrcMeta{Source: output.path.any(), Prio: stmtPrioDefault, Seq: stmt.DeclSeq})
 		}
-
-		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref, OnUse: pending, ProducerMainOut: outs[0], ClosureLeaves: leaves})
-		e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault})
 	}
 }
