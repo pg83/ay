@@ -310,6 +310,7 @@ type SetStmt struct {
 	Plain        bool
 	LexicalValue string
 	Line         int
+	Private      bool
 }
 
 func newSetStmt(name string, nameEnv ENV, value string, line int) *SetStmt {
@@ -359,6 +360,7 @@ type UnknownStmt struct {
 	Line        int
 	Internal    bool
 	Expanded    bool
+	Private     bool
 }
 
 type IfStmt struct {
@@ -443,6 +445,7 @@ type DefaultVarStmt struct {
 	Value   string
 	ValueID STR
 	Line    int
+	Private bool
 }
 
 type RunProgramStmt struct {
@@ -1345,6 +1348,20 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 		p.lex.throwParse(nameTok.line, nameTok.col, format, a...)
 	})
 
+	// A setter of a makefile that names a variable starting with an underscore may only
+	// write it when the configuration lets it (TEvalContext::VarStatement): the statement
+	// is marked here and judged against the configuration where it is applied.
+	if len(args) > 0 && makefileSetter(nameTok.id) && strings.HasPrefix(args[0].string(), "_") {
+		switch st := p.stmtScratch[len(p.stmtScratch)-1].(type) {
+		case *SetStmt:
+			st.Private = true
+		case *DefaultVarStmt:
+			st.Private = true
+		case *UnknownStmt:
+			st.Private = true
+		}
+	}
+
 	if nameTok.lead != '_' {
 		return
 	}
@@ -1352,6 +1369,15 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 	if u, ok := p.stmtScratch[len(p.stmtScratch)-1].(*UnknownStmt); ok {
 		u.Internal = true
 	}
+}
+
+func makefileSetter(name STR) bool {
+	switch name {
+	case kwSET, tokSetAppend.str(), tokSetAppendWithGlobal.str(), kwDEFAULT, tokEnable.str(), tokDisable.str():
+		return true
+	}
+
+	return false
 }
 
 func capturesLexicalArgs(nameID STR) bool {

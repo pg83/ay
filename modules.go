@@ -2904,6 +2904,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *SetStmt:
+			if v.Private && ctx.refusesPrivateWrite(modulePath, kwSET.string(), v.Name, v.Line, onWarn, platform) {
+				continue
+			}
 
 			var valueID STR
 			var textInputs []SourceTextRange
@@ -3093,6 +3096,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			expandedEN.DeclSeq = d.nextDeclSeq()
 			d.enumSrcs = append(d.enumSrcs, expandedEN)
 		case *DefaultVarStmt:
+			if v.Private && ctx.refusesPrivateWrite(modulePath, kwDEFAULT.string(), v.VarName, v.Line, onWarn, platform) {
+				continue
+			}
+
 			value := expandSourceScalarVarRef(v.Value, env)
 			valueID := v.ValueID
 
@@ -3351,6 +3358,10 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.lintersTop = linters
 			collectStmts(ctx, modulePath, kind, language, taken, env, d, onWarn, platform)
 		case *UnknownStmt:
+			if v.Private && len(v.Args) > 0 && ctx.refusesPrivateWrite(modulePath, v.Raw.string(), v.Args[0].string(), v.Line, onWarn, platform) {
+				continue
+			}
+
 			if d.interpreting && d.runNotsPlugin(ctx, modulePath, kind, language, *v, env, onWarn, platform) {
 				continue
 			}
