@@ -763,7 +763,7 @@ func (e *EmitContext) cppProtoPB(src VFS, spec *ProtoSpec) []VFS {
 	d := e.d
 
 	cfg := ProtoPBConfig{
-		cppOutRoot: protoCPPOutRoot(d),
+		cppOutRoot: protoNamespaceText(d),
 		grpc:       d.grpc && spec.modulePlugins,
 	}
 
@@ -1069,6 +1069,17 @@ func protoCPPOutRootID(d *ModuleData) STR {
 	}
 
 	return 0
+}
+
+// $PROTO_NAMESPACE reaches the protoc command as it was written (build/conf/proto.conf
+// composes -I=./$PROTO_NAMESPACE and --cpp_out=...:$ARCADIA_BUILD_ROOT/$PROTO_NAMESPACE
+// textually), so a namespace of "." keeps its dot in those arguments.
+func protoNamespaceText(d *ModuleData) string {
+	if d.protoNamespace == nil {
+		return ""
+	}
+
+	return d.protoNamespace.textSTR().string()
 }
 
 func protoCPPOutRoot(d *ModuleData) string {

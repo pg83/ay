@@ -158,7 +158,7 @@ func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 
 	d.scanCtx = newModuleScanContext(ctx, instance, d, dedup(d.addIncl, d.addInclGlobal), nil, nil, protoInclude)
 
-	cppOutRoot := protoCPPOutRoot(d)
+	cppOutRoot := protoNamespaceText(d)
 	mid := descProtocIncludes(ctx.na, concat(dedup(d.protoIncludeLocal), span.includes), cppOutRoot)
 
 	mid = ctx.na.anyList(appendAnyLists(mid, d.protocFlags)...)
