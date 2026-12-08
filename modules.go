@@ -8,12 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 )
 
 var (
-	confPluginDepsCache sync.Map
 	dontExpandVars      = [...]ENV{envARCADIA_BUILD_ROOT, envARCADIA_ROOT, envBINDIR, envCURDIR, envPythonBin, envTestCaseRoot, envTestOutRoot, envTestSourceRoot, envTestWorkRoot}
 	pbRuntimeBaseString = pbRuntimeBaseVFS.string()
 	strExpandsToSelf    [tokenExpandRoots + 1]BitSet
@@ -38,15 +36,12 @@ var cythonSourceMacros = [...]STR{
 }
 
 const (
-	event2cppPluginName     = "event2cpp"
-	event2cppToolPath       = "tools/event2cpp"
 	stmtPrioDefault         = 2
 	stmtPrioSrcs            = 4
 	prioAddIncl             = 0
 	prioRuleAddIncl         = 2
 	prioOutputAddIncl       = 3
 	yaffPluginPath          = "library/cpp/yaff/tools/protoc_plugin"
-	yabsConfRel             = "build/internal/conf/project_specific/yabs.conf"
 	declSeqBlock            = 1 << 24
 	declSeqModuleEnd        = 1 << 40
 	declSeqText             = declSeqModuleEnd - 1
@@ -5021,23 +5016,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		applyAliceProtoIncludes(fs, modulePath, v, d)
 	case tokCompileNlg:
 		applyCompileNlg(modulePath, v, d)
-	case tokGenerateTopology:
-		_, lists := goMacroLists(v.Args, "ROS_MESSAGE_HEADERS")
-
-		addCPPProtoPlugin(d, CppProtoPlugin{
-			Name:           "golaunch_generator",
-			ToolPath:       "sdg/sdc/ros/configuration/golaunch/topology/generator",
-			OutputSuffixes: []string{".topology.pb.h"},
-			Deps:           []string{"sdg/sdc/ros/configuration/golaunch/topology/common_deps"},
-			ExtraOutFlag:   joinAnys(lists["ROS_MESSAGE_HEADERS"], ","),
-		})
-	case tokAliceCapability:
-		addCPPProtoPlugin(d, CppProtoPlugin{
-			Name:           "alice_capability_cpp",
-			ToolPath:       "yandex_io/tools/capability_gen",
-			OutputSuffixes: []string{".cap.h"},
-			Deps:           confPluginDeps(fs, "build/internal/conf/project_specific/alice.conf", "ALICE_CAPABILITY"),
-		})
 	case tokApphost:
 		itemDispatcher := ""
 		itemDispatcherHeader := ""
@@ -5068,28 +5046,17 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			Deps:           []string{"apphost/tools/stub_generator/cpp_includes"},
 			ExtraOutFlag:   "item_dispatcher=" + itemDispatcher + ",item_dispatcher_header=" + itemDispatcherHeader,
 		})
-	case tokCppEvlog:
-
-		addCPPProtoPlugin(d, CppProtoPlugin{
-			Name:     event2cppPluginName,
-			ToolPath: event2cppToolPath,
-			Deps:     []string{strLibraryCppEventlog.string()},
-		})
-	case tokYaff, tokYaffSchema:
-		var plugin CppProtoPlugin
-		var cpp bool
-
-		if v.Name == tokYaff {
-			plugin, cpp = parseYAFF(v, confProtoPlugin(fs, yabsConfRel, "YAFF").namespace)
-		} else {
-			plugin, cpp = parseYAFFSchema(v)
+	case tokCppEvlog, tokAliceCapability, tokGenerateTopology:
+		if plugin, ok := confProtoPlugin1(d, v, env, onWarn, modulePath); ok {
+			addCPPProtoPlugin(d, plugin)
 		}
+	case tokYaff, tokYaffSchema:
+		plugin, cpp := confProtoPlugin1(d, v, env, onWarn, modulePath)
 
 		if !cpp {
 			break
 		}
 
-		plugin.Deps = confPluginDeps(fs, yabsConfRel, "_YAFF_CPP_PLUGIN")
 		plugin.DeclSeq = d.nextDeclSeq()
 
 		if !isGoModuleType(d.unit.Type) {
@@ -5396,122 +5363,6 @@ func parseCPPProtoPlugin(v UnknownStmt) CppProtoPlugin {
 	}
 
 	return plugin
-}
-
-type YaffSections struct {
-	positional   []string
-	namespace    string
-	files        []string
-	experimental []string
-	cpp          bool
-	java         bool
-}
-
-func (s YaffSections) generatesCpp() bool {
-	return s.cpp || !s.java
-}
-
-func parseYAFFSections(v UnknownStmt) YaffSections {
-	var s YaffSections
-
-	section := STR(0)
-
-	for i := 0; i < len(v.Args); i++ {
-		a := v.Args[i]
-
-		switch a {
-		case kwNAMESPACE.any():
-			i++
-
-			if i >= len(v.Args) {
-				throwFmt("gen: %s NAMESPACE expects a value", v.Name)
-			}
-
-			s.namespace = v.Args[i].string()
-			markUserArg(v.Args[i])
-			section = STR(0)
-		case kwFILES.any():
-			section = kwFILES
-		case kwEXPERIMENTAL.any():
-			section = kwEXPERIMENTAL
-		case moduleLangTokenCpp.any():
-			s.cpp = true
-			section = STR(0)
-		case strJava4.any():
-			s.java = true
-			section = STR(0)
-		default:
-			markUserArg(a)
-
-			switch section {
-			case kwFILES:
-				s.files = append(s.files, a.string())
-			case kwEXPERIMENTAL:
-				s.experimental = append(s.experimental, a.string())
-			default:
-				s.positional = append(s.positional, a.string())
-			}
-		}
-	}
-
-	return s
-}
-
-func yaffExtraOutFlag(lead string, s YaffSections) string {
-	groups := []string{
-		lead,
-		strings.Join(prefixEach("file=", s.files), ","),
-		strings.Join(prefixEach("experimental=", s.experimental), ","),
-	}
-
-	return strings.Join(groups, ",")
-}
-
-func parseYAFF(v UnknownStmt, defaultNamespace string) (CppProtoPlugin, bool) {
-	s := parseYAFFSections(v)
-
-	if !slices.Contains(v.Args, kwNAMESPACE.any()) {
-		s.namespace = defaultNamespace
-	}
-
-	if len(s.positional) != 0 {
-		throwFmt("gen: YAFF got unexpected positional argument %q", s.positional[0])
-	}
-
-	return CppProtoPlugin{
-		Name:           "yaff",
-		ToolPath:       yaffPluginPath,
-		OutputSuffixes: []string{".yaff.h", ".yaff.cpp"},
-		ExtraOutFlag:   yaffExtraOutFlag("namespace="+s.namespace, s),
-	}, s.generatesCpp()
-}
-
-func parseYAFFSchema(v UnknownStmt) (CppProtoPlugin, bool) {
-	s := parseYAFFSections(v)
-
-	if len(s.positional) < 1 {
-		throwFmt("gen: YAFF_SCHEMA expects SCHEMA_NAME, got %d positional args", len(s.positional))
-	}
-
-	schemaName := s.positional[0]
-	namespace := s.namespace
-
-	if len(s.positional) >= 2 {
-		namespace = s.positional[1]
-	}
-
-	if len(s.positional) > 2 {
-		throwFmt("gen: YAFF_SCHEMA got unexpected positional argument %q", s.positional[2])
-	}
-
-	lead := "tag=" + schemaName + ",namespace=" + namespace
-
-	return CppProtoPlugin{
-		Name:           "yaff_" + schemaName,
-		ToolPath:       yaffPluginPath,
-		OutputSuffixes: []string{"_" + schemaName + ".yaff.h", "_" + schemaName + ".yaff.cpp"},
-		ExtraOutFlag:   yaffExtraOutFlag(lead, s),
-	}, s.generatesCpp()
 }
 
 func moduleAssignsLang(name TOK) bool {
@@ -7268,65 +7119,6 @@ func applyCompileNlg(modulePath string, v UnknownStmt, d *ModuleData) {
 	}
 
 	d.srcs = append(d.srcs, SrcMeta{Source: str("register.cpp"), Prio: stmtPrioDefault, Seq: d.nextDeclSeq(), Global: true})
-}
-
-type ConfPluginKey struct {
-	fs    *Tree
-	macro string
-}
-
-func confPluginDeps(fs *Tree, confRel, macro string) []string {
-	return confProtoPlugin(fs, confRel, macro).deps
-}
-
-type ConfProtoPlugin struct {
-	deps      []string
-	namespace string
-}
-
-func confProtoPlugin(fs *Tree, confRel, macro string) ConfProtoPlugin {
-	key := ConfPluginKey{fs: fs, macro: macro}
-
-	if v, ok := confPluginDepsCache.Load(key); ok {
-		return v.(ConfProtoPlugin)
-	}
-
-	var conf ConfProtoPlugin
-
-	if fs.isFile(srcRootRel, confRel) {
-		inMacro := false
-
-		for _, line := range strings.Split(string(concatChunks(fs.read(confRel))), "\n") {
-			line = strings.TrimSpace(line)
-
-			switch {
-			case strings.HasPrefix(line, "macro "+macro+"("):
-				inMacro = true
-
-				if _, value, ok := strings.Cut(line, `NAMESPACE="`); ok {
-					conf.namespace, _, _ = strings.Cut(value, `"`)
-				}
-			case inMacro && line == "}":
-				inMacro = false
-			case inMacro && strings.HasPrefix(line, "CPP_PROTO_PLUGIN"):
-				fields := strings.Fields(line[strings.IndexByte(line, '(')+1 : strings.LastIndexByte(line, ')')])
-
-				if i := slices.Index(fields, "DEPS"); i >= 0 {
-					for _, f := range fields[i+1:] {
-						if f == "EXTRA_OUT_FLAG" {
-							break
-						}
-
-						conf.deps = append(conf.deps, f)
-					}
-				}
-			}
-		}
-	}
-
-	confPluginDepsCache.Store(key, conf)
-
-	return conf
 }
 
 func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal bool, global, own []ANY, uses *CompilerFlagResourceUses, export func([]ANY) bool) ([]ANY, []ANY) {

@@ -13,7 +13,6 @@ var rawReadFuncs = map[string]bool{
 	"buildScriptTable":        true,
 	"confFile":                true,
 	"confProtoHeaderEpilogue": true,
-	"confProtoPlugin":         true,
 	"confRoot":                true,
 	"loadAutoincludeIndex":    true,
 	"loadBlacklist":           true,
