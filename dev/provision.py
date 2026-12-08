@@ -49,6 +49,7 @@ or supply the URL and SHA-256 of a verified raw archive. The validation stand
 continues to index and merge the configured source members.
 """
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -58,6 +59,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 
 if __package__:
     from .validation_lib import FULL_GRAPH_PROJECTION, LEGACY_GRAPH_PROJECTION, graph_projection
@@ -307,7 +309,16 @@ def copy_real(mount, slice_dir, rel):
         return
     dst = os.path.join(slice_dir, rel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copyfile(src, dst)
+    # A read of the arc working copy fails with EIO now and then; the next one succeeds.
+    for attempt in range(4):
+        try:
+            shutil.copyfile(src, dst)
+            return
+        except OSError as error:
+            if error.errno != errno.EIO or attempt == 3:
+                raise
+            print(f"[provision]   retry after {error} on {rel}", flush=True)
+            time.sleep(2 * (attempt + 1))
 
 
 def _progress(label, i, total, every=2000):
