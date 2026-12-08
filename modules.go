@@ -785,6 +785,43 @@ func bareRootShorthand(arg ANY) bool {
 	return text == "$S" || text == "$B" || strings.HasPrefix(text, "${BINDIR}") || strings.HasPrefix(text, "${CURDIR}")
 }
 
+func checkSrcDirs(fs *Tree, modulePath string, dirs []ANY, onWarn func(Warn)) {
+	report := func(text string) {
+		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: text})
+	}
+
+	for _, token := range dirs {
+		dir := token.string()
+		rooted, typed := moduleRootedVFS(modulePath, dir)
+
+		if !typed {
+			rooted = dirKey(dir).source()
+		}
+
+		if !rooted.isSource() {
+			report("Only source directories are allowed in [[alt1]]CHECK_SRCDIR[[rst]]: " + ymakeVFS(rooted))
+
+			continue
+		}
+
+		rel := dir
+
+		if typed {
+			rel = rooted.relString()
+		}
+
+		if rel == "." || strings.HasPrefix(rel, "./") || strings.HasPrefix(rel, "..") {
+			report("Relative path [[imp]]" + rel + "[[rst]] is not allowed in [[alt1]]CHECK_SRCDIR[[rst]]")
+
+			continue
+		}
+
+		if present, isDir := fs.existsID(srcRootRel, rooted.rel()); !(present && isDir) {
+			report("[[alt1]]SRCDIR[[rst]] to non existent directory " + ymakeVFS(rooted))
+		}
+	}
+}
+
 func moduleRootedVFS(modulePath string, path string) (VFS, bool) {
 	if vfsHasPrefix(path) {
 		return internClean(path), true
@@ -3659,6 +3696,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	switch v.macroName() {
 	case strMacrosWithError:
 		onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "MACROS_WITH_ERROR(" + strings.Join(anyStrs(v.Args), " ") + ") was not processed properly: Expected fail in MACROS_WITH_ERROR. Skip MACROS_WITH_ERROR"})
+
+		return true
+	case strCheckSrcdir:
+		checkSrcDirs(fs, modulePath, srcDirTokens(v.Args, env), onWarn)
 
 		return true
 	case strAssertNoYamake:

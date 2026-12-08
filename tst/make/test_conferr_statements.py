@@ -60,6 +60,19 @@ class StatementConfigureErrorsTest(MakeTest):
         self.library(f"CHECK_SRCDIR(${{ARCADIA_BUILD_ROOT}}/{self.project_name})")
         self.assertConfigureLikeYa()
 
+    def test_check_srcdir_with_a_relative_path(self):
+        self.library("CHECK_SRCDIR(../sources)")
+        self.assertConfigureLikeYa()
+
+    def test_check_srcdir_with_a_missing_directory(self):
+        self.library(f"CHECK_SRCDIR({self.project_name}/missing)")
+        self.assertConfigureLikeYa()
+
+    def test_check_srcdir_with_an_existing_directory(self):
+        self.write("sources/answer.cpp", "int answer() { return 42; }\n")
+        self.library(f"CHECK_SRCDIR({self.project_name}/sources ${{ARCADIA_ROOT}}/{self.project_name}/sources)")
+        self.assertConfigureLikeYa()
+
     def test_peerdir_with_a_relative_path(self):
         self.library("PEERDIR(../e2e)")
         self.assertConfigureLikeYa()

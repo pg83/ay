@@ -13,6 +13,40 @@
       "$S/__ay_e2e__": null
     }
   },
+  "StatementConfigureErrorsTest.test_check_srcdir_with_a_missing_directory": {
+    "configure_errors": {
+      "__ay_e2e__": [
+        [
+          "[[alt1]]SRCDIR[[rst]] to non existent directory $S/__ay_e2e__/missing",
+          0,
+          0
+        ]
+      ]
+    },
+    "make_files": {
+      "$S/__ay_e2e__": null
+    }
+  },
+  "StatementConfigureErrorsTest.test_check_srcdir_with_a_relative_path": {
+    "configure_errors": {
+      "__ay_e2e__": [
+        [
+          "Relative path [[imp]]../sources[[rst]] is not allowed in [[alt1]]CHECK_SRCDIR[[rst]]",
+          0,
+          0
+        ]
+      ]
+    },
+    "make_files": {
+      "$S/__ay_e2e__": null
+    }
+  },
+  "StatementConfigureErrorsTest.test_check_srcdir_with_an_existing_directory": {
+    "configure_errors": {},
+    "make_files": {
+      "$S/__ay_e2e__": null
+    }
+  },
   "StatementConfigureErrorsTest.test_data_autoupdated_without_a_configuration": {
     "configure_errors": {
       "__ay_e2e__": [
