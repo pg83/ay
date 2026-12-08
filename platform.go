@@ -248,7 +248,7 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
 	p.BuildTypeUpperSTR = p.ifEnv.str(envBUILD_TYPE)
 	p.DebugInfoFlags = debugInfoFlags(p.ifEnv, flags)
-	p.CLDebugInfo = clDebugInfoFlags(flags)
+	p.CLDebugInfo = clDebugInfoFlags(p.ifEnv, flags)
 	p.CompileCFlags = composeCompileCFlags(p.ifEnv, flags, p.DebugInfoFlags)
 	p.NoLibcBlock = noLibcBlock(p)
 	p.CFlags = configuredCompilerFlags(cflagsEnv, p.ifEnv)

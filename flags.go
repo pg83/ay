@@ -1,9 +1,6 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 var cxxStandardFlagChunk = []ANY{cxxStandardFlag.any()}
 
@@ -160,12 +157,16 @@ type CompileFlagBundle struct {
 	DebugInfo   []ANY
 }
 
-func clDebugInfoFlags(flags map[string]string) []ANY {
-	if !slices.Contains(splitShellWords(flags["_C_FLAGS"]), "$CL_DEBUG_INFO") {
-		return nil
+func clDebugInfoFlags(env Environment, flags map[string]string) []ANY {
+	var out []ANY
+
+	for _, word := range splitShellWords(flags["_C_FLAGS"]) {
+		if word == "$CL_DEBUG_INFO" || word == "$CL_DEBUG_INFO_DISABLE_CACHE__NO_UID__" {
+			out = append(out, configuredCompilerFlags(word, env)...)
+		}
 	}
 
-	return concat(debugPrefixMapFlags, xclangDebugCompilationDir)
+	return out
 }
 
 func composeCompileCFlags(env Environment, flags map[string]string, debugInfo []ANY) []ANY {

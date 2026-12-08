@@ -130,6 +130,18 @@ class DistbuildFlagsTest(MakeTest):
                 args = self.compiler_args(self.graph(*flags))
                 self.assertEqual("-fdebug-prefix-map=$(S)=/-S" in args, consistent)
 
+    def test_go_modules_force_consistent_debug_in_their_c_commands(self):
+        self.write("ya.make", "GO_LIBRARY(answer)\nCGO_SRCS(answer.go)\nSRCS(CGO_EXPORT native.c)\nEND()\n")
+        self.write("answer.go", 'package answer\nimport "C"\n//export Answer\nfunc Answer() C.int { return 42 }\n')
+        self.write("native.c", "int native_answer(void) { return 42; }\n")
+        option = "-DCONSISTENT_DEBUG=no"
+        for flags in ((), (option,), ("--dist", option)):
+            with self.subTest(flags=flags):
+                node = self.node(self.graph(*flags), "native.c.o")
+                args = [arg.replace("$(SOURCE_ROOT)", "$(S)") for command in node["cmds"] for arg in command["cmd_args"]]
+                # go.conf enables FORCE_CONSISTENT_DEBUG in the module; the global flag adds its own copy.
+                self.assertEqual(args.count("-fdebug-prefix-map=$(S)=/-S"), 1 if flags == (option,) else 2)
+
     def test_make_config_can_select_distbuild(self):
         self.native_program(macros="""IF (CONSISTENT_DEBUG == yes)
     CFLAGS(-DCONFIGURED_DIST_FLAG)
