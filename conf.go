@@ -2246,24 +2246,24 @@ func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
 
 	macro, present := c.program.macros[name]
 
-	if present && macro == nil {
-		return confStatementKey{name: name, multi: true}, true
-	}
-
 	if macro == nil {
+		if _, family := c.program.generics[name]; family {
+			if key, ok := c.specialCarrier(name, depth); ok {
+				return key, true
+			}
+
+			return confStatementKey{name: name}, false
+		}
+
+		if present {
+			return confStatementKey{name: name, multi: true}, true
+		}
+
 		return confStatementKey{name: name}, true
 	}
 
-	if depth < confMacroCallStackSize {
-		for _, call := range macro.calls {
-			if baseMacro(call.name) || dirStatement(call.name) {
-				continue
-			}
-
-			if key, ok := c.carrier(call.name, depth+1); ok {
-				return key, true
-			}
-		}
+	if key, ok := c.bodyCarrier(macro, depth); ok {
+		return key, true
 	}
 
 	if macro.command || macro.foreach {
@@ -2271,6 +2271,55 @@ func (c *Conf) carrier(name STR, depth int) (confStatementKey, bool) {
 	}
 
 	return confStatementKey{name: name}, false
+}
+
+func (c *Conf) bodyCarrier(macro *ConfMacro, depth int) (confStatementKey, bool) {
+	if depth >= confMacroCallStackSize {
+		return confStatementKey{}, false
+	}
+
+	for _, call := range macro.calls {
+		if baseMacro(call.name) || dirStatement(call.name) {
+			continue
+		}
+
+		if key, ok := c.carrier(call.name, depth+1); ok {
+			return key, true
+		}
+	}
+
+	return confStatementKey{}, false
+}
+
+// A macro of a family keeps its body in the specialisations and the generic one is empty;
+// ymake resolves the specialisation that the first argument of a call selects while it
+// flattens the body of a statement (TModuleDef::PrepareMacroCall through
+// TBuildConfiguration::GetSpecMacroName in devtools/ymake/module_loader.cpp), so the
+// statement carries what the specialisations carry, not an empty body.
+func (c *Conf) specialCarrier(name STR, depth int) (confStatementKey, bool) {
+	if _, family := c.program.generics[name]; !family {
+		return confStatementKey{}, false
+	}
+
+	values := make([]STR, 0, len(c.program.specials))
+
+	for key := range c.program.specials {
+		if key.name == name {
+			values = append(values, key.value)
+		}
+	}
+
+	slices.Sort(values)
+
+	for _, value := range values {
+		if special := c.program.specials[specialKey{name, value}]; special != nil {
+			if key, ok := c.bodyCarrier(special, depth); ok {
+				return key, true
+			}
+		}
+	}
+
+	return confStatementKey{}, false
 }
 
 func baseMacro(name STR) bool {
