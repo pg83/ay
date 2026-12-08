@@ -5994,6 +5994,24 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			stmt.Lint = d.pySrcGroups[group].Lint
 		}
 	}
+
+	// onpy_srcs (build/plugins/pybuild.py) generates a SWIG module with on_swig_python and
+	// then calls PY_SRCS(${ARCADIA_BUILD_ROOT}/<module dir>/<prefix>.py=<module>): the
+	// generated Python file is the source of a PY_SRCS call of its own, packed apart from
+	// the sources of this one.
+	for _, cMode := range [...]bool{true, false} {
+		for _, swig := range swigs {
+			if swig.CMode != cMode {
+				continue
+			}
+
+			nested := len(d.pySrcGroups)
+			arg := internV("${ARCADIA_BUILD_ROOT}/", modulePath, "/", swigOutputPrefix(swig.Src, swig.Module), ".py=", swig.Module).any()
+
+			d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{DeclSeq: d.nextDeclSeq(), ResourceOffset: len(d.resources), Prio: stmtPrioSrcs})
+			collectPySrcGroup(fs, modulePath, UnknownStmt{Name: tokPySrcs, Raw: tokPySrcs.str(), Args: []ANY{arg}, Line: v.Line}, d, env, onWarn, nested, call)
+		}
+	}
 }
 
 func (s PyScope) isMain(src string) bool {

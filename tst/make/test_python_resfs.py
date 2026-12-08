@@ -484,6 +484,35 @@ END()
             for path, _ in sources:
                 self.assertIn(self.node(graph, path)["uid"], node["deps"])
 
+    def test_swig_module_is_packed_by_its_own_py_srcs_call(self):
+        self.write("ya.make", "RECURSE(mixed py23)\n")
+        self.write("mixed/ya.make", "PY3_LIBRARY()\nPY_SRCS(SWIG_C TOP_LEVEL lib/__init__.py lib/_api.swg)\nEND()\n")
+        self.write("mixed/lib/__init__.py", "value = 1\n")
+        self.write("py23/ya.make", "PY23_LIBRARY()\nPY_SRCS(TOP_LEVEL api.swg=yandex_api)\nEND()\n")
+        for swig in ("mixed/lib/_api.swg", "py23/api.swg"):
+            self.write(swig, "%module api\n%inline %{ int answer(void) { return 42; } %}\n")
+        packs = self.packs(self.python_graph())
+        namespace = [self.namespace_record(f"{PROJECT}/mixed", ".")]
+        expected = {
+            "mixed": [([("mixed/lib/__init__.py", "py/lib/__init__.py", False)], namespace),
+                      ([("mixed/lib/_api.py", "py/lib/_api.py", True)], [])],
+            "py23": [([("py23/yandex_api.py", "py/yandex_api.py", True)], [])],
+        }
+        outputs = set()
+        for directory, batches in expected.items():
+            for batch, records in batches:
+                paths = [f"{PROJECT}/{path}" for path, _, _ in batch]
+                # A source keeps the path written in PY_SRCS; a generated one is named from the build root.
+                items = [(path + "-", dest, "${ARCADIA_BUILD_ROOT}/" + path if generated else written.split("/", 1)[1])
+                         for path, (written, dest, generated) in zip(paths, batch)]
+                inputs = [("$(B)/" if generated else "$(S)/") + path for path, (_, _, generated) in zip(paths, batch)]
+                output = self.pack_path([], items, records, f"{PROJECT}/{directory}")
+                with self.subTest(pack=batch[0][0]):
+                    self.assertIn(output, packs)
+                    self.assert_pack(packs[output], output, [], items, inputs, paths, records)
+                outputs.add(output)
+        self.assertEqual(set(packs), outputs)
+
     def test_program_receives_own_and_transitive_pack_outputs(self):
         self.write("ya.make", f"""PY3_PROGRAM(answer)
 PY_SRCS(MAIN main.py)
