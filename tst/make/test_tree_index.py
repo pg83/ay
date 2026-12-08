@@ -194,9 +194,7 @@ class TreeIndexTest(MakeTest):
                 warm = self.indexed("-k", AY_TREE_STRICT="1")
                 self.assertNotEqual(plain.stderr, "")
                 for result in (cold, warm):
-                    self.assertEqual(result.returncode, plain.returncode)
-                    self.assertEqual(result.stdout, plain.stdout)
-                    self.assertEqual(result.diagnostics, plain.stderr.rstrip("\n"))
+                    self.assert_same_graph(plain, result)
                 self.assertEqual(warm.reads, [])
 
     def test_compaction_keeps_only_the_facts_of_the_run(self):
