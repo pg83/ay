@@ -21,6 +21,11 @@ var (
 	userBuildTypes = []string{"debug", "release", "profile", "gprof", "valgrind", "valgrind-release", "coverage", "relwithdebinfo", "minsizerel", "debugnoasserts", "fastdebug"}
 )
 
+var yaDistbuildFlags = map[string]string{
+	"CONSISTENT_DEBUG": "yes",
+	"TS_HERMETIC":      "yes",
+}
+
 var yaHostToolchainFlags = map[string]string{
 	"NO_DEBUGINFO":     "yes",
 	"TOOL_BUILD_MODE":  "yes",
@@ -57,6 +62,7 @@ type MakeFlags struct {
 	targetPlat               string
 	hostPlat                 string
 	dflags                   map[string]string
+	globalFlags              map[string]string
 	tflags                   map[string]string
 	hflags                   map[string]string
 	platformFlags            map[string]string
@@ -288,6 +294,8 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 	copyStatsFlags(targetOptFlags, targetInternalYaFlags)
 	copyStatsFlags(targetOptFlags, rootTargetYaFlags)
 	copyStatsFlags(targetOptFlags, mf.dflags)
+
+	mf.globalFlags = maps.Clone(targetOptFlags)
 
 	disableFlake8Migrations := rootYaConf["disable_flake8_migrations"] != false
 
@@ -610,6 +618,12 @@ func parseMakeFlags(args []string) *MakeFlags {
 
 	if _, present := os.LookupEnv("YA_STRIP_PACKAGES_FROM_RESULTS"); present {
 		mf.stripPackagesFromResults = true
+	}
+
+	if mf.dist {
+		for name, value := range yaDistbuildFlags {
+			mf.dflags[name] = value
+		}
 	}
 
 	return mf

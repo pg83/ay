@@ -1319,8 +1319,8 @@ func testRecipes(recipes []string) string {
 func testFlags(mf *MakeFlags) []string {
 	flags := map[string]string{}
 
-	copyStatsFlags(flags, mf.dflags)
 	copyStatsFlags(flags, mf.tflags)
+	copyStatsFlags(flags, mf.globalFlags)
 
 	if mf.runTests > 0 {
 		flags["TESTS_REQUESTED"] = "yes"
