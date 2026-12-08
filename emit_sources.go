@@ -89,7 +89,9 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 
 		ref, out, accepted := e.emitCCWith(srcVFS, 0, e.ccInputsForSource(meta), meta.CompileRef)
 
-		if accepted {
+		// The object is a member of the archive only as an input of the module: a module
+		// whose .EXTS leaves .o out compiles the source and archives nothing of it.
+		if accepted && e.moduleInput(out.relString()) {
 			e.collectObj(ref, out, meta)
 		}
 	case srcExtGettext:

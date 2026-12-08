@@ -83,9 +83,7 @@ func (e *EmitContext) emitRunProgramStmt(rp *RunProgramStmt) {
 
 func (e *EmitContext) collectRunProgramObjects(rp *RunProgramStmt) {
 	collect := func(out ANY) {
-		ext := filepath.Ext(out.string())
-
-		if ext != ".o" && ext != ".obj" && ext != ".a" && (ext != ".lib" || isGoModuleType(e.d.unit.Type)) {
+		if !e.moduleInput(out.string()) {
 			return
 		}
 

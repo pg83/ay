@@ -102,6 +102,7 @@ type ConfFile struct {
 	commands map[string]*confCommand
 	selfPeer map[STR][]string
 	globals  map[STR][]string
+	exts     [2]map[STR][]string
 	tagOff   map[STR]bool
 	cmd      map[STR]string
 	epilogue map[STR]string
@@ -329,6 +330,16 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				}
 
 				conf.tagOff[internStr(top.guard)] = utilIsFalse(strings.TrimSpace(property))
+
+				continue
+			}
+
+			if property, global, ok := cutExtsProperty(line); ok && top.block == "module" && !top.skipped {
+				if conf.exts[global] == nil {
+					conf.exts[global] = map[STR][]string{}
+				}
+
+				conf.exts[global][internStr(top.guard)] = append(conf.exts[global][internStr(top.guard)], strings.Fields(property)...)
 
 				continue
 			}
@@ -1022,6 +1033,7 @@ type confModule struct {
 	sub           STR
 	selfPeers     []STR
 	globals       []STR
+	exts          [2][]string
 	tagOff        bool
 	cmd           string
 	epilogue      STR
@@ -1367,6 +1379,7 @@ func (t *confTables) build() {
 	body := map[STR][]ConfMacroCall{}
 	selfPeers := map[STR][]string{}
 	globals := map[STR][]string{}
+	exts := [2]map[STR][]string{{}, {}}
 	tagOff := map[STR]bool{}
 	commands := map[STR]string{}
 	epilogues := map[STR]string{}
@@ -1436,6 +1449,12 @@ func (t *confTables) build() {
 
 		for guard, names := range f.globals {
 			globals[guard] = append(globals[guard], names...)
+		}
+
+		for global := range f.exts {
+			for guard, names := range f.exts[global] {
+				exts[global][guard] = append(exts[global][guard], names...)
+			}
 		}
 
 		for guard, off := range f.tagOff {
@@ -1604,6 +1623,7 @@ func (t *confTables) build() {
 			module.aliases = aliases[module.variable.str()]
 			module.own = limits[module.variable.str()]
 			module.globals = internStrs(globals[module.variable.str()])
+			module.exts = [2][]string{exts[0][module.variable.str()], exts[1][module.variable.str()]}
 		}
 	}
 
@@ -3966,6 +3986,81 @@ func (c *Conf) exportsVariable(module *confModule, name STR) bool {
 	}
 
 	return false
+}
+
+func cutExtsProperty(line string) (string, int, bool) {
+	if property, ok := strings.CutPrefix(line, ".EXTS="); ok {
+		return property, 0, true
+	}
+
+	if property, ok := strings.CutPrefix(line, ".GLOBAL_EXTS="); ok {
+		return property, 1, true
+	}
+
+	return "", 0, false
+}
+
+// The input extensions of a module: .EXTS and .GLOBAL_EXTS add to them
+// (TModuleConf::SetProperty and AddExt, ".*" for every extension), and a module that
+// names none takes them from its parent (TModuleConf::Inherit,
+// devtools/ymake/config/config.cpp) -- the global ones together with the "every
+// extension" flag of the plain ones, as Inherit copies it.
+func (c *Conf) inputExts(module *confModule, global bool) (all bool, exts []string, known bool) {
+	slot := 0
+
+	if global {
+		slot = 1
+	}
+
+	for base := module; base != nil; base = c.tables.module(base.parent, "") {
+		if own := base.exts[slot]; len(own) > 0 {
+			all = slices.Contains(own, ".*")
+
+			if global && !all && base != module {
+				all, _, _ = c.inputExts(base, false)
+			}
+
+			return all, own, true
+		}
+	}
+
+	return false, nil, false
+}
+
+// TModuleDef::IsInput and IsGlobalInput (devtools/ymake/module_loader.cpp): a file is an
+// input of the module, a member of its archive, when its extension is one of the input
+// extensions of the module.
+func (c *Conf) isModuleInput(module *confModule, path string, global bool) (input, known bool) {
+	all, exts, known := c.inputExts(module, global)
+
+	if !known {
+		return false, false
+	}
+
+	if all {
+		return true, true
+	}
+
+	ext := pathExtension(path)
+
+	for _, e := range exts {
+		if strings.TrimPrefix(e, ".") == ext {
+			return true, true
+		}
+	}
+
+	return false, true
+}
+
+// NPath::Extension: the text after the last dot of the base name.
+func pathExtension(path string) string {
+	base := path[strings.LastIndexByte(path, '/')+1:]
+
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
+		return base[dot+1:]
+	}
+
+	return ""
 }
 
 // Only a module whose body calls ADD_CHECK_PY_IMPORTS gets the import check of

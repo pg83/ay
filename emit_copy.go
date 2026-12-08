@@ -37,7 +37,7 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry) {
 	st, info := e.registerCopyFile(entry)
 	demanded := !e.producersOnly()
 
-	if demanded && extIsArchiveMember(entry.Dst) {
+	if demanded && e.moduleInput(entry.Dst) {
 		e.collectObj(st.ref, st.dstVFS, SrcMeta{Prio: stmtPrioDefault})
 	}
 

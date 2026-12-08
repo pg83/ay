@@ -258,7 +258,8 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 
 	objInputs := na.vfsList(objPaths...)
 	topEnv := hostP.toolEnv()
-	deps := na.refList(na.objectBuildRefs(objRefs, objPaths)...)
+	// A producer of several members is one dependency of the archive.
+	deps := na.refList(dedup(na.objectBuildRefs(objRefs, objPaths))...)
 
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: na.cmdList(Cmd{CmdArgs: cmdArgs,

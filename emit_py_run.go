@@ -39,17 +39,21 @@ func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
 			continue
 		}
 
-		if !slices.Contains(rp.OUTFiles, token) && (rp.StdoutFile == nil || rp.StdoutNoAuto || token != *rp.StdoutFile) {
-			continue
-		}
-
-		switch {
-		case extIsArchiveMember(out):
+		if e.moduleInput(out) {
 			if !e.producersOnly() {
 				path := copyFileOutputVFS(instance.Path.relString(), out)
 
 				e.collectObj(e.codegen.mustInfo(path).ProducerRef, path, SrcMeta{Prio: stmtPrioDefault, Seq: rp.DeclSeq})
 			}
+
+			continue
+		}
+
+		if !slices.Contains(rp.OUTFiles, token) && (rp.StdoutFile == nil || rp.StdoutNoAuto || token != *rp.StdoutFile) {
+			continue
+		}
+
+		switch {
 		case isNativeSourceExt(out):
 			e.enqueueSrc(SrcMeta{Source: copyFileOutputVFS(instance.Path.relString(), out).any(), Prio: stmtPrioDefault, Auto: true})
 		case isCodegenProducingSrc(out):

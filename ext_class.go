@@ -295,6 +295,26 @@ func extIsArchiveMember(p string) bool {
 	return strings.HasSuffix(p, ".a") || strings.HasSuffix(p, ".o")
 }
 
+// An output of a command that is an input of the module is a member of its archive
+// (TModuleBuilder::AddSource checks TModuleDef::IsInput before anything else, even for a
+// noauto output, devtools/ymake/module_builder.cpp); a module the configuration does not
+// declare keeps the members ay always gave it.
+func (e *EmitContext) moduleInput(path string) bool {
+	// The Go sources of a Go module are inputs of its compile command, which ay feeds
+	// from the Go source path of the module, not from the list of archive members.
+	if isGoModuleType(e.d.unit.Type) && (strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".gosrc")) {
+		return false
+	}
+
+	if e.d.confModule != nil {
+		if input, known := e.instance.Platform.conf.isModuleInput(e.d.confModule, path, false); known {
+			return input
+		}
+	}
+
+	return extIsArchiveMember(path)
+}
+
 func extIsCOrHeaderSource(p string) bool {
 	return strings.HasSuffix(p, ".cpp") || strings.HasSuffix(p, ".cc") ||
 		strings.HasSuffix(p, ".cxx") || strings.HasSuffix(p, ".c") ||
