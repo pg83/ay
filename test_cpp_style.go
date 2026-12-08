@@ -3,15 +3,16 @@ package main
 import (
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 func (d *ModuleData) collectCPPStyle(stmt UnknownStmt, env Environment) {
-	d.styleChecks = append(d.styleChecks, cppStyleCheck(stmt, env))
+	d.styleChecks = append(d.styleChecks, cppStyleCheck(d.conf, &d.confMacroDepth, stmt, env))
 }
 
-func (d *JavaData) collectCPPStyle(fs *Tree, dir string, stmt UnknownStmt, env Environment) {
-	check := cppStyleCheck(stmt, env)
+func (d *JavaData) collectCPPStyle(fs *Tree, conf *Conf, dir string, stmt UnknownStmt, env Environment) {
+	check := cppStyleCheck(conf, &d.confMacroDepth, stmt, env)
 
 	for _, file := range headerFiles(fs, dir, []ANY{str4.any()}) {
 		check.Files = append(check.Files, file.source())
@@ -20,39 +21,69 @@ func (d *JavaData) collectCPPStyle(fs *Tree, dir string, stmt UnknownStmt, env E
 	d.styleChecks = append(d.styleChecks, check)
 }
 
-func cppStyleCheck(stmt UnknownStmt, env Environment) StyleCheck {
-	check := StyleCheck{Name: strClangFormat, CPP: true, ConfigMap: strBuildConfigTestsCppStyleDefaultConfigsJson, Wrapper: internStr(testClangFormatWrapperRel), Resource: strClangFormatResourceGlobal, Peer: strBuildPlatformClangFormat.string()}
+func cppStyleCheck(conf *Conf, depth *int, stmt UnknownStmt, env Environment) StyleCheck {
+	check := StyleCheck{CPP: true}
+	name := stmt.macroName()
+	macro := conf.alias(name)
 
-	switch stmt.Name {
-	case tokStyleCppMaps:
-		check.Name = strClangFormat18Vanilla
-		check.Depends = []STR{strMapsToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=maps/tools/clang-format", "custom_clang_format_bin=clang-format"}
-	case tokStyleCppUserSessions:
-		check.Name = strClangFormat18UserSessions
-		check.Depends = []STR{strQualityUserSessionsToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=quality/user_sessions/tools/clang-format", "custom_clang_format_bin=clang-format"}
-	case tokStyleCppYt:
-		check.Name = strClangFormatYt
-		check.Depends = []STR{strAdsCoreContribLibsClang16ToolsClangFormat}
-		check.ExtraParams = []string{"custom_clang_format=ads/core/contrib/libs/clang16/tools/clang-format"}
+	if macro == nil {
+		throwFmt("%s: the configuration has no such style macro", name.string())
 	}
 
-	if len(check.Depends) != 0 {
-		check.Resource = 0
-		check.Peer = ""
-	}
+	stmt.Raw = name
 
-	if value, ok := env.lookupSTR(envCppLintersDefaultConfigs); ok && value != strEmpty {
-		check.ConfigMap = value
-	}
+	var visit func(callee STR, args []ANY)
 
-	for i := 0; i < len(stmt.Args); i++ {
-		if stmt.Args[i] == kwCONFIG_TYPE.any() && i+1 < len(stmt.Args) {
-			i++
-			check.ConfigType = stmt.Args[i].string()
-			check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
+	visit = func(callee STR, args []ANY) {
+		if callee != strAddCppLinterCheck {
+			if nested := conf.alias(callee); nested != nil {
+				conf.macroCalls(nested, UnknownStmt{Raw: callee, Args: args}, env, depth, func(Warn) {}, "", visit)
+			}
+
+			return
 		}
+
+		key := ANY(0)
+
+		for _, arg := range args {
+			switch arg {
+			case kwNAME.any(), strWrapperScript2.any(), kwDEPENDS.any(), strDefaultConfigs.any(), strFileProcessingTime.any(), strExtraParams.any(), kwCONFIG_TYPE.any():
+				key = arg
+
+				continue
+			}
+
+			switch key {
+			case kwNAME.any():
+				check.Name, key = arg.str(), 0
+			case strWrapperScript2.any():
+				check.Wrapper, key = arg.str(), 0
+			case kwDEPENDS.any():
+				check.Depends = append(check.Depends, arg.str())
+			case strDefaultConfigs.any():
+				check.ConfigMap, key = arg.str(), 0
+			case strFileProcessingTime.any():
+				check.FileProcessingTime, key = throw2(strconv.ParseFloat(arg.string(), 64)), 0
+			case strExtraParams.any():
+				check.ExtraParams = append(check.ExtraParams, arg.string())
+			case kwCONFIG_TYPE.any():
+				check.ConfigType, key = arg.string(), 0
+				check.ConfigDir, _ = env.lookupENV(envModuleCommonConfigsDir)
+			}
+		}
+	}
+
+	conf.macroCalls(macro, stmt, env, depth, func(Warn) {}, "", visit)
+
+	if check.Name == 0 {
+		throwFmt("%s: the macro does not declare a C++ linter check", name.string())
+	}
+
+	switch check.Name {
+	case strClangFormat:
+		check.Resource, check.Peer = strClangFormatResourceGlobal, strBuildPlatformClangFormat.string()
+	case strStrictfmt:
+		check.Resource, check.Peer = strStrictfmtResourceGlobal, "build/external_resources/strictfmt"
 	}
 
 	return check
@@ -61,7 +92,7 @@ func cppStyleCheck(stmt UnknownStmt, env Environment) StyleCheck {
 func prepareCPPStyle(check *StyleCheck, project string) {
 	check.Files = sortedUniqueVFS(check.Files)
 
-	if len(check.Depends) != 0 && !customClangFormatAllowed(project) {
+	if slices.ContainsFunc(check.ExtraParams, func(param string) bool { return strings.Contains(param, "custom_clang_format") }) && !customClangFormatAllowed(project) {
 		throwFmt("STYLE: custom clang-format is not allowed in %s", project)
 	}
 }
@@ -186,9 +217,12 @@ func (e *EmitContext) cppStyleSourceResolved(src ANY, input VFS) ANY {
 }
 
 func customClangFormatAllowed(project string) bool {
-	return strings.HasPrefix(project, "adfox") || strings.HasPrefix(project, "ads") ||
-		strings.HasPrefix(project, "alice/agents/booking") || strings.HasPrefix(project, "bigrt") ||
-		strings.HasPrefix(project, "grut") || strings.HasPrefix(project, "quality/antifraud") ||
-		strings.HasPrefix(project, "quality/user_sessions") || strings.HasPrefix(project, "yabs") ||
-		strings.HasPrefix(project, "maps") || strings.HasPrefix(project, "yt")
+	for _, prefix := range [...]string{"adfox", "ads", "alice/agents/booking", "bigrt", "grut", "quality/antifraud", "quality/circle_metrics", "quality/user_sessions", "quality/webfresh",
+		"search/web/configurable_rearrange", "yabs", "maps", "yt"} {
+		if strings.HasPrefix(project, prefix) {
+			return true
+		}
+	}
+
+	return false
 }

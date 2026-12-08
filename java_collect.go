@@ -498,7 +498,7 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 
 			switch v.Name {
 			case tokStyleCpp, tokStyleCppMaps, tokStyleCppUserSessions, tokStyleCppYt:
-				d.collectCPPStyle(ctx.fs, jm.dir, stmt, env)
+				d.collectCPPStyle(ctx.fs, jm.instance.Platform.conf, jm.dir, stmt, env)
 
 				continue
 			case tokStyleJSON, tokStyleYAML, tokStyleYAMLConf, tokStyleYQL:

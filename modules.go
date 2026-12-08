@@ -241,6 +241,7 @@ type ModuleData struct {
 	discarded bool
 
 	confMacroDepth int
+	conf           *Conf
 	sourceEnv      EnvStore
 
 	styleChecks []StyleCheck
@@ -2508,6 +2509,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			owner := multimoduleOwner(v)
 
 			d.confModule = platform.conf.module(owner, moduleConfTag(owner, kind, language, d))
+			d.conf = platform.conf
 
 			for _, tag := range platform.conf.defaultOffTags(owner) {
 				if d.excludeTags == nil {

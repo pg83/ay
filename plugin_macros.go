@@ -82,7 +82,7 @@ var pluginMacroNames = map[STR]bool{
 	strAddClasspathClashCheck:                               true,
 	strAddClasspathClashCheckIfNotUberjar:                   true,
 	strAddClasspathClashCheckIfUberjar:                      true,
-	internStr("_ADD_CPP_LINTER_CHECK"):                      true,
+	strAddCppLinterCheck:                                    true,
 	internStr("_ADD_CUSTOM_EXPLICIT_LINTER_CHECK"):          true,
 	internStr("_ADD_DETEKT_REPORT_CHECK"):                   true,
 	internStr("_ADD_JAVA_STYLE_CHECKS"):                     true,
