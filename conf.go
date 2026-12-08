@@ -2022,7 +2022,8 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 
 	switch name {
 	case tokEnable.str(), tokDisable.str():
-		if len(words) != 1 || strings.IndexByte(words[0], '$') >= 0 {
+		// The setter writes its first argument only (TEvalContext::SetStatement).
+		if len(words) == 0 || strings.IndexByte(words[0], '$') >= 0 {
 			return out, false
 		}
 

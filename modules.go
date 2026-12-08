@@ -3488,6 +3488,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					expanded.Args = expandListPreSufArgs(v.Args, env)
 				} else if v.Name == tokUseRecipe {
 					expanded.Args = []ANY{internStr(collectTestRecipe(v.Args, env)).any()}
+				} else if v.Name == tokEnable || v.Name == tokDisable {
+					// The setter names its variable literally: TEvalContext::VarStatement hands the
+					// arguments to SetStatement before any substitution
+					// (devtools/ymake/lang/eval_context.cpp).
+					expanded.Args = v.Args
 				} else if v.Name != tokEnv && v.Name != tokAddCustomExplicitLinterCheck && !(v.Name == tokSetAppend && len(v.Args) > 0 && v.Args[0].str() == strTestEnvValue) {
 					if v.Name == tokPySrcs && d.usePython2 {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
@@ -3536,7 +3541,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 				if expanded.Name == tokEnable || expanded.Name == tokDisable || expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf {
 					for i, arg := range expanded.Args {
-						if (expanded.Name == tokSetAppend || expanded.Name == tokSetListPreSuf) && i > 0 {
+						if i > 0 {
 							break
 						}
 
@@ -4617,8 +4622,9 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokLj21Archive:
 		applyLj21ArchiveStmt(v, d)
 	case tokEnable:
-
-		for _, aTok := range v.Args {
+		// ENABLE and DISABLE write their first argument only (TEvalContext::SetStatement,
+		// devtools/ymake/lang/eval_context.cpp).
+		for _, aTok := range v.Args[:min(len(v.Args), 1)] {
 			a := aTok.textSTR()
 			name := internEnvSTR(a)
 
@@ -4643,8 +4649,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			}
 		}
 	case tokDisable:
-
-		for _, aTok := range v.Args {
+		for _, aTok := range v.Args[:min(len(v.Args), 1)] {
 			a := aTok.textSTR()
 			name := internEnvSTR(a)
 

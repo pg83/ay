@@ -994,7 +994,8 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwWITH_YA_1931:
 		env.setBool(envWithYa1931, true)
 	case strEnable:
-		for i, a := range args {
+		// ENABLE and DISABLE write their first argument only (TEvalContext::SetStatement).
+		for i, a := range args[:min(len(args), 1)] {
 			id := javaArgSTR(ids, i, a)
 			name := internEnvSTR(id)
 
@@ -1006,7 +1007,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 	case kwDISABLE_DATA_VALIDATION:
 		env.setBool(envValidateData, false)
 	case strDisable:
-		for i, a := range args {
+		for i, a := range args[:min(len(args), 1)] {
 			id := javaArgSTR(ids, i, a)
 			name := internEnvSTR(id)
 
