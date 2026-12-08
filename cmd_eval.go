@@ -151,6 +151,15 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 
 	ev.locals = locals
 	ev.render(tpl.script)
+
+	for _, output := range ev.outputs {
+		if info := e.codegen.lookup(output.path); info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial == e.frame.serial {
+			e.ctx.onWarn(Warn{Kind: WarnDupSrc, Where: makeFileWhere(e.instance.Path.relString()), Error: ymakeVFS(output.path) + " was already added in this project. Skip command: " + name.string()})
+
+			return
+		}
+	}
+
 	ev.emit(e)
 }
 
@@ -1519,12 +1528,20 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 		e.register(GeneratedFileSpec{OutputPath: target, ProducerRef: ref, GeneratorRefs: toolRefs})
 	}
 
+	main := node.Outputs[0]
+
 	for _, output := range ev.outputs {
 		if output.path == target {
 			continue
 		}
 
-		e.register(GeneratedFileSpec{OutputPath: output.path, ProducerRef: ref, GeneratorRefs: toolRefs})
+		spec := GeneratedFileSpec{OutputPath: output.path, ProducerRef: ref, GeneratorRefs: toolRefs}
+
+		if output.path != main {
+			spec.ProducerMainOut = main
+		}
+
+		e.register(spec)
 
 		if output.global {
 			e.moduleGlobals = append(e.moduleGlobals, output.path)

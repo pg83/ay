@@ -1036,6 +1036,11 @@ func (e *EmitContext) pyGenResourceItems(entries []PyGenResEntry) []ResourceItem
 
 		kvItem.setInput(en.path)
 		fileItem.setInput(en.path)
+
+		if info := e.codegen.lookup(en.path); info != nil && info.ProducerMainOut != 0 {
+			fileItem.AuxBuilds = e.ctx.na.vfsList(info.ProducerMainOut)
+		}
+
 		items = append(items, kvItem, fileItem)
 	}
 
