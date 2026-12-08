@@ -360,6 +360,7 @@ type ModuleData struct {
 	cOnlyFlagsGlobal        []ANY
 	sFlags                  []ANY
 	protocFlags             []ANY
+	cppProtoOpts            []CppProtoOpt
 	fbsNamespaces           []ANY
 	flatcAddIncl            []VFS
 	flatcAddInclGlobal      []VFS
@@ -5075,6 +5076,8 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 				for _, a := range v.Args[1:] {
 					d.goProtoOpts = append(d.goProtoOpts, GoProtoOpt{arg: a})
 				}
+			case strCppProtoOpts:
+				d.cppProtoOpts = append(d.cppProtoOpts, CppProtoOpt{text: joinAnysSTR(v.Args[1:], " "), plugins: len(d.cppProtoPlugins)})
 			case strSflags:
 				d.sFlags = append(d.sFlags, v.Args[1:]...)
 			case strUserCflags:

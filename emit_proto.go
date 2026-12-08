@@ -202,8 +202,78 @@ type protoPBPending struct {
 	protoSrc VFS
 	outputs  []VFS
 	spec     *ProtoSpec
+	opts     *ProtoOpts
 	pbRef    NodeRef
 	scoped   ScopedCommand
+}
+
+type CppProtoOpt struct {
+	text    STR
+	plugins int
+}
+
+type ProtoOpts struct {
+	args    []ANY
+	inputs  []VFS
+	tools   []VFS
+	refs    []NodeRef
+	induced []TypedInclude
+}
+
+func (e *EmitContext) renderProtoOpts(protoVFS VFS) *ProtoOpts {
+	ctx, d := e.ctx, e.d
+
+	if len(d.cppProtoOpts) == 0 {
+		return nil
+	}
+
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals, ev.auto = nil, false
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, strCppProtoOpts)
+
+	file := [1]ANY{protoVFS.any()}
+
+	ev.auto = true
+	ev.locals = []confMacroBinding{{name: strFile2, values: file[:], bound: true}}
+
+	for _, opt := range d.cppProtoOpts {
+		ev.render(ctx.cmdFragment(opt.text).script)
+	}
+
+	opts := &ProtoOpts{induced: append([]TypedInclude(nil), ev.induced...)}
+
+	for i, cmd := range ev.cmds {
+		for _, chunk := range cmd.CmdArgs {
+			if len(chunk) > 0 && d.cppProtoOpts[min(i, len(d.cppProtoOpts)-1)].plugins < len(d.cppProtoPlugins) {
+				throwFmt("%s: CPP_PROTO_OPTS arguments before a later proto plugin are not supported", e.instance.Path.relString())
+			}
+
+			opts.args = append(opts.args, chunk...)
+		}
+	}
+
+	if len(ev.outputs) > 0 || len(ev.includes) > 0 {
+		throwFmt("%s: outputs and output includes in CPP_PROTO_OPTS are not supported", e.instance.Path.relString())
+	}
+
+	for _, input := range ev.inputs {
+		opts.inputs = append(opts.inputs, input.path)
+	}
+
+	for _, tool := range ev.tools {
+		opts.tools = append(opts.tools, tool.binary)
+		opts.refs = append(opts.refs, tool.ref)
+	}
+
+	return opts
 }
 
 func (p *protoPBPending) emitPending() {
@@ -222,7 +292,7 @@ func (p *protoPBPending) emitPending() {
 		s.protoRel, s.protoSrc, c.cppStyleguideLDRef, c.protocLDRef,
 		c.grpcCppLDRef, c.cppStyleguideBinary, c.protocBinary, c.grpcCppBinary,
 		c.grpc, c.extraPlugins, c.emit.scanner.walkClosure(s.protoSrc, c.emit.d.scanCtx, scanDomainProto),
-		c.blocks, scope.protoIncludeArgs(c.emit.ctx.na), s.spec, s.outputs, s.pbRef,
+		c.blocks, scope.protoIncludeArgs(c.emit.ctx.na), s.spec, s.opts, s.outputs, s.pbRef,
 	)
 
 	p.common = c
@@ -373,7 +443,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 	*pending = protoPBPending{
 		common:   pe.pendingCommon,
 		protoRel: protoRel, protoSrc: protoVFS,
-		spec: spec, pbRef: pbRef,
+		spec: spec, pbRef: pbRef, opts: e.renderProtoOpts(protoVFS),
 	}
 
 	pbPE := e.pendingEmitter(pending)
@@ -457,6 +527,12 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			OnUse:          pbPE,
 			Scoped:         &pending.scoped,
 		})
+
+		if pending.opts != nil && len(pending.opts.induced) > 0 {
+			for _, output := range pending.outputs {
+				e.scanner.inheritInducedIncludes(output, pending.opts.induced, nil)
+			}
+		}
 
 		e.codegen.setMainOut(pbRef, pending.outputs)
 		e.completeProtoFileInputs(protoVFS, pending.outputs)
@@ -640,6 +716,12 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		})
 	}
 
+	if pending.opts != nil && len(pending.opts.induced) > 0 {
+		for _, output := range pending.outputs {
+			e.scanner.inheritInducedIncludes(output, pending.opts.induced, nil)
+		}
+	}
+
 	e.codegen.setMainOut(pbRef, pending.outputs)
 	e.completeProtoFileInputs(protoVFS, pending.outputs)
 
@@ -801,6 +883,7 @@ func (e *EmitContext) emitPB(
 	blocks PbArgBlocks,
 	includes []ANY,
 	spec *ProtoSpec,
+	opts *ProtoOpts,
 	outputs []VFS,
 	id NodeRef,
 ) {
@@ -808,7 +891,7 @@ func (e *EmitContext) emitPB(
 	na := e.ctx.na
 	outsChunk := na.anyChunkVFS(outputs)
 	relChunk := na.anyList(protoRel.any())
-	chunks := na.chunks.alloc(8)[:0]
+	chunks := na.chunks.alloc(9)[:0]
 
 	chunks = append(chunks, blocks.head, outsChunk, blocks.midHead, includes, blocks.midTail, relChunk)
 
@@ -820,11 +903,21 @@ func (e *EmitContext) emitPB(
 		chunks = append(chunks, blocks.tail)
 	}
 
+	if opts != nil && len(opts.args) > 0 {
+		chunks = append(chunks, opts.args)
+	}
+
 	na.chunks.commit(len(chunks))
 
 	cmdArgs := ArgChunks(chunks[:len(chunks):len(chunks)])
 	env := envVarsVCS
-	inputs := na.vfs.alloc(5 + len(extraPlugins))[:0]
+	extra := 0
+
+	if opts != nil {
+		extra = len(opts.tools) + len(opts.inputs)
+	}
+
+	inputs := na.vfs.alloc(5 + len(extraPlugins) + extra)[:0]
 
 	inputs = append(inputs, cppStyleguideBinary)
 
@@ -842,15 +935,24 @@ func (e *EmitContext) emitPB(
 		inputs = append(inputs, plugin.Binary)
 	}
 
+	if opts != nil {
+		inputs = append(inputs, opts.tools...)
+	}
+
 	toolEnd := len(inputs)
 
 	inputs = append(inputs, pbWrapperVFS)
 	inputs = append(inputs, srcVFS)
+
+	if opts != nil {
+		inputs = append(inputs, opts.inputs...)
+	}
+
 	na.vfs.commit(len(inputs))
 
 	inputs = inputs[:len(inputs):len(inputs)]
 
-	foreignDepRefs := na.noderefs.alloc(4 + len(extraPlugins))[:0]
+	foreignDepRefs := na.noderefs.alloc(4 + len(extraPlugins) + extra)[:0]
 
 	for _, r := range [3]NodeRef{cppStyleguideLDRef, grpcCppLDRef, protocLDRef} {
 		if r != 0 {
@@ -866,6 +968,10 @@ func (e *EmitContext) emitPB(
 		if plugin.LDRef != 0 {
 			foreignDepRefs = append(foreignDepRefs, plugin.LDRef)
 		}
+	}
+
+	if opts != nil {
+		foreignDepRefs = append(foreignDepRefs, opts.refs...)
 	}
 
 	foreignDepRefs = dedupRefs(foreignDepRefs)

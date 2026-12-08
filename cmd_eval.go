@@ -80,6 +80,7 @@ type CmdEval struct {
 	resources []STR
 	uris      []STR
 	includes  []ANY
+	induced   []TypedInclude
 	peers     []VFS
 	auto      bool
 	syntactic int
@@ -239,6 +240,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
+	ev.induced = ev.induced[:0]
 	ev.kv = KV{}
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
@@ -789,6 +791,22 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 			}
 
 			ev.includes = append(ev.includes, w)
+		}
+	case cmdFnInducedDeps:
+		if len(mod.args) != 1 {
+			throwFmt("%s: modifier induced_deps expects a type", ev.name.string())
+		}
+
+		kind := internStr(ev.modText(mod.args[0]))
+
+		for _, w := range words {
+			if text := w.string(); w.vfs() == 0 && vfsHasPrefix(text) {
+				w = internClean(text).any()
+			} else if path := cmdTypedPath(text); path != 0 {
+				w = path.any()
+			}
+
+			ev.induced = append(ev.induced, TypedInclude{Type: kind, Include: IncludeDirective{kind: includeQuoted, target: includeTarget(w)}})
 		}
 	case cmdFnSetEnv:
 		for _, w := range words {
