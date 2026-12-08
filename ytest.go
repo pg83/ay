@@ -76,6 +76,7 @@ type TestOpts struct {
 	contextRef         NodeRef
 
 	dirOutputsInNodes bool
+	stripIdle         bool
 }
 
 func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
@@ -100,6 +101,7 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 		descriptor:   testPlatformDescriptor(mf),
 		context:      testContextLines(mf),
 		contextReqs:  &Requirements{Network: nwRestricted},
+		stripIdle:    mf.stripIdle,
 	}
 
 	opts.dirOutputsInNodes = yaConf["dir_outputs_in_nodes"] == true

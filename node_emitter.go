@@ -23,6 +23,8 @@ type Graph struct {
 type StreamingEmitter struct {
 	addModulesToResults      bool
 	stripPackagesFromResults bool
+	stripIdleBuildResults    bool
+	testRequired             BitSet
 	keepGoing                bool
 	onWarn                   func(Warn)
 	nodes                    Vec[*Node]
@@ -184,6 +186,10 @@ func (ctx *GenCtx) activateSelectedInputs(selected BitSet, stack []NodeRef) BitS
 }
 
 func (e *StreamingEmitter) finish() []NodeRef {
+	if e.stripIdleBuildResults {
+		e.stripIdleResults()
+	}
+
 	if e.stripPackagesFromResults {
 		e.stripPackageResults()
 	}
@@ -284,6 +290,19 @@ func (e *StreamingEmitter) dropUnresolvable(stuck []NodeRef) {
 	e.results = results
 }
 
+func (e *StreamingEmitter) stripIdleResults() {
+	results := e.results[:0]
+
+	for _, ref := range e.results {
+		if e.testRequired.has(uint32(ref)) && e.nodes.s[ref] != nil {
+			results = append(results, ref)
+		}
+	}
+
+	e.results = results
+	e.stripGraph()
+}
+
 func (e *StreamingEmitter) stripPackageResults() {
 	results := e.results[:0]
 
@@ -296,8 +315,11 @@ func (e *StreamingEmitter) stripPackageResults() {
 	}
 
 	e.results = results
+	e.stripGraph()
+}
 
-	stack := append([]NodeRef(nil), results...)
+func (e *StreamingEmitter) stripGraph() {
+	stack := append([]NodeRef(nil), e.results...)
 
 	var live BitSet
 

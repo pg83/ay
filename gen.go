@@ -383,6 +383,7 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []
 	ctx := newGenCtx(fs, parsers, hostP, targetP, emitter, onWarn, tests, keepGoing)
 
 	ctx.loops, ctx.excluded = pass.loops, pass.excluded
+	emitter.stripIdleBuildResults = tests != nil && tests.stripIdle
 
 	discovered := make([]DiscoveredTargets, len(targets))
 	all := make([]DiscoveredModule, 0, len(targets))

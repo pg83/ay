@@ -70,6 +70,8 @@ type MakeFlags struct {
 	verbose                  bool
 	testLevel                int
 	runTests                 int
+	stripIdle                bool
+	stripIdleArg             *bool
 	testSizes                []string
 	testTags                 []string
 	sandboxing               bool
@@ -432,13 +434,14 @@ func parseMakeFlags(args []string) *MakeFlags {
 	state := getopt.NewState(append([]string{"ay-make"}, args...))
 
 	config := getopt.Config{
-		Opts: getopt.OptStr("GrdktThx:D:j:B:o:I:C:"),
+		Opts: getopt.OptStr("GrdktThbx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
 			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-traceback:," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
-			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:,tree-shared:,tree-compact,no-tree-index"),
+			"profile:,stages:,save-context-to:,save-graph-to:,log-file:,evlog-file:,html-display:,evlog-node-stat,dist-priority:,tree-index:,tree-shared:,tree-compact,no-tree-index," +
+			"strip-idle-build-results,no-strip-idle-build-results,build-all"),
 		Mode: getopt.ModeInOrder,
 		Func: getopt.FuncGetOptLong,
 	}
@@ -534,6 +537,10 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.testTags = append(mf.testTags, opt.OptArg)
 		case opt.Name == "dist":
 			mf.dist = true
+		case opt.Name == "strip-idle-build-results":
+			mf.stripIdleArg = ptr(true)
+		case opt.Char == 'b' || opt.Name == "build-all" || opt.Name == "no-strip-idle-build-results":
+			mf.stripIdleArg = ptr(false)
 		case opt.Name == "cache-tests":
 			mf.cacheTests = true
 		case opt.Name == "tests-retries":
@@ -635,6 +642,20 @@ func (mf *MakeFlags) applyYaConf(conf map[string]any) {
 		for name, value := range yaDistbuildFlags {
 			mf.dflags[name] = value
 		}
+	}
+
+	mf.stripIdle = true
+
+	if value, ok := conf["strip_idle_build_results"]; ok {
+		mf.stripIdle = pythonTruthy(value)
+	}
+
+	if value, ok := os.LookupEnv("YA_STRIP_IDLE_BUILD_RESULTS"); ok {
+		mf.stripIdle = envEnabled(value)
+	}
+
+	if mf.stripIdleArg != nil {
+		mf.stripIdle = *mf.stripIdleArg
 	}
 }
 

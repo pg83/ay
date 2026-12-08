@@ -291,7 +291,8 @@ class ExecutorTest(MakeTest):
         for index, restart in enumerate(("first", "second"), 1):
             with self.subTest(restart=restart):
                 self.write("ya.make", f"UNION(answer)\nVALIDATE_DATA_RESTART({restart})\nFROM_SANDBOX(FILE 123456789 OUT_NOAUTO unused.txt)\nCOPY_FILE(value.txt value.out)\nEXPLICIT_OUTPUTS(${{BINDIR}}/value.out)\nEND()\n")
-                result = self.execute("-t", "--cmd-prefix", prefix, "--cmd-prefix", python_prefix, ninja=False)
+                # The union is not needed by the validation suite: only --build-all keeps it with -t.
+                result = self.execute("-t", "--build-all", "--cmd-prefix", prefix, "--cmd-prefix", python_prefix, ninja=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 records = [json.loads(line) for line in calls.read_text().splitlines()]
                 validation = [args for args in records if args[0] == "run_test"]

@@ -164,6 +164,11 @@ func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) {
 
 		for _, ref := range ctx.emitTestSuite(suite) {
 			ctx.emit.result(ref)
+			ctx.emit.testRequired.add(uint32(ref))
+
+			for _, dependency := range suite.deps {
+				ctx.emit.testRequired.add(uint32(dependency))
+			}
 		}
 	}
 }
