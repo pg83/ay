@@ -2744,10 +2744,14 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	fullPeerAddInclGlobal := ctx.na.vfsList(peerAddInclGlobal...)
 
-	for _, stmt := range d.pchFiles {
-		out := copyFileOutputVFS(instance.Path.relString(), stmt.Output.string())
-
-		pchFlagsGlobal = append(pchFlagsGlobal, internV("--include-pch=", out.string()).any())
+	// GEN_PCH_FILE puts the flag of the header it generates in $_PCH_FLAGS with
+	// SET_APPEND_WITH_GLOBAL (build/internal/conf/project_specific/sdc/sdc.conf) and
+	// $_C_CPP_WRAPPER passes $_PCH_FLAGS_GLOBAL to the compiler wrapper
+	// (build/conf/compilers/gnu_compiler.conf), so the flags of the module come from that
+	// variable, rendered as the wrapper renders it, and a module that clears the variable
+	// compiles without them.
+	if value := (Environment{s: &frame.ifEnv}).str(envPchFlagsGlobal); value != 0 && value != strEmpty {
+		pchFlagsGlobal = append(pchFlagsGlobal, e.renderFragment(envPchFlagsGlobal.str(), value).args...)
 	}
 
 	pchFlagsGlobal = ctx.argSlices.internCopy(dedup(pchFlagsGlobal))
@@ -3127,7 +3131,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		arRef = goRef
 		arPath = ptr(goPath)
-	} else if len(local.refs) > 0 && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
+	} else if (len(local.refs) > 0 || d.fakeSourceDisabled()) && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 			arRef = e.emitCudaDeviceLink(arBaseName, local, arPluginVFS)
 		} else if perModuleCCTag != 0 {

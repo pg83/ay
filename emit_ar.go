@@ -25,7 +25,7 @@ func (e *EmitContext) emitARNamed(
 	emit *StreamingEmitter,
 ) NodeRef {
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, tc, hostP, emit.nodeArenas())
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, e.linkLibExtraFor(false), tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -182,7 +182,7 @@ func (e *EmitContext) emitARNode(
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, tc, hostP, emit.nodeArenas())
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, e.linkLibExtraFor(true), tc, hostP, emit.nodeArenas())
 	buildDeps := e.ctx.na.refList(node.DepRefs...)
 
 	e.includeNodeInputs(&node)
@@ -195,7 +195,7 @@ func (e *EmitContext) emitARNode(
 	return ref
 }
 
-func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPlugin *renderedFragment, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
+func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPlugin, extraInput *renderedFragment, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
 	if instance.Platform.MSVC {
 		return composeMSVCLibNode(instance, archivePath, objRefs, objPaths, tc, na)
 	}
@@ -205,6 +205,10 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 
 	if arPlugin != nil {
 		plugin = len(arPlugin.args)
+	}
+
+	if extraInput != nil {
+		plugin += len(extraInput.args)
 	}
 
 	tail := na.anys.alloc(2 + plugin + len(objPaths))[:0]
@@ -219,6 +223,10 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 		tail = append(tail, p.any())
 	}
 
+	if extraInput != nil {
+		tail = append(tail, extraInput.args...)
+	}
+
 	na.anys.commit(len(tail))
 
 	cmdArgs := na.chunkList(tc.ARCmdHead, tail[:len(tail):len(tail)])
@@ -228,12 +236,20 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 		inputs += len(arPlugin.inputs)
 	}
 
+	if extraInput != nil {
+		inputs += len(extraInput.inputs)
+	}
+
 	inputTail := na.vfs.alloc(inputs)[:0]
 
 	inputTail = append(inputTail, buildScriptsLinkLibPy)
 
 	if arPlugin != nil {
 		inputTail = append(inputTail, arPlugin.inputs...)
+	}
+
+	if extraInput != nil {
+		inputTail = append(inputTail, extraInput.inputs...)
 	}
 
 	na.vfs.commit(len(inputTail))

@@ -1,5 +1,16 @@
 package main
 
+// A handler of ay models the command of these macros, not the variables their bodies set,
+// and ymake runs those as the statement is read: TModuleDef::ProcessBaseMacro executes
+// every base macro of a flattened body (devtools/ymake/module_loader.h) before the
+// statements that follow it in the makefile are read. GEN_PCH_FILE of
+// build/internal/conf/project_specific/sdc/sdc.conf keeps its module out of the fake ones
+// that way, collects the headers it generates for the inputs of the archive and adds the
+// compile flag of each one, which a later SET of the makefile may clear.
+var confBodyVariableMacros = map[TOK]bool{
+	tokGenPchFile: true,
+}
+
 var handledMacroTokens = map[TOK]bool{
 	tokPyProgramPlugin:                    true,
 	tokSplitDwarf:                         true,

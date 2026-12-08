@@ -201,12 +201,24 @@ func (d *ModuleData) fakeModuleSet() bool {
 	return ok && stringIsTruthy(value.string())
 }
 
+// A module with nothing to build is marked fake, and then it has no archive, only when it
+// asks for a fake source: TModuleBuilder::InterpretMakefile marks the module fake for
+// "!HasBuildFrom && NEED_ADD_FAKE_SRC" (devtools/ymake/module_builder.cpp), and
+// GEN_PCH_FILE of build/internal/conf/project_specific/sdc/sdc.conf turns the request off
+// so that a header-only producer of a precompiled header keeps its archive, with the
+// header as an input of it.
+func (d *ModuleData) fakeSourceDisabled() bool {
+	value, ok := d.setVars.get(strNeedAddFakeSrc), d.setVars.has(strNeedAddFakeSrc)
+
+	return ok && !stringIsTruthy(value.string())
+}
+
 func (e *EmitContext) moduleIsFake(result *ModuleEmitResult) bool {
 	if e.d.fakeModuleSet() {
 		return true
 	}
 
-	if value, ok := e.d.setVars.get(strNeedAddFakeSrc), e.d.setVars.has(strNeedAddFakeSrc); ok && !stringIsTruthy(value.string()) {
+	if e.d.fakeSourceDisabled() {
 		return false
 	}
 

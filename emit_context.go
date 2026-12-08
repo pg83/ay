@@ -72,6 +72,8 @@ type EmitContext struct {
 	ccWrappers         map[VFS]*renderedFragment
 	arPlugin           *renderedFragment
 	arPluginDone       bool
+	linkLibExtra       *renderedFragment
+	linkLibExtraDone   bool
 	cvScratch          []Closure
 	peerScratch        []string
 	orderedCC          []VFS

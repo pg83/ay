@@ -3556,6 +3556,10 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 	if handled && !macro.dirs {
 		d.deferBodyGuards(platform, macro, 0)
 
+		if confBodyVariableMacros[v.Name] {
+			d.applyBodyVariables(ctx, modulePath, kind, language, v, env, onWarn, platform)
+		}
+
 		return
 	}
 
@@ -3580,6 +3584,47 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		markImplicitPeers(stmts)
 		collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 	})
+}
+
+// The handler of a statement in ay models the command of its macro, not the variables the
+// body of that macro sets, and ymake runs those as the statement is read: every base macro
+// of a flattened body is executed by TModuleDef::ProcessBaseMacro
+// (devtools/ymake/module_loader.h), whatever the statement itself does when the map of
+// statements is interpreted. GEN_PCH_FILE of
+// build/internal/conf/project_specific/sdc/sdc.conf keeps its module out of the fake ones
+// that way, collects the headers it generates and adds them to the inputs of the archive.
+func (d *ModuleData) applyBodyVariables(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
+	var visit func(macro *ConfMacro, name STR, args []ANY)
+
+	visit = func(macro *ConfMacro, name STR, args []ANY) {
+		platform.conf.macroCalls(macro, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
+			if dirStatement(callee) {
+				return
+			}
+
+			if !baseMacro(callee) {
+				nested := platform.conf.special(callee, args)
+
+				if nested == nil {
+					nested = platform.conf.alias(callee)
+				}
+
+				if nested != nil {
+					visit(nested, callee, args)
+				}
+
+				return
+			}
+
+			d.collectMacroCall(ctx, modulePath, kind, language, callee, args, v.Line, env, onWarn, platform)
+		})
+	}
+
+	name := v.macroName()
+
+	if macro := platform.conf.alias(name); macro != nil {
+		visit(macro, name, v.Args)
+	}
 }
 
 func (d *ModuleData) deferBodyGuards(platform *Platform, macro *ConfMacro, depth int) {

@@ -37,8 +37,12 @@ func (e *EmitContext) renderFragment(name, text STR, locals ...confMacroBinding)
 		}
 	}
 
+	// A command keeps every input once (TNodeAddCtx::AddUniqueDep), and a recipe of the
+	// configuration may name the same file twice.
 	for _, input := range ev.inputs {
-		out.inputs = append(out.inputs, input.path)
+		if !slices.Contains(out.inputs, input.path) {
+			out.inputs = append(out.inputs, input.path)
+		}
 	}
 
 	for _, tool := range ev.tools {
@@ -134,6 +138,53 @@ func (e *EmitContext) arPluginRecipe(global bool) *renderedFragment {
 	}
 
 	return e.arPlugin
+}
+
+// $_LD_LINK_LIB_EXTRA_INPUT of build/conf/linkers/ld.conf ends the archive command
+// ($_LD_TAIL_LINK_LIB) with what a module added to it: GEN_PCH_FILE of
+// build/internal/conf/project_specific/sdc/sdc.conf appends ${hide;input:_SDC_PCH_INPUTS},
+// so the precompiled header it generates becomes an input of the archive of its module.
+func (e *EmitContext) linkLibExtraInput() *renderedFragment {
+	if e.linkLibExtraDone {
+		return e.linkLibExtra
+	}
+
+	e.linkLibExtraDone = true
+
+	env := Environment{s: &e.frame.ifEnv}
+
+	if value := env.str(envLdLinkLibExtraInput); value != 0 && value != strEmpty {
+		rendered := e.renderFragment(envLdLinkLibExtraInput.str(), value)
+
+		if len(rendered.args) > 0 || len(rendered.inputs) > 0 {
+			e.linkLibExtra = &rendered
+		}
+	}
+
+	return e.linkLibExtra
+}
+
+// The archive command that reads $_LD_LINK_LIB_EXTRA_INPUT gets it, as with the plugin
+// recipe: both LINK_LIB and GLOBAL_LINK_LIB of build/conf/linkers/ld.conf end with
+// $_LD_TAIL_LINK_LIB, but a configuration may spell the tail in one of them only.
+func (e *EmitContext) linkLibExtraFor(global bool) *renderedFragment {
+	extra := e.linkLibExtraInput()
+
+	if extra == nil {
+		return nil
+	}
+
+	command := envLinkLib
+
+	if global {
+		command = envGlobalLinkLib
+	}
+
+	if !e.commandReadsVar(command, envLdLinkLibExtraInput, 0) {
+		return nil
+	}
+
+	return extra
 }
 
 // Whether a command of the configuration reads a variable, through the variables it
