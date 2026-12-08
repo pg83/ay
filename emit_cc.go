@@ -233,7 +233,8 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 	blocks := compilerCommandBlocks(in.CCBlocks, isCxx)
 	tok := na.anyList(inVFS.any(), argDashC.any(), argDashO.any(), outVFS.any())
 	inChunk := tok[0:1]
-	wrapcc := len(blocks.wrapHead) > 0
+	wrapper := e.ccWrapperFor(inVFS)
+	wrapcc := wrapper == nil && len(blocks.wrapHead) > 0
 	compiler := blocks.cHead
 
 	var tail []ANY
@@ -247,6 +248,10 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	if wrapcc {
 		total += 3
+	}
+
+	if wrapper != nil {
+		total++
 	}
 
 	if len(tail) > 0 {
@@ -267,6 +272,11 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	chunks := na.chunks.alloc(total)
 	k := 0
+
+	if wrapper != nil {
+		chunks[k] = wrapper.args
+		k++
+	}
 
 	if wrapcc {
 		chunks[k] = blocks.wrapHead
@@ -331,6 +341,10 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		nInputs++
 	}
 
+	if wrapper != nil && len(wrapper.inputs) > 0 {
+		nInputs++
+	}
+
 	if len(in.IncludeInputs) > 0 {
 		nInputs++
 	}
@@ -343,6 +357,10 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 
 	if wrapcc {
 		inputChunks = append(inputChunks, wrapccPyChunk)
+	}
+
+	if wrapper != nil && len(wrapper.inputs) > 0 {
+		inputChunks = append(inputChunks, na.vfsList(wrapper.inputs...))
 	}
 
 	regular := len(inputChunks)
@@ -372,11 +390,19 @@ func (e *EmitContext) composeCCNodeAt(srcVFS, outVFS VFS, in ModuleCCInputs, hos
 		cmds = na.cmdList(compilerCmd)
 	}
 
+	if wrapper != nil {
+		resources = resourceKeyUnion(resources, wrapper.resources)
+	}
+
 	node := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: cmds,
 		Env:  env, Inputs: allInputs, Outputs: na.vfsList(outVFS),
 		KV:        kv,
 		Resources: resources}, input: InputSpec{root: in.IncludeView.self, existingSource: in.ExistingSource},
+	}
+
+	if wrapper != nil {
+		node.ForeignDepRefs = na.refList(wrapper.tools...)
 	}
 
 	node.setRegularInputs(regular)

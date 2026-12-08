@@ -53,6 +53,7 @@ var (
 	envCATBOOST_OPENSOURCE                    = internEnv("CATBOOST_OPENSOURCE")
 	envCAsCxxFlags                            = internEnv("C_AS_CXX_FLAGS")
 	envCC                                     = internEnv("CC")
+	envCCppWrapper                            = internEnv("_C_CPP_WRAPPER")
 	envCFlagsPlatform                         = internEnv("C_FLAGS_PLATFORM")
 	envCGO_ENABLED                            = internEnv("CGO_ENABLED")
 	envCHECK_DEPENDENT_DIRS_RESTRICTIONS      = internEnv("CHECK_DEPENDENT_DIRS_RESTRICTIONS")

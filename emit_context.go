@@ -69,6 +69,7 @@ type EmitContext struct {
 	resEntries         []PyGenResEntry
 	resStrBuf          []byte
 	prodVFS            []VFS
+	ccWrappers         map[VFS]*renderedFragment
 	cvScratch          []Closure
 	peerScratch        []string
 	orderedCC          []VFS
@@ -185,6 +186,7 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		resEntries:        scrub(prev.resEntries),
 		resStrBuf:         prev.resStrBuf[:0],
 		prodVFS:           prev.prodVFS[:0],
+		ccWrappers:        clearedMap(prev.ccWrappers),
 		cvScratch:         scrub(prev.cvScratch),
 		peerScratch:       scrub(prev.peerScratch),
 		orderedCC:         prev.orderedCC[:0],
