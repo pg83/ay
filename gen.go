@@ -2728,6 +2728,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	arNameFn = func(dir string) string { return e.arName(dir, d.unit.ARPrefix, archiveName) }
+
+	if d.cowProtoModule() {
+		arNameFn = func(dir string) string { return e.cowArchiveName(e.arName(dir, d.unit.ARPrefix, archiveName)) }
+	}
 	globalArNameFn = func(dir string) string { return e.globalArName(dir, d.unit.ARPrefix, archiveName) }
 
 	selfPeerAddInclGlobal := filterBuildRootSelfPaths(instance.Path.rel(), peerAddInclGlobal, dedupedAddIncl)

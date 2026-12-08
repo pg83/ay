@@ -327,6 +327,7 @@ var (
 	envPmScript                               = internEnv("PM_SCRIPT")
 	envPnpmRoot                               = internEnv("PNPM_ROOT")
 	envPrimaryOutputValue                     = internEnv("_PRIMARY_OUTPUT_VALUE")
+	envProtoInclude                           = internEnv("_PROTO__INCLUDE")
 	envProtoNamespace                         = internEnv("PROTO_NAMESPACE")
 	envProtobufIncludePath                    = internEnv("PROTOBUF_INCLUDE_PATH")
 	envProtocTransitiveHeaders                = internEnv("PROTOC_TRANSITIVE_HEADERS")

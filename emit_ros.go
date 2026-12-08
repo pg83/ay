@@ -11,6 +11,9 @@ var rosKV = KV{P: pkRS, PC: pcCyan}
 type ConfCall struct {
 	macro STR
 	args  []ANY
+	// The source a per-source command is built for: outputs marked norel go next to it
+	// and the objects of a source in a subdirectory under _/ of the module.
+	main VFS
 }
 
 type ConfProduced struct {
@@ -41,6 +44,10 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 	}()
 
 	ev.start(e.ctx, e, call.macro)
+
+	if call.main != 0 {
+		ev.setMainInput(call.main)
+	}
 
 	args := call.args
 

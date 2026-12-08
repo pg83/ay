@@ -18,7 +18,7 @@ var (
 
 var multimoduleShapes = map[STR]map[STR]variantShape{
 	tokProtoLibrary.str(): shapeTable(map[string]variantShape{
-		"CPP_PROTO": shapeLibCPP, "JAVA_PROTO": shapeJava, "PY3_PROTO": shapeLibPy, "PY_PROTO": shapeLibPy2, "GO_PROTO": shapeLibGo,
+		"CPP_PROTO": shapeLibCPP, "CPP_COW_PROTO": {kind: KindLib, language: LangCPP, alt: 1}, "JAVA_PROTO": shapeJava, "PY3_PROTO": shapeLibPy, "PY_PROTO": shapeLibPy2, "GO_PROTO": shapeLibGo,
 		"DESC_PROTO": {kind: KindLib, language: LangDescProto}, "DOCS_PROTO": {kind: KindLib, language: LangDocsProto},
 		"TS_PROTO": {kind: KindLib, language: LangTS}, "TS_PREPARE_DEPS": {kind: KindLib, language: LangTSPrepare},
 	}),

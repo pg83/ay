@@ -273,11 +273,14 @@ type ModuleData struct {
 
 	gpuCodegen []GpuCodegenStmt
 
+	cowProtos []CowProtoStmt
+
 	yqlPrebuiltTool         bool
 	yqlUdfProbe             bool
 	yqlUdfShared            bool
 	yqlPythonUdf            bool
 	yqlCurrent              bool
+	alt                     uint8
 	dynamicLink             bool
 	macroCalls              []UnknownStmt
 	yqlPrebuiltResource     string
@@ -1067,7 +1070,7 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	d.ifReplay = replay
 	d.pythonSQLite3 = true
 	d.needGoogleProtoPeerdirs = true
-	d.yqlCurrent = instance.Alt != 0
+	d.alt = instance.Alt
 	initPythonImportMask(env, d)
 
 	entry := ctx.entryOf(d)
@@ -1705,7 +1708,7 @@ func pyModuleTypeUsesPython3(name TOK) bool {
 }
 
 func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData) string {
-	if sub := multimoduleSub(owner, kind, language, altOf(d.yqlCurrent)); sub != 0 {
+	if sub := multimoduleSub(owner, kind, language, max(d.alt, altOf(d.yqlCurrent))); sub != 0 {
 		return sub.string()
 	}
 
@@ -1749,6 +1752,11 @@ func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Languag
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	d.notsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
+
+	if d.cowProtoModule() {
+		d.cowProtoEpilogue(modulePath, env, onWarn, platform)
+	}
+
 	d.pythonLint.bind(env)
 	d.finishResourcePeerPolicy()
 
@@ -2833,6 +2841,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 				if src := srcTok.string(); srcTok.vfs() == 0 && filepath.Ext(src) == "" && fs.isDir(srcRootRel, modulePath+"/"+src) {
 					onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "try to process by extension in SRCS a directory: $S/" + path.Join(modulePath, src) + ". Won't be processed!"})
+
+					continue
+				}
+
+				if d.cowProtoModule() {
+					d.collectCowProtoSource(srcTok)
 
 					continue
 				}
@@ -4556,6 +4570,10 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 
 		d.protoNamespace = ptr(v.Args[len(v.Args)-1])
+
+		// The body of PROTO_NAMESPACE in build/conf/proto.conf starts with
+		// SET(PROTO_NAMESPACE $Namespace), which the commands of the configuration read.
+		env.setString(envProtoNamespace, v.Args[len(v.Args)-1].string())
 	case tokUseSdcMeta:
 
 		d.setVars.set(strUSE_SDC_META, strYes)

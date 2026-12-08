@@ -15,6 +15,10 @@ func setupYqlModule(d *ModuleData, name TOK, env Environment) {
 		return
 	}
 
+	if d.alt != 0 {
+		d.yqlCurrent = true
+	}
+
 	if name == tokYqlLibrary {
 		variant := "stable"
 

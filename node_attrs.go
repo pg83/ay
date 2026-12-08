@@ -48,6 +48,7 @@ var procKindStr = [...]string{
 	pkld: "ld", pkDX: "DX", pkBN: "BN", pkSV: "SV", pkSC: "SC", pkPD: "PD", pkCU: "CU", pkTSDep: "TS_DEP", pkTSLib: "TS_LIB", pkTSPkg: "TS_PKG", pkTSTest: "TS_TST", pkTSJest: "TS_JST", pkUN: "UN", pkUT: "UT", pkDO: "DO", pkUJ: "UJ",
 	pkFS: "FS", pkIJ: "IJ", pkJP: "JP", pkJT: "JT", pkRJ: "RJ", pkTM: "TM", pkTA: "TA", pkTL: "TL",
 	pkNOTS: "NOTS",
+	pkCOW:  "COW",
 }
 
 var pColorStr = [...]string{
@@ -95,6 +96,7 @@ const (
 	pkCY
 	pkEN
 	pkEV
+	pkCOW
 	pkFP
 	pkP3
 	pkFETCH

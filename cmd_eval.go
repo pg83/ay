@@ -235,7 +235,7 @@ func (e *EmitContext) cmdInput(name ANY) VFS {
 }
 
 func cmdCompilerFlagVar(id ENV) bool {
-	return id == envCflags || id == envCxxflags || id == envCFlagsPlatform || id == envCInclude
+	return id == envCflags || id == envCxxflags || id == envCFlagsPlatform || id == envCInclude || id == envProtoInclude
 }
 
 // The compiler flags of a command: build/conf/compilers/gnu_compiler.conf composes
@@ -273,6 +273,19 @@ func (e *EmitContext) cmdCompilerFlags(id ENV) ([]ANY, []STR, bool) {
 		}
 
 		return dirs, nil, true
+	case envProtoInclude:
+		// The include directories of protoc are the reserved _PROTO__INCLUDE of the
+		// module (TModuleIncDirs::GetIncludeVarName), which ay keeps in the command scope.
+		dirs := e.commandScope().protoInclude
+		out := make([]ANY, 0, 2+len(dirs))
+
+		out = append(out, bldRootDirVFS.any(), srcRootDirVFS.any())
+
+		for _, dir := range dirs {
+			out = append(out, dir.any())
+		}
+
+		return out, nil, true
 	}
 
 	return nil, nil, false
