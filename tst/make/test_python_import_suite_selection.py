@@ -1,7 +1,7 @@
 import ast
 import re
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
 
 
 PYTHON_CONF = "build/conf/python.conf"
@@ -118,6 +118,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
             args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
             self.assertIn("--skip optional.*", args[args.index("--checker") + 1])
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/ytest.py at run time")
     def test_unregistered_handler_does_not_create_an_import_peer_or_suite(self):
         plugin = (self.root / YTEST_PLUGIN).read_text()
         handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
@@ -142,6 +143,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         self.assert_import_check(graph, "analysis", peer=False, suite=False)
         self.assert_import_check(graph, "external", peer=True, suite=False)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/ytest.py at run time")
     def test_import_handler_uses_ordered_peer_dart_and_skip_guards(self):
         plugin = (self.root / YTEST_PLUGIN).read_text()
         handler = function(plugin, "ADD_CHECK_PY_IMPORTS")
@@ -220,6 +222,7 @@ macro _IMPORT_CHECK_FOR_E2E() {{
         link = self.node(graph, "legacy_sources/probe")
         self.assertIn("$(B)/library/python/import_tracing/lib/libpypython-import_tracing-lib.global.a", link["inputs"])
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/pybuild.py at run time")
     def test_native_callbacks_respect_guards_before_requesting_import_checks(self):
         plugin = (self.root / PYBUILD_PLUGIN).read_text()
         lines = plugin.splitlines(keepends=True)

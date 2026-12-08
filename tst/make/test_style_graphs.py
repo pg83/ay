@@ -2,7 +2,7 @@ import json
 import re
 
 from tst.make.arcmount import ArcMount
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
 
 
 ADS_STYLE_CONF = "build/internal/conf/project_specific/ads.conf"
@@ -154,6 +154,7 @@ class WebfreshCppStylePolicyTest(MakeTest):
 class CppStylePolicyEditTest(MakeTest):
     tree_index_compared = False
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/_dart_fields.py at run time")
     def test_prefix_edits_change_the_verdict_with_a_warm_tree_index(self):
         self.write("ya.make", f"LIBRARY()\nSRCS(answer.cpp)\nSET(CPP_LINTERS_DEFAULT_CONFIGS {PROJECT}/configs.json)\nSTYLE_CPP_MAPS()\nEND()\n")
         self.write("answer.cpp", "int answer() { return 42; }\n")
@@ -194,6 +195,7 @@ class CppStylePolicyEditTest(MakeTest):
 
 
 class StyleGraphsTest(MakeTest):
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_cpp_style_uses_configured_global_resources(self):
         constants = (self.root / LINT_CONSTANTS).read_text()
         constants, changes = re.subn(
@@ -238,6 +240,7 @@ class StyleGraphsTest(MakeTest):
         self.assertIn(f"/{PROJECT}/queries/nested/answer.yql", commands)
         self.assertNotIn("ignored.json", commands)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_explicit_lint_uses_registry_peers_and_filters_module_resources(self):
         constants = (self.root / LINT_CONSTANTS).read_text()
         self.write_tree(LINT_CONSTANTS, constants + """
@@ -268,6 +271,7 @@ macro E2E_CUSTOM_LINT() {
                 self.assertEqual([resource.split("::")[0] for resource in resources],
                                  ["BLACK_RESOURCE_GLOBAL", "RUFF_RESOURCE_GLOBAL"] * 2)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_explicit_lint_registry_accepts_custom_names_and_empty_resource_lists(self):
         constants = (self.root / LINT_CONSTANTS).read_text()
         self.write_tree(LINT_CONSTANTS, constants + """

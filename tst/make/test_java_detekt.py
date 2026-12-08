@@ -1,9 +1,10 @@
 import json
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
 
 
 class JavaDetektTest(MakeTest):
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_detekt_uses_the_configured_registry_resource(self):
         registry = "build/plugins/lib/test_const/__init__.py"
         constants = (self.root / registry).read_text()

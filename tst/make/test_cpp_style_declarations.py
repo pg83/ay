@@ -2,7 +2,7 @@ import json
 
 from tst.make import autocheck
 from tst.make.arcmount import ArcMount
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
 from tst.make.test_style_graphs import LINT_CONSTANTS, LINT_FIELDS, lint_option
 
 
@@ -42,6 +42,7 @@ class CppStyleDeclarationsTest(MakeTest):
         node = self.node(graph, "test-results/clang_format/meta.json")
         self.assertEqual({value.split("::")[0] for value in lint_option(node, "--global-resource")}, set(names))
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/_dart_fields.py at run time")
     def test_allowlist_uses_python_string_literals(self):
         self.maps_library()
         original = (self.root / LINT_FIELDS).read_text()
@@ -50,6 +51,7 @@ class CppStyleDeclarationsTest(MakeTest):
                 self.write_tree(LINT_FIELDS, original.replace(ALLOWLIST, ALLOWLIST + f"\n        {expression},", 1))
                 self.assert_maps_check()
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/_dart_fields.py at run time")
     def test_allowlist_resolves_normalized_names(self):
         self.maps_library()
         original = (self.root / LINT_FIELDS).read_text()
@@ -57,6 +59,7 @@ class CppStyleDeclarationsTest(MakeTest):
         self.write_tree(LINT_FIELDS, source.replace(ALLOWLIST, ALLOWLIST + "\n        pre\u0301fixe,", 1))
         self.assert_maps_check()
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/_dart_fields.py at run time")
     def test_allowlist_resolves_names_in_the_class_body(self):
         self.maps_library()
         original = (self.root / LINT_FIELDS).read_text()
@@ -69,6 +72,7 @@ class LintExtraParams:
         self.write_tree(LINT_FIELDS, source.replace(ALLOWLIST, ALLOWLIST + "\n        _prefix,", 1))
         self.assert_maps_check()
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/_dart_fields.py at run time")
     def test_allowlist_folds_shared_tuples_in_class_scope(self):
         self.maps_library()
         original = (self.root / LINT_FIELDS).read_text()
@@ -86,6 +90,7 @@ class LintExtraParams:
         self.write_tree(LINT_FIELDS, source.replace(ALLOWLIST, ALLOWLIST.replace("= (", "= _allowed + ("), 1))
         self.assert_maps_check()
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_config_types_follow_reused_tuples(self):
         self.library("STYLE_CPP(CONFIG_TYPE custom.format)", f"SET(MODULE_COMMON_CONFIGS_DIR {PROJECT}/config)\n")
         self.write("config/custom.format", "BasedOnStyle: LLVM\n")
@@ -104,6 +109,7 @@ LINTER_CONFIG_TYPES = {""", 1)
         node = self.node(self.graph("-t"), "test-results/clang_format/meta.json")
         self.assertEqual(lint_option(node, "--config"), [f"$(S)/{PROJECT}/config/custom.format"])
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_check_keeps_each_config_type_keyword(self):
         self.library("E2E_CPP_CHECK()", f"SET(MODULE_COMMON_CONFIGS_DIR {PROJECT}/config)\n")
         for name in ("first.format", "second.format"):
@@ -123,6 +129,7 @@ macro E2E_CPP_CHECK() {
             f"$(S)/{PROJECT}/config/first.format", f"$(S)/{PROJECT}/config/second.format",
         ])
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_resource_mapping_folds_reused_pairs(self):
         self.library("STYLE_CPP()")
         original = (self.root / LINT_CONSTANTS).read_text()
@@ -150,6 +157,7 @@ LINTER_TO_GLOBAL_RESOURCES = {""", 1)
         self.write_tree(LINT_CONSTANTS, source)
         self.assert_resources(self.graph("-t"), "CLANG_FORMAT_RESOURCE_GLOBAL")
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_warm_tree_index_picks_up_resource_mapping_updates(self):
         self.tree_index_compared = False
         self.library("STYLE_CPP()")
@@ -224,6 +232,7 @@ class CppStyleInvocationTest(MakeTest):
         self.assertTrue(all("LINT-CONFIGS" not in triple[0] for triple in errors.get(PROJECT, [])), errors)
         self.assertNotIn(f"$(B)/{PROJECT}/test-results/clang_format/meta.json", outputs)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_config_type_does_not_match_a_list(self):
         self.program(f"SET(MODULE_COMMON_CONFIGS_DIR {PROJECT}/config)\nSTYLE_CPP(CONFIG_TYPE .clang-format)")
         self.write("config/.clang-format", "BasedOnStyle: LLVM\n")
@@ -235,6 +244,7 @@ class CppStyleInvocationTest(MakeTest):
         self.assertEqual(errors, {PROJECT: [[CONFIG_TYPE_ERROR.replace("tuple found", "list found"), 0, 0]]})
         self.assertNotIn(f"$(B)/{PROJECT}/test-results/clang_format/meta.json", outputs)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/lib/test_const/__init__.py at run time")
     def test_invalid_config_keeps_formatter_peer_and_other_check(self):
         self.peer()
         original = (self.root / LINT_CONSTANTS).read_text()

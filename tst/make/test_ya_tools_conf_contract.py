@@ -3,7 +3,7 @@ import os
 import re
 
 from tst.make.arcmount import ArcMount, FAST, SLOW, blob_id
-from tst.make.lib import MakeTest
+from tst.make.lib import MakeTest, xfail_on_ay
 
 
 PLUGIN = "build/plugins/res.py"
@@ -57,6 +57,7 @@ class YaToolsConfContractTest(MakeTest):
         self.assertIn("tools/internal/tiers.json", expected)
         self.assertEqual(self.packed_tool_files(self.graph()), expected)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/res.py at run time")
     def test_configured_special_files_are_filtered_and_sorted(self):
         source = (self.root / PLUGIN).read_text()
         first, last = "assets/a.json", "assets/z.json"
@@ -117,6 +118,7 @@ YA_TOOLS_CONF(skipped ${{CONF_DIR}} USE ${{TOOL_NAMES}})""")
         context = self.autocheck_configure()
         self.assertEqual(context["configure_errors"], {self.project_name: [[message, 0, 0]]})
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/res.py at run time")
     def test_plugin_edit_refreshes_cached_file_selection(self):
         source = (self.root / PLUGIN).read_text()
         self.library(f"YA_TOOLS_CONF({self.project_name}/conf)\nRESOURCE_FILES(anchor.txt)")

@@ -1,7 +1,7 @@
 import ast
 import re
 
-from tst.make.lib import MakeTest, ROS_CONFIG, ROS_PLUGIN, plain_stderr, ros_srcs_conditions, ros_supports_services
+from tst.make.lib import MakeTest, ROS_CONFIG, ROS_PLUGIN, plain_stderr, ros_srcs_conditions, ros_supports_services, xfail_on_ay
 
 
 GENERATOR = "sdg/sdc/ros/misc/ros_msg_generator/yamakes/generator/generator"
@@ -280,6 +280,7 @@ END()
             "Counter.h", "Counter_ros_converter.h", "Counter_zero_copy.h",
         })
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/internal/plugins/ros.py at run time")
     def test_split_converter_keyword_comes_from_the_registered_plugin(self):
         self.require_converter()
         self.replace_in_tree(ROS_PLUGIN, 'if arg == "INCLUDE_CONVERTER":', 'if arg == "WITH_CONVERTER":')

@@ -2,7 +2,7 @@ import base64
 import hashlib
 
 from tst.make.arcmount import ArcMount
-from tst.make.lib import MakeTest, PROJECT, plain_stderr
+from tst.make.lib import MakeTest, PROJECT, plain_stderr, xfail_on_ay
 
 
 GPU = "dict/mt/libs/nn/ynmt_backend/gpu"
@@ -187,6 +187,7 @@ END()
         self.write("ya.make", f"LIBRARY()\nCUTE_DSL_KERNEL(driver.py TImported {environment}{options})\nEND()\n")
         return environment
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/cute_dsl.py, build/plugins/gpu_codegen.py at run time")
     def test_renamed_environment_resource_helper(self):
         environment = self.write_import_kernel(" SHARDS 1")
         for path in (CUTE_PLUGIN, GPU_PLUGIN):
@@ -195,6 +196,7 @@ END()
             self.write_tree(path, source.replace("environment_resource_name", "resource_for_environment"))
         self.assert_kernel(self.graph(LINUX, "--dist"), PROJECT, "TImported", "driver.py", environment, 1)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/gpu_codegen.py at run time")
     def test_normpath_in_qualified_explicit_and_star_imports(self):
         environment = self.write_import_kernel(" SHARDS 1")
         source = (self.root / GPU_PLUGIN).read_text()
@@ -209,6 +211,7 @@ END()
                 self.write_tree(GPU_PLUGIN, modified.replace("posixpath.normpath(", normpath + "(", 1))
                 self.assert_kernel(self.graph(LINUX, "--dist"), PROJECT, "TImported", "driver.py", environment, 1)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/cute_dsl.py, build/plugins/gpu_codegen.py at run time")
     def test_gpu_callbacks_follow_discovered_modules(self):
         resource_module = "ay_e2e_gpu_environment"
         moved = f"build/plugins/{resource_module}.py"
@@ -228,6 +231,7 @@ END()
         self.write("ya.make", f"LIBRARY()\nCUTE_DSL_KERNEL(driver.py TMoved {environment} SHARDS 2)\nEND()\n")
         self.assert_kernel(self.graph(LINUX, "--dist"), PROJECT, "TMoved", "driver.py", environment, 2)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/internal/plugins/_cute_resource_helpers.py, build/plugins/cute_dsl.py at run time")
     def test_imported_aliases_follow_module_edits(self):
         environment = self.write_import_kernel()
         helpers = "build/internal/plugins/_cute_resource_helpers.py"
@@ -276,6 +280,7 @@ def kernel_environment(unit, path):
                 self.assertEqual(f"tree: read {helpers}" in reads, not warm)
                 self.assertEqual(f"tree: read {CUTE_PLUGIN}" in reads, count == 2 and not warm)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/cute_dsl.py at run time")
     def test_registered_callback_follows_plugin_root_precedence(self):
         environment = self.write_import_kernel()
         source = (self.root / CUTE_PLUGIN).read_text()

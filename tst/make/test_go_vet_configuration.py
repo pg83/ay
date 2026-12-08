@@ -1,6 +1,6 @@
 import re
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
 
 
 GO_CONF = "build/conf/go.conf"
@@ -119,6 +119,7 @@ END()
                 else:
                     self.assert_vet(node, YOLINT, flags, present=paths)
 
+    @xfail_on_ay("ay ports the upstream plugins to Go by hand and does not read build/plugins/gobuild.py at run time")
     def test_configured_lint_inputs_follow_the_plugin_filter(self):
         original = (self.root / GO_PLUGIN).read_text()
         filter_clause = "not path.startswith('$S/contrib/')"
