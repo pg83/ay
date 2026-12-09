@@ -212,7 +212,8 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	if e.deferCC && (!e.producersOnly() || e.ctx.peerTests) {
 		outputs, inputs := vfsScratches.get(), vfsScratches.get()
 
-		for gi, group := range e.d.pySrcGroups {
+		for _, gi := range pySrcGroupOrder(e.d.pySrcGroups) {
+			group := e.d.pySrcGroups[gi]
 			outputs, inputs = outputs[:0], inputs[:0]
 
 			for si := range group.Srcs {
@@ -270,4 +271,28 @@ func (e *EmitContext) producerPriority(pos ProducerPos) int {
 	}
 
 	return stmtPrioDefault
+}
+
+// The order the Python source groups are packed in: the PY_SRCS call a SWIG module makes for
+// its generated file is nested in the call that declares the module and finishes before it
+// (onpy_srcs, build/plugins/pybuild.py), so a generated group comes before the one it was
+// generated from.
+func pySrcGroupOrder(groups []PySrcGroup) []int {
+	order := make([]int, 0, len(groups))
+
+	for gi := range groups {
+		if groups[gi].Parent != 0 {
+			continue
+		}
+
+		for ci := range groups {
+			if groups[ci].Parent == gi+1 {
+				order = append(order, ci)
+			}
+		}
+
+		order = append(order, gi)
+	}
+
+	return order
 }

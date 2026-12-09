@@ -611,9 +611,13 @@ type PyFbsSource struct {
 }
 
 type PySrcGroup struct {
-	Lint           bool
-	SourceRoot     bool
-	Selective      bool
+	Lint       bool
+	SourceRoot bool
+	Selective  bool
+	// The group this one was generated from, plus one: the PY_SRCS call a SWIG module of
+	// another PY_SRCS makes for its generated Python file runs inside that call, before it
+	// packs its own sources (onpy_srcs, build/plugins/pybuild.py).
+	Parent         int
 	DeclSeq        int
 	Fbs            []PyFbsSource
 	Srcs           []DeclaredSource
@@ -6079,7 +6083,10 @@ func collectPySrcGroup(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData
 			nested := len(d.pySrcGroups)
 			arg := internV("${ARCADIA_BUILD_ROOT}/", modulePath, "/", swigOutputPrefix(swig.Src, swig.Module), ".py=", swig.Module).any()
 
-			d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{DeclSeq: d.nextDeclSeq(), ResourceOffset: len(d.resources), Prio: stmtPrioSrcs})
+			d.pySrcGroups = append(d.pySrcGroups, PySrcGroup{
+				Parent: group + 1, DeclSeq: d.pySrcGroups[group].DeclSeq,
+				ResourceOffset: len(d.resources), Prio: stmtPrioSrcs,
+			})
 			collectPySrcGroup(fs, modulePath, UnknownStmt{Name: tokPySrcs, Raw: tokPySrcs.str(), Args: []ANY{arg}, Line: v.Line}, d, env, onWarn, nested, call)
 		}
 	}
