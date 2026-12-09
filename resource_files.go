@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	yaConfJSONName     = "ya.conf.json"
 	yaToolsFormulaTmpl = "build/external_resources/%s/resources.json"
 	yaToolSuffix       = ".tool.json"
 	yaToolchainSuffix  = ".toolchain.json"
@@ -417,7 +416,11 @@ func globSegMatch(pat, name string) bool {
 	return px == len(pat)
 }
 
-func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][]string {
+// _YA_TOOLS_CONF of build/plugins/res.py at the trunk: the RESOURCE_FILES calls for the
+// tool definitions, the toolchains and the formulas they reference. The trunk dropped the
+// ya.conf.json manifest, added tools/internal/ya-tool-registry.json and lets YA_TOOLS_CONF
+// select tools by name (TOOLS), all of them when the list is empty.
+func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report func(string)) [][]string {
 	confDir = strings.TrimRight(confDir, "/")
 
 	confAbs := fs.root() + "/" + confDir
@@ -428,16 +431,8 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		return nil
 	}
 
-	confFile := confDir + "/" + yaConfJSONName
-	confAbsFile := confAbs + "/" + yaConfJSONName
+	var resourceFiles []string
 
-	if !fs.isFile(srcRootRel, confFile) {
-		report(`File "` + confAbsFile + `" not found`)
-
-		return nil
-	}
-
-	calls := [][]string{{"STRIP", confDir + "/", confFile}}
 	formulas := map[string]bool{}
 
 	addFormula := func(formula any, referencedFrom string) {
@@ -486,36 +481,13 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		}
 	}
 
-	conf := readJSONObject(fs, confFile)
-	simpleTools, _ := conf["simple_tools"].(map[string]any)
-
-	for name, info := range simpleTools {
-		tool, _ := info.(map[string]any)
-
-		if resource, ok := tool["resource"].(string); ok {
-			name = resource
-		}
-
-		addFormula(fmt.Sprintf(yaToolsFormulaTmpl, name), `simple tool "`+name+`" in "`+confAbsFile+`"`)
-	}
-
-	addBottles(conf, confAbsFile)
-
-	var resourceFiles []string
-
-	if tiers := confDir + "/tools/internal/tiers.json"; fs.isFile(srcRootRel, tiers) {
-		resourceFiles = append(resourceFiles, tiers)
-	}
-
 	toolsDir := confDir + "/tools/tools/"
 
-	for _, rel := range ymakeGlob(fs, toolsDir+"**/*"+yaToolSuffix) {
-		resourceFiles = append(resourceFiles, rel)
-
+	addToolFormula := func(rel string) {
 		tool, _ := readJSONObject(fs, rel)["tool"].(map[string]any)
 
 		if tool["type"] != "simple" {
-			continue
+			return
 		}
 
 		definition, _ := tool["definition"].(map[string]any)
@@ -528,10 +500,50 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 		}
 	}
 
+	for _, special := range [...]string{"/tools/internal/tiers.json", "/tools/internal/ya-tool-registry.json"} {
+		if rel := confDir + special; fs.isFile(srcRootRel, rel) {
+			resourceFiles = append(resourceFiles, rel)
+		}
+	}
+
+	var toolFiles []string
+
+	if len(tools) > 0 {
+		for _, name := range slices.Compact(slices.Sorted(slices.Values(tools))) {
+			if strings.ContainsAny(name, `/\`) {
+				report(`Tool name "` + name + `" must not contain path separators`)
+
+				continue
+			}
+
+			rel := toolsDir + name + yaToolSuffix
+
+			if !fs.isFile(srcRootRel, rel) {
+				report(`Tool config "` + fs.root() + "/" + rel + `" is not found`)
+
+				continue
+			}
+
+			toolFiles = append(toolFiles, rel)
+		}
+	} else {
+		// os.walk over sorted directories: the files of a directory before its
+		// subdirectories.
+		toolFiles = ymakeGlob(fs, toolsDir+"**/*"+yaToolSuffix)
+		slices.SortFunc(toolFiles, compareWalkOrder)
+	}
+
+	for _, rel := range toolFiles {
+		resourceFiles = append(resourceFiles, rel)
+		addToolFormula(rel)
+	}
+
 	for _, rel := range ymakeGlob(fs, confDir+"/tools/toolchains/*"+yaToolchainSuffix) {
 		resourceFiles = append(resourceFiles, rel)
 		addBottles(readJSONObject(fs, rel), fs.root()+"/"+rel)
 	}
+
+	var calls [][]string
 
 	if len(resourceFiles) > 0 {
 		sort.Strings(resourceFiles)
@@ -543,6 +555,29 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, report func(string)) [][
 	}
 
 	return calls
+}
+
+// The order of os.walk with sorted names: at each level the files of a directory come
+// before the paths under its subdirectories.
+func compareWalkOrder(a, b string) int {
+	for {
+		ai, bi := strings.IndexByte(a, '/'), strings.IndexByte(b, '/')
+
+		switch {
+		case ai < 0 && bi >= 0:
+			return -1
+		case ai >= 0 && bi < 0:
+			return 1
+		case ai < 0:
+			return strings.Compare(a, b)
+		}
+
+		if c := strings.Compare(a[:ai], b[:bi]); c != 0 {
+			return c
+		}
+
+		a, b = a[ai+1:], b[bi+1:]
+	}
 }
 
 func readJSONObject(fs *Tree, rel string) map[string]any {

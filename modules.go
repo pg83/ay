@@ -4113,16 +4113,25 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokRestrictPath:
 		restrictPath(modulePath, expandStmtTokens(v.Args, env), onWarn)
 	case tokYaToolsConf:
-		if len(v.Args) != 1 {
-			throwFmt("%s: YA_TOOLS_CONF expects one directory, got %d arguments", modulePath, len(v.Args))
+		// YA_TOOLS_CONF(Dir, TOOLS[]) of build/ymake.core.conf passes the directory and the
+		// selected tools to _YA_TOOLS_CONF.
+		args := expandStmtTokens(v.Args, env)
+		tools := slices.Index(args, internStr("TOOLS").any())
+
+		if tools < 0 {
+			tools = len(args)
+		}
+
+		if tools != 1 {
+			throwFmt("%s: YA_TOOLS_CONF expects one directory, got %d arguments", modulePath, tools)
 		}
 
 		report := func(msg string) {
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
 		}
 
-		for _, args := range yaToolsConfResourceFiles(fs, expandStmtTokenAny(v.Args[0], env).string(), report) {
-			applyResourceFiles(fs, modulePath, args, v.Line, d)
+		for _, call := range yaToolsConfResourceFiles(fs, args[0].string(), anyStrs(args[min(tools+1, len(args)):]), report) {
+			applyResourceFiles(fs, modulePath, call, v.Line, d)
 		}
 	case tokSetResourceUriFromJson:
 		name := "SET_RESOURCE_URI_FROM_JSON"
