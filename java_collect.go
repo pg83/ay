@@ -3,39 +3,51 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-var javaConfGlobals = map[string]string{
-	"KOTLIN_VERSION":              javaKotlinVersion,
-	"_KOTLIN_VERSION":             javaKotlinVersion,
-	"JAVA_PROTO_RUNTIME_VERSION":  javaProtoRuntimeVersion,
-	"JAVA_PROTO_COMPILER_VERSION": javaProtoRuntimeVersion,
-	"JAVA_PROTO_COMMON_VERSION":   javaProtoCommonVersion,
-	"JAVA_GRPC_VERSION":           javaGrpcVersion,
-	"KOTLIN_GRPC_VERSION":         javaKotlinGrpcVersion,
-	"JAVA_FLATBUFFERS_VERSION":    javaFlatbuffersVersion,
-	"JAVA_JUNIT6_VERSION":         "6.0.2",
-	"DETEKT_VERSION":              "1.23.7",
-	"JDK_LATEST_VERSION":          "27",
-	"JAVA_NETTY_NETTY_VERSION":    "4.1.79.Final",
-	"JDK_VERSION":                 "",
-	"KOTLIN_BOM_FILE":             "${ARCADIA_ROOT}/contrib/java/org/jetbrains/kotlin/kotlin-bom/" + javaKotlinVersion + "/ya.dependency_management.inc",
+// The variables of the configuration a Java makefile may substitute into its own values
+// (java.conf and proto.conf define every one of them), read from the module.
+var javaConfGlobalNames = [...]string{
+	"DETEKT_VERSION",
+	"JAVA_FLATBUFFERS_VERSION",
+	"JAVA_GRPC_VERSION",
+	"JAVA_JUNIT6_VERSION",
+	"JAVA_NETTY_NETTY_VERSION",
+	"JAVA_PROTO_COMMON_VERSION",
+	"JAVA_PROTO_COMPILER_VERSION",
+	"JAVA_PROTO_RUNTIME_VERSION",
+	"JDK_LATEST_VERSION",
+	"JDK_VERSION",
+	"KOTLIN_BOM_FILE",
+	"KOTLIN_GRPC_VERSION",
+	"KOTLIN_VERSION",
+	"_KOTLIN_VERSION",
 }
 
-var javaConfGlobalEnv = func() []javaConfGlobal {
-	out := make([]javaConfGlobal, 0, len(javaConfGlobals))
+var javaConfGlobalIDs = func() []confMacroBinding {
+	out := make([]confMacroBinding, 0, len(javaConfGlobalNames))
 
-	for _, name := range slices.Sorted(maps.Keys(javaConfGlobals)) {
-		out = append(out, javaConfGlobal{name: internEnv(name), value: internStr(javaConfGlobals[name])})
+	for _, name := range javaConfGlobalNames {
+		out = append(out, confMacroBinding{name: internStr(name), bound: true})
 	}
 
 	return out
 }()
+
+func javaConfGlobalBindings(env Environment) []confMacroBinding {
+	out := make([]confMacroBinding, 0, len(javaConfGlobalIDs))
+
+	for _, binding := range javaConfGlobalIDs {
+		binding.values = []ANY{internStr(env.expand(env.string(internedEnv(binding.name.string())))).any()}
+		out = append(out, binding)
+	}
+
+	return out
+}
 
 var javaPathVars = map[string]bool{
 	"BINDIR": true, "CURDIR": true, "ARCADIA_ROOT": true, "ARCADIA_BUILD_ROOT": true, "MODDIR": true,
@@ -52,33 +64,12 @@ var javaUberjarFlagVars = []ENV{
 	envUberjarServicesResourceTransformerFlag,
 }
 
-var javaConfGlobalBindings = func() []confMacroBinding {
-	var out []confMacroBinding
-
-	for _, name := range slices.Sorted(maps.Keys(javaConfGlobals)) {
-		out = append(out, confMacroBinding{name: internStr(name), values: []ANY{internAny(javaConfGlobals[name])}, bound: true})
-	}
-
-	return out
-}()
-
 const (
-	javaKotlinVersion        = "2.3.10"
-	javaProtoRuntimeVersion  = "4.33.0"
-	javaProtoCommonVersion   = "2.63.2"
-	javaGrpcVersion          = "1.51.0"
-	javaKotlinGrpcVersion    = "1.3.1"
-	javaFlatbuffersVersion   = "24.3.25"
 	javaErrorProneBaseChecks = "-Xep:FunctionalInterfaceMethodChanged:WARN -Xep:ReturnValueIgnored:WARN"
 	javaErrorProneAddOpens   = "-J--add-opens=jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.file=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.main=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.model=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.processing=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.jvm=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED -J--add-opens=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED"
 	javaErrorProne271Forced  = "-Xep:InlineMeInliner:OFF -Xep:SameNameButDifferent:OFF"
 	javaErrorProne2470Forced = "--should-stop=ifError=FLOW"
 )
-
-type javaConfGlobal struct {
-	name  ENV
-	value STR
-}
 
 func (u *javaUnit) compilable() bool {
 	return u.kind == juJar || u.kind == juRunnable && !u.contribRunnable || u.kind == juTest
@@ -92,10 +83,24 @@ func (d *JavaData) sourceCommandPeers(jm *JavaModule, source string, env Environ
 	}
 
 	d.commandExts = append(d.commandExts, ext)
+	d.commandMacros = append(d.commandMacros, javaCommandMacro{name: "_SRC:" + ext, skipOwn: true})
+}
 
-	for _, peer := range jm.instance.Platform.conf.commandDirs("_SRC:"+ext, env).peerdirs {
-		if peer != jm.dir {
-			d.commandPeers = append(d.commandPeers, peer)
+// The .PEERDIR of a command macro, evaluated after the whole makefile is read: the
+// variables of a module are all set while it is read (every base macro of a flattened
+// body runs then, TModuleDef::ProcessBaseMacro), and the map of statements with the
+// command properties is interpreted afterwards.
+type javaCommandMacro struct {
+	name    string
+	skipOwn bool
+}
+
+func (d *JavaData) applyCommandPeers(jm *JavaModule, env Environment) {
+	for _, macro := range d.commandMacros {
+		for _, peer := range jm.instance.Platform.conf.commandDirs(macro.name, env).peerdirs {
+			if !macro.skipOwn || peer != jm.dir {
+				d.commandPeers = append(d.commandPeers, peer)
+			}
 		}
 	}
 }
@@ -229,6 +234,24 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	}
 	d.peerRules.transparent = d.peerRules.requireDM && env.is(envDependencyManagementTransparent, strYes)
 	d.sbrUIDExt = env.string(envSbrUIDExt)
+
+	// The style check of a Java module uses the latest JDK: the plugin peers to the
+	// variable JDK_LATEST_PEERDIR and the dart field JDK_LATEST_VERSION is the variable of
+	// the same name (java_style in build/plugins/ytest.py, JdkLatestVersion in
+	// build/plugins/_dart_fields.py), both read from the module.
+	d.applyCommandPeers(jm, env)
+
+	d.jdkLatest = env.string(envJdkLatestVersion)
+	d.systemJdk = env.string(envUSE_SYSTEM_JDK)
+	d.jdkLatestPeer = env.expand(env.string(envJdkLatestPeerdir))
+
+	// A plain assignment of the configuration is evaluated once for the platform, so a
+	// module that sets JDK_LATEST_VERSION does not change the JDK_LATEST_PEERDIR it
+	// inherits (only a module that assigns the peer itself does).
+	if !d.setVars.has(envJdkLatestPeerdir.str()) {
+		platform := jm.instance.Platform.ifEnv
+		d.jdkLatestPeer = platform.expand(platform.string(envJdkLatestPeerdir))
+	}
 	d.test.parallelWorkers = env.string(envParallelTestsWithinNodeWorkers)
 
 	if jm.unit.fbs {
@@ -945,7 +968,7 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		}
 
 		d.runJavaPrograms = append(d.runJavaPrograms, program)
-		d.commandPeers = append(d.commandPeers, jm.instance.Platform.conf.commandDirs(name.string(), env).peerdirs...)
+		d.commandMacros = append(d.commandMacros, javaCommandMacro{name: name.string()})
 	case strGenerateScript:
 		_, errs := parseJavaGenerateScript(args)
 
@@ -1179,7 +1202,8 @@ func (d *JavaData) rawExpand(s string) string {
 	}
 
 	if d.rawBindings == nil {
-		d.rawBindings = make([]confMacroBinding, 0, len(d.rawVars)+len(javaConfGlobalBindings))
+		globals := javaConfGlobalBindings(d.env)
+		d.rawBindings = make([]confMacroBinding, 0, len(d.rawVars)+len(globals))
 
 		for name, v := range d.rawVars {
 			value := v.value
@@ -1191,7 +1215,7 @@ func (d *JavaData) rawExpand(s string) string {
 			d.rawBindings = append(d.rawBindings, confMacroBinding{name: name, values: []ANY{value}, bound: true})
 		}
 
-		d.rawBindings = append(d.rawBindings, javaConfGlobalBindings...)
+		d.rawBindings = append(d.rawBindings, globals...)
 	}
 
 	return substMacroDeeply(s, d.rawBindings, Environment{}, nil, &substPolicy{makefile: true, emptyUnknown: true, literal: javaPathVar})
@@ -1233,7 +1257,7 @@ func (d *JavaData) bindRawVar(id STR, value ANY) {
 		}
 	}
 
-	d.rawBindings = slices.Insert(d.rawBindings, len(d.rawBindings)-len(javaConfGlobals), confMacroBinding{name: id, values: []ANY{value}, bound: true})
+	d.rawBindings = slices.Insert(d.rawBindings, len(d.rawBindings)-len(javaConfGlobalNames), confMacroBinding{name: id, values: []ANY{value}, bound: true})
 }
 
 func (d *JavaData) javaRawArgs(raw []string) []string {
@@ -1289,9 +1313,7 @@ func javaRunProgramRawArgs(raw []string, env Environment, rawVars map[STR]javaRa
 			value := rv.text
 
 			if !ok {
-				value, ok = javaConfGlobals[name]
-
-				if !ok {
+				{
 					value, ok = env.lookup(name)
 
 					if !ok {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -192,9 +193,7 @@ func (ctx *GenCtx) javaStyleSuite(jm *JavaModule) *TestSuite {
 		s.env = append(s.env, javaStyleServerEnv)
 	}
 
-	globals := ctx.javaGlobals(jm)
-	jdk := "JDK" + javaConfGlobals["JDK_LATEST_VERSION"]
-	javaArg := testArg(globals[interned(jdk)].string() + "/bin/java")
+	javaArg := testArg(ctx.javaStyleJDK(jm) + "/bin/java")
 	configArg := testArg(javaStyleConfigs[d.lintLevel])
 	srclstArg := testArg(srclst.string() + "::$(S)")
 
@@ -667,4 +666,46 @@ func (ctx *GenCtx) javaClasspathClashSuite(jm *JavaModule) *TestSuite {
 	}
 
 	return s
+}
+
+// base.resolve_jdk (devtools/ya/jbuild/gen/base/__init__.py) as the java.style suite calls
+// it (JavaStyleTestSuite.init_from_opts, devtools/ya/test/test_types/java_style.py): the
+// flag USE_SYSTEM_JDK wins; the latest version selects the one global resource of the
+// module whose name starts with JDK<version>, and several of them are an error; without a
+// version the resource is JDK_DEFAULT.
+func (ctx *GenCtx) javaStyleJDK(jm *JavaModule) string {
+	d := jm.data
+
+	if d.systemJdk != "" {
+		return d.systemJdk
+	}
+
+	globals := ctx.javaGlobals(jm)
+
+	if d.jdkLatest == "" {
+		return globals[internStr("JDK_DEFAULT")].string()
+	}
+
+	prefix := "JDK" + d.jdkLatest
+
+	var found []string
+
+	for name := range globals {
+		if strings.HasPrefix(name.string(), prefix) {
+			found = append(found, name.string()+resourceGlobalSuffix)
+		}
+	}
+
+	switch len(found) {
+	case 1:
+		return globals[internStr(strings.TrimSuffix(found[0], resourceGlobalSuffix))].string()
+	case 0:
+		throwFmt("Failed to resolve %s. Global resources: %v", prefix, slices.Sorted(maps.Keys(globals)))
+	}
+
+	slices.Sort(found)
+
+	throwFmt("Found several jdk resources of the same version: %v", found)
+
+	return ""
 }

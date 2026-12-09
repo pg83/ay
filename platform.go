@@ -312,12 +312,6 @@ func buildPlatformIfEnv(p *Platform) Environment {
 		env.setString(envArcadiaPythonUnicodeSize, width)
 	}
 
-	for name, value := range javaConfGlobals {
-		if !env.hasBindingID(internEnv(name)) {
-			env.setString(internEnv(name), value)
-		}
-	}
-
 	for _, compiler := range []struct{ variable, binary string }{{"C_COMPILER", "clang"}, {"CXX_COMPILER", "clang++"}} {
 		variable := internEnv(compiler.variable)
 

@@ -337,12 +337,16 @@ type JavaData struct {
 	sbomComponent          bool
 	commandExts            []string
 	commandPeers           []string
+	commandMacros          []javaCommandMacro
 	modver                 string
 	varPeers               []ANY
 	validateData           bool
 	fakeModule             bool
 	moduleType             string
 	sbrUIDExt              string
+	jdkLatest              string
+	jdkLatestPeer          string
+	systemJdk              string
 	env                    Environment
 	jdkChecks              []string
 	abiJarRequested        bool
@@ -959,7 +963,7 @@ func (jm *JavaModule) macroPeers() []string {
 	var out []string
 
 	if jm.unit.kind == juJar && d.lintLevel != "none" && d.noLint != "none" && len(d.javaSrcs) > 0 {
-		out = append(out, "build/platform/java/jdk/jdk"+javaConfGlobals["JDK_LATEST_VERSION"])
+		out = append(out, d.jdkLatestPeer)
 	}
 
 	for _, check := range d.styleChecks {

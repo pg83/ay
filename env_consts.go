@@ -310,6 +310,8 @@ var (
 	envPeerFromPolicy                         = internEnv("PEERDIR_FROM_POLICY")
 	envPeerToPolicyOverride                   = internEnv("_PEERDIR_TO_POLICY_OVERRIDE")
 	envHasManageablePeers                     = internEnv("HAS_MANAGEABLE_PEERS")
+	envJdkLatestVersion                       = internEnv("JDK_LATEST_VERSION")
+	envJdkLatestPeerdir                       = internEnv("JDK_LATEST_PEERDIR")
 	envConsumeNonManageablePeers              = internEnv("CONSUME_NON_MANAGEABLE_PEERS")
 	envDependencyManagementTransparent        = internEnv("DEPENDENCY_MANAGEMENT_TRANSPARENT")
 	envPeerdir                                = internEnv("PEERDIR")
