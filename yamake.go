@@ -516,6 +516,7 @@ type RunPythonStmt struct {
 	INNoParse      int
 	OUTFiles       []ANY
 	OUTNoAutoFiles []ANY
+	OUTGlobalFiles []ANY
 	StdoutFile     *ANY
 	StdoutNoAuto   bool
 	EnvPairs       []ANY
@@ -2031,6 +2032,16 @@ func parseRunPython(args []ANY, line int) *RunPythonStmt {
 	for i < len(args) {
 		tok := args[i]
 
+		// RUN_PYTHON3 (build/ymake.core.conf) is the only RUN macro with OUT_GLOBAL, whose
+		// files are ${hide;global;output:OUT_GLOBAL}: outputs of the command and global
+		// sources of the module.
+		if tok == kwOUT_GLOBAL.any() && !stmt.Lua {
+			currentSection = tok
+			i++
+
+			continue
+		}
+
 		if runProgramKeywords.has(uint32(tok.str())) {
 			currentSection = tok
 			i++
@@ -2049,6 +2060,8 @@ func parseRunPython(args []ANY, line int) *RunPythonStmt {
 			stmt.OUTFiles = append(stmt.OUTFiles, tok)
 		case kwOUT_NOAUTO.any():
 			stmt.OUTNoAutoFiles = append(stmt.OUTNoAutoFiles, tok)
+		case kwOUT_GLOBAL.any():
+			stmt.OUTGlobalFiles = append(stmt.OUTGlobalFiles, tok)
 		case kwSTDOUT.any(), kwSTDOUT_NOAUTO.any():
 			if stmt.StdoutFile == nil {
 				stmt.StdoutFile = &tok

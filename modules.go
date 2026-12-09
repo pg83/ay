@@ -1033,6 +1033,7 @@ func expandRunPythonStmt(stmt *RunPythonStmt, env Environment) *RunPythonStmt {
 	expanded.INFiles, expanded.INNoParse = expandInFiles(stmt.INFiles, stmt.INNoParse, env, false)
 	expanded.OUTFiles = expandStmtTokens(stmt.OUTFiles, env)
 	expanded.OUTNoAutoFiles = expandStmtTokens(stmt.OUTNoAutoFiles, env)
+	expanded.OUTGlobalFiles = expandStmtTokens(stmt.OUTGlobalFiles, env)
 	expanded.EnvPairs = expandStmtTokens(stmt.EnvPairs, env)
 	expanded.ToolPaths = expandStmtTokens(stmt.ToolPaths, env)
 	expanded.OutputIncludes = expandStmtTokens(stmt.OutputIncludes, env)

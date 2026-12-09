@@ -148,12 +148,20 @@ func (e *EmitContext) addOutputSource(ref NodeRef, out VFS, noauto, global bool,
 		}
 
 		if global && !archive {
-			e.collectModuleGlobalSource(out.any())
+			e.addGlobalOutput(out)
 		}
 	case noauto:
 	case generatedOutputAutoCompiles(rel) || isCodegenProducingSrc(rel):
 		e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault, Seq: seq, Auto: true, Global: global})
 	}
+}
+
+// TModuleBuilder::AddDep (devtools/ymake/module_builder.cpp): a GLOBAL output that the
+// global archive does not take is a global source of the linking command (EDT_Search2), the
+// record the command engine keeps for its own nodes (CmdEval.emitNode).
+func (e *EmitContext) addGlobalOutput(out VFS) {
+	e.moduleGlobals = append(e.moduleGlobals, out)
+	e.moduleGlobalInputs = append(e.moduleGlobalInputs, out)
 }
 
 // The source files the input-typed keywords of a call name (IN{input}[] ...).

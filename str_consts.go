@@ -148,6 +148,7 @@ var (
 	kwOR                                                                                     = internStr("OR")
 	kwOUT                                                                                    = internStr("OUT")
 	kwOUTPUT_INCLUDES                                                                        = internStr("OUTPUT_INCLUDES")
+	kwOUT_GLOBAL                                                                             = internStr("OUT_GLOBAL")
 	kwOUT_NOAUTO                                                                             = internStr("OUT_NOAUTO")
 	kwPACKAGE                                                                                = internStr("PACKAGE")
 	kwPARALLEL_TESTS_WITHIN_NODE                                                             = internStr("PARALLEL_TESTS_WITHIN_NODE")

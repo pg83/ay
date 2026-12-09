@@ -648,6 +648,7 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		start := len(backing)
 
 		runOuts(rp.OUTFiles, rp.OUTNoAutoFiles, rp.StdoutFile)
+		runOuts(rp.OUTGlobalFiles, nil, nil)
 
 		outEnd := len(backing)
 
