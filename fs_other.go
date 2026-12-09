@@ -80,6 +80,10 @@ func (b *DirBackend) readDir(dir STR, rel string) DirView {
 		if e.Type()&os.ModeSymlink != 0 {
 			b.links++
 
+			if !b.linkLeavesRoot(joinRel(rel, e.Name())) {
+				continue
+			}
+
 			info, err := os.Stat(full + "/" + e.Name())
 
 			if err != nil {

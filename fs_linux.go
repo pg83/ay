@@ -331,7 +331,17 @@ func (b *DirBackend) readDir(dir STR, rel string) DirView {
 
 			b.links++
 
-			if !b.fstatatRel(joinRel(rel, string(name)), &st) {
+			child := joinRel(rel, string(name))
+
+			if typ == syscall.DT_UNKNOWN && !b.lstat(&b.pathBuf, child, &st) {
+				continue
+			}
+
+			if (typ == syscall.DT_LNK || st.Mode&syscall.S_IFMT == syscall.S_IFLNK) && !b.linkLeavesRoot(child) {
+				continue
+			}
+
+			if !b.fstatatRel(child, &st) {
 				continue
 			}
 

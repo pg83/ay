@@ -35,6 +35,7 @@ type DirBackend struct {
 	dirFDRing      [dirFDCacheSize]dirFDCacheEntry
 	dirFDNext      int
 	pathBuf        []byte
+	realRoot       string
 }
 
 func newDirBackend(fs *Tree) *DirBackend {
@@ -131,6 +132,32 @@ func (b *DirBackend) realLocation(rel string) (string, bool) {
 	}
 
 	return filepath.ToSlash(out), true
+}
+
+// TReadDir (devtools/ymake/symbols/readdir.cpp) leaves symbolic links out of a listing.
+// A link out of the source root is a directory mounted into the tree -- the symlink farm
+// the e2e suite of ay builds in place of the private overlay ya runs in -- which ymake
+// sees as a directory of its own, so only such links are listed.
+func (b *DirBackend) linkLeavesRoot(rel string) bool {
+	if b.realRoot == "" {
+		root, err := filepath.EvalSymlinks(b.fs.srcRoot)
+
+		if err != nil {
+			root = b.fs.srcRoot
+		}
+
+		b.realRoot = root
+	}
+
+	real, err := filepath.EvalSymlinks(filepath.Join(b.fs.srcRoot, rel))
+
+	if err != nil {
+		return false
+	}
+
+	out, err := filepath.Rel(b.realRoot, real)
+
+	return err != nil || out == ".." || strings.HasPrefix(out, "../")
 }
 
 func (b *DirBackend) statPath(rel string) (present, isDir bool) {
