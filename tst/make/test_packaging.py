@@ -82,3 +82,16 @@ class PackagingTest(MakeTest):
     def test_sandbox_file_rename(self):
         self.write("ya.make", "PACKAGE(data)\nFROM_SANDBOX(FILE 123456 RENAME value.txt OUT_NOAUTO value.txt)\nEND()\n")
         self.assertTrue(any(f"$(B)/{PROJECT}/value.txt" in node["outputs"] for node in self.graph()["graph"]))
+
+    def test_package_lists_each_copied_file_once_in_its_outputs(self):
+        # The outputs of a node are the files it adds to the graph, one edge each
+        # (TNodeAddCtx::AddOutput): a file of FILES or COPY_FILE of a PACKAGE is its output
+        # and an input of its copy at once, and it is listed once.
+        self.write("lib/ya.make", "LIBRARY()\nSRCS(a.cpp)\nEND()\n")
+        self.write("lib/a.cpp", "int a() { return 1; }\n")
+        self.write("conf.json", "{}\n")
+        self.write("ya.make", f"PACKAGE()\nPEERDIR({PROJECT}/lib)\nFILES(conf.json)\nSET(YA_MAKE lib/ya.make)\nCOPY_FILE(${{YA_MAKE}} ${{YA_MAKE}})\nEND()\n")
+        node = self.node(self.graph(), f"{PROJECT}.final.pkg.fake")
+        self.assertEqual(len(node["outputs"]), len(set(node["outputs"])), node["outputs"])
+        for copied in ("conf.json", "lib/ya.make"):
+            self.assertIn(f"$(B)/{PROJECT}/{copied}", node["outputs"])

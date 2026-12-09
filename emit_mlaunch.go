@@ -179,7 +179,10 @@ func (e *EmitContext) genPackageFinal() *ModuleEmitResult {
 
 	args = append(args, strYaEndCommandFile.any())
 
-	node := NodeSpec{Node: Node{Module: true, Platform: e.instance.Platform, KV: &packageFinalKV, Extra: &NodeExtra{KVExts: []KVExt{{Key: "package", Val: "PACKAGE"}}}, Env: envVarsVCS, Resources: usesPython3, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(append(outputs, e.outs...)...), DepRefs: na.refList(dedupRefs(e.refs)...),
+	// A file of FILES or COPY_FILE is an output of the package and an input of its copy, so
+	// it is collected twice; the node lists each output once, one edge of the graph per file
+	// (TNodeAddCtx::AddOutput, devtools/ymake/add_node_context_inline.h).
+	node := NodeSpec{Node: Node{Module: true, Platform: e.instance.Platform, KV: &packageFinalKV, Extra: &NodeExtra{KVExts: []KVExt{{Key: "package", Val: "PACKAGE"}}}, Env: envVarsVCS, Resources: usesPython3, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(dedup(append(outputs, e.outs...))...), DepRefs: na.refList(dedupRefs(e.refs)...),
 		Cmds: na.cmdList(e.pythonScriptCmd("touch.py", out.string()), Cmd{CmdArgs: na.chunkList(args), Env: envVarsVCS})}, input: InputSpec{roots: buildFrom},
 	}
 
