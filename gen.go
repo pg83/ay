@@ -2998,7 +2998,22 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	if d.yqlPrebuiltResource != "" && (d.moduleStmt.Name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt) {
-		return e.genYqlInternalizedArchive(archiveName, resourceGlobalsClosure)
+		result := e.genYqlInternalizedArchive(archiveName, resourceGlobalsClosure)
+
+		// The prebuilt branch keeps the GLOBAL_SRCS of the module (the udf_cached_registrator.cpp
+		// _YQL_STATIC_PREBUILT_SELECT adds, build/conf/project_specific/yql_udf.conf): they reach
+		// the link in the global archive of the module, as with an archive built from sources.
+		if len(globalRefs) > 0 && !d.useGlobalCmd(instance.Platform) {
+			result.GlobalObjectRefs, result.GlobalObjectPaths = globalRefs, globalOutputs
+		} else if len(globalRefs) > 0 {
+			globalBaseName := globalArNameFn(instance.Path.relString())
+			globalRef := e.emitARGlobalNamedTagged(instance, globalBaseName, d.unit.GlobalARTag, globalRefs, globalOutputs, e.arPluginRecipe(true), d.tc, ctx.host, ctx.emit)
+
+			result.GlobalRef = &globalRef
+			result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))
+		}
+
+		return result
 	}
 
 	if d.moduleStmt.Name == tokYqlInternalizedLibraryFat {

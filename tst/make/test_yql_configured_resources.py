@@ -192,6 +192,12 @@ RECURSE(udf)
                 self.assertIn(f"$(B)/{self.project_name}/udf/{archive}", self.node(graph, "driver")["inputs"])
                 self.assertTrue(any("udf_cached_registrator.cpp" in output for output in self.outputs(graph)))
                 self.assertFalse(any("/udf/answer.cpp." in output for output in self.outputs(graph)))
+                # The registrator is a GLOBAL_SRCS of the prebuilt branch
+                # (_YQL_STATIC_PREBUILT_SELECT): it reaches the link in the global archive.
+                global_archive = archive.removesuffix(".a") + ".global.a"
+                registrator = self.node(graph, f"udf/{global_archive}")
+                self.assertTrue(any("udf_cached_registrator.cpp" in path for path in registrator["inputs"]))
+                self.assertIn(registrator["outputs"][0], self.node(graph, "driver")["inputs"])
 
     def test_unavailable_static_sku_restores_sources_for_the_static_peer(self):
         self.udf_consumer(("SET(ANSWER_UDF_RESOURCE_DEFAULT 123456781)", "SET(ANSWER_UDF_RESOURCE_DEFAULT_STATIC None)"))
