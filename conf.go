@@ -3128,6 +3128,9 @@ type ConfKeyword struct {
 	kind    ConfKeywordKind
 	present []ANY
 	missing []ANY
+	// The deep replacement of a typed keyword, "input:", "output:", "tool:", "env:" or
+	// several joined with ';' (TKeyword::DeepReplaceTo, devtools/ymake/lang/confreader.cpp).
+	deep STR
 }
 
 type ConfMacroSignature struct {
@@ -3320,6 +3323,8 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 
 		name, rest := param[:n], strings.TrimSpace(param[n:])
 
+		var deep STR
+
 		if strings.HasPrefix(rest, "{") {
 			end := strings.IndexByte(rest, '}')
 
@@ -3327,6 +3332,7 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 				throwFmt("conf: %s: malformed macro parameter %q", rel, param)
 			}
 
+			deep = internStr(rest[1:end] + ":")
 			rest = strings.TrimSpace(rest[end+1:])
 		}
 
@@ -3334,7 +3340,7 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 		case rest == "":
 			sig.positional = append(sig.positional, internStr(name))
 		case rest == "[]":
-			sig.keywords = append(sig.keywords, ConfKeyword{name: internStr(name), kind: confKeywordArray})
+			sig.keywords = append(sig.keywords, ConfKeyword{name: internStr(name), kind: confKeywordArray, deep: deep})
 		case strings.HasPrefix(rest, "?"):
 			keyword := ConfKeyword{name: internStr(name), kind: confKeywordFlag, present: []ANY{internStr(name).any()}}
 
@@ -3357,7 +3363,7 @@ func (s *ConfState) parseMacroSignature(rel, params string) (sig ConfMacroSignat
 
 			sig.keywords = append(sig.keywords, keyword)
 		case strings.HasPrefix(rest, "="):
-			keyword := ConfKeyword{name: internStr(name), kind: confKeywordScalar}
+			keyword := ConfKeyword{name: internStr(name), kind: confKeywordScalar, deep: deep}
 			value, tail := cutConfQuoted(rel, rest[1:])
 
 			if strings.TrimSpace(tail) != "" {
