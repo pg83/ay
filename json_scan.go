@@ -191,9 +191,11 @@ func (x *usrvDepsIndex) deps(file string) ([]IncludeDirective, bool) {
 		}
 
 		// induced_deps=h+cpp (the _USRV_UNPACK_TAR of build/internal/conf/project_specific/
-		// uservices.conf) names includes of the C++ language, which resolve through the
-		// include directories of the module and not next to the file that carries them.
-		out = append(out, IncludeDirective{kind: includeSystem, target: includeTarget(dep.any())})
+		// uservices.conf) is a parameterized output_include (TInducedDeps,
+		// devtools/ymake/commands/mods/io.cpp): a local TInclude of the output, which
+		// TModuleResolver::ResolveSingleInclude looks up in the build directory of that output
+		// first (not in its source twin), then in the roots and the include directories.
+		out = append(out, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(dep.any())})
 
 		if i = jsonSkipSpace(x.data, end); x.data[i] != ',' {
 			return out, true
