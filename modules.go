@@ -2016,6 +2016,16 @@ func (d *ModuleData) bodyDirCall(ctx *GenCtx, modulePath string, kind ModuleKind
 				return
 			}
 
+			// The trunk moved the _PY_PROGRAM() of YQL_PYTHON3_UDF and YQL_PYTHON_UDF into
+			// _MAKE_YQL_PYTHON3_UDF and _MAKE_YQL_PYTHON_UDF
+			// (build/conf/project_specific/yql_udf.conf): the plugin call adds the peers of a
+			// Python program (py_program, build/plugins/pybuild.py) wherever the body calls it.
+			if callee == tokPyProgramPlugin.str() {
+				d.deferStmt(ctx, modulePath, kind, language, &UnknownStmt{Name: tokPyProgramPlugin, Raw: callee}, env, onWarn, platform)
+
+				return
+			}
+
 			if dirStatement(callee) {
 				d.bodyDirCall(ctx, modulePath, kind, language, callee, nil, args, env, onWarn, platform)
 			} else if nested := platform.conf.alias(callee); nested != nil && nested.dirs {
