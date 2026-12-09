@@ -397,7 +397,9 @@ func (e Environment) setANY(id ENV, a ANY) {
 }
 
 func (e Environment) setString(id ENV, v string) {
-	if vfsHasPrefix(v) {
+	// As in setFromSTR: a value of several words is a string even when it starts with a
+	// path (DECLARE_IN_DIRS writes its list of files so).
+	if vfsHasPrefix(v) && strings.IndexByte(v, ' ') < 0 {
 		e.setVFS(id, intern(v))
 
 		return
