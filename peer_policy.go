@@ -18,6 +18,45 @@ type PeerPolicyPattern struct {
 	suffix   bool
 }
 
+// The directory prefixes a rule pattern can match only under: ymake matches the pattern
+// anchored at its start (AnchorPattern, devtools/ymake/peers_rules.cpp) partially
+// (TRE2Matcher, devtools/ymake/path_matcher.cpp), so only an alternative that begins at the
+// anchor has a literal prefix, and "^a|b" matches b anywhere in the directory.
+func anchoredPrefixes(re *syntax.Regexp) []string {
+	switch re.Op {
+	case syntax.OpCapture:
+		return anchoredPrefixes(re.Sub[0])
+	case syntax.OpAlternate:
+		var out []string
+
+		for _, sub := range re.Sub {
+			prefixes := anchoredPrefixes(sub)
+
+			if len(prefixes) == 0 {
+				return nil
+			}
+
+			out = append(out, prefixes...)
+		}
+
+		return out
+	case syntax.OpConcat:
+		if len(re.Sub) < 2 || re.Sub[0].Op != syntax.OpBeginText {
+			return nil
+		}
+
+		prefixes := literalPrefixes(&syntax.Regexp{Op: syntax.OpConcat, Sub: re.Sub[1:]})
+
+		if slices.Contains(prefixes, "") {
+			return nil
+		}
+
+		return prefixes
+	}
+
+	return nil
+}
+
 func literalPrefixes(re *syntax.Regexp) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
@@ -103,12 +142,8 @@ func peerPolicyPattern(pattern string) PeerPolicyPattern {
 
 	compiled := PeerPolicyPattern{re: regexp.MustCompile("^" + pattern)}
 
-	if parsed, err := syntax.Parse(pattern, syntax.Perl); err == nil {
-		for _, prefix := range literalPrefixes(parsed.Simplify()) {
-			if prefix != "" {
-				compiled.prefixes = append(compiled.prefixes, prefix)
-			}
-		}
+	if parsed, err := syntax.Parse("^"+pattern, syntax.Perl); err == nil {
+		compiled.prefixes = anchoredPrefixes(parsed.Simplify())
 	}
 
 	return compiled
