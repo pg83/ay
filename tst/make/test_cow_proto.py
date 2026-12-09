@@ -50,3 +50,21 @@ class CowProtoTest(MakeTest):
 
         links = [arg for arg in self.args(self.node(graph, "app/app")) if arg.endswith(".a") and f"{PROJECT}/" in arg]
         self.assertEqual(links, [f"{PROJECT}/proto/lib__ay_e2e__-proto.a", f"{PROJECT}/proto/lib__ay_e2e__-proto.cow.a"])
+
+    def test_wrapper_resolves_for_a_module_that_does_not_peer_the_cow_submodule(self):
+        # TDirParser configures CPP_COW_PROTO in every reached PROTO_LIBRARY, so its wrappers
+        # are known to a source whose module peers only the ordinary CPP_PROTO; the wrappers
+        # are built, their object is not.
+        self.write_proto()
+        self.write("plain/ya.make", f"LIBRARY()\nPEERDIR({PROJECT}/proto)\nSRCS(use.cpp)\nEND()\n")
+        self.write("plain/use.cpp", f"#include <{PROJECT}/proto/answer.cow.pb.h>\nint use() {{ return 0; }}\n")
+        self.write("ya.make", "RECURSE(plain)\n")
+        graph = self.graph()
+
+        cow = self.node(graph, "proto/answer.cow.pb.h")
+        self.assertEqual(cow["kv"]["p"], "COW")
+        use = self.node(graph, "plain/use.cpp.o")
+        self.assertIn(f"$(B)/{PROJECT}/proto/answer.cow.pb.h", use["inputs"])
+        self.assertIn(f"$(B)/{PROJECT}/proto/answer.pb.h", use["inputs"])
+        self.assertIn(cow["uid"], use["deps"])
+        self.assertFalse(any(o.endswith("answer.cow.pb.cpp.o") for n in graph["graph"] for o in n["outputs"]))

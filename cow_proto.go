@@ -167,7 +167,7 @@ func (d *ModuleData) cowProtoEpilogue(ctx *GenCtx, modulePath string, env Enviro
 		d.cowPartial = true
 	}
 
-	if enabled != "yes" || d.cowPartial {
+	if enabled != "yes" {
 		d.cowProtos = nil
 
 		return
@@ -238,6 +238,13 @@ func (d *ModuleData) applyBaseMacros(platform *Platform, modulePath string, name
 // that the module compiles go to its sources.
 func (e *EmitContext) emitCowProto(stmt CowProtoStmt) {
 	src := e.moduleSourceVFS(stmt.Source)
+
+	if e.d.cowPartial {
+		e.registerCowProtoWrappers(src)
+
+		return
+	}
+
 	produced := e.renderConfCall(&ConfCall{macro: internStr("PROTO_CMD"), args: []ANY{src.any()}, main: src})
 
 	if len(produced.outputs) == 0 {
@@ -278,6 +285,74 @@ func (e *EmitContext) emitCowProto(stmt CowProtoStmt) {
 		if !output.noauto && generatedOutputAutoCompiles(output.path.relString()) {
 			e.enqueueSrc(SrcMeta{Source: output.path.any(), Prio: stmtPrioDefault, Seq: stmt.DeclSeq})
 		}
+	}
+}
+
+// Configured as a sibling only, the submodule still has its wrappers: ymake configures
+// CPP_COW_PROTO in every reached PROTO_LIBRARY, so a source that includes a .cow.pb.h
+// without peering the submodule resolves it there (apphost/gp/modules/util/legacy_apphost
+// reaches profile.cow.pb.h of apphost/lib/proto_answers through debuginfo.h of a module
+// that peers it). _ADD_CPP_PROTO_OUT (build/conf/proto.conf) names the outputs of the
+// plugin the epilogue declares, ${norel;output;suf=$Suf;nopath;noext:File} for each of
+// $CPP_PROTO_SUFFIXES, as the CPP_PROTO port names the outputs of its plugins; the command
+// is rendered when one of them is used, and the objects are left to the consumer that
+// peers the submodule and configures it in full.
+func (e *EmitContext) registerCowProtoWrappers(src VFS) {
+	env := Environment{s: &e.frame.ifEnv}
+	suffixes := strings.Fields(env.expand(env.string(envCPP_PROTO_SUFFIXES)))
+
+	if len(suffixes) == 0 {
+		return
+	}
+
+	na := e.ctx.na
+	base := strings.TrimSuffix(e.protoSourceRel(src.any()).string(), ".proto")
+	outputs := make([]VFS, len(suffixes))
+
+	for i, suffix := range suffixes {
+		outputs[i] = build(base, suffix)
+	}
+
+	ref := e.ctx.emit.reserve()
+	pending := e.pendingEmit(func() {
+		produced := e.renderConfCall(&ConfCall{macro: internStr("PROTO_CMD"), args: []ANY{src.any()}, main: src})
+
+		if len(produced.outputs) != len(outputs) {
+			throwFmt("CPP_COW_PROTO: %s: the command has %d outputs, the plugin names %d", src.string(), len(produced.outputs), len(outputs))
+		}
+
+		for i, output := range produced.outputs {
+			if output.path != outputs[i] {
+				throwFmt("CPP_COW_PROTO: %s: the command writes %s where the plugin names %s", src.string(), output.path.string(), outputs[i].string())
+			}
+		}
+
+		// The tools of the command bring their INDUCED_DEPS to the wrappers (the generator
+		// induces the headers of apphost/gp/lib/proto/cow); the scanner reads them once the
+		// file is used, that is after this rendering.
+		refs := na.refList(produced.toolRefs...)
+
+		for _, output := range outputs {
+			if info := e.codegen.lookup(output); info != nil && info.ProducerRef == ref {
+				info.GeneratorRefs = refs
+			}
+		}
+
+		e.emitReservedNode(produced.node, ref)
+	})
+
+	// ${output_include;suf=.pb.h;noext:File}, the header of the message, spelled from the
+	// proto source and resolved from the roots.
+	declared := na.dirList(IncludeDirective{kind: includeQuoted, target: includeTarget(internStr(strings.TrimSuffix(src.relString(), ".proto") + ".pb.h").any())})
+
+	for i, output := range outputs {
+		spec := GeneratedFileSpec{OutputPath: output, ProducerRef: ref, OnUse: pending, ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: declared}}
+
+		if i > 0 {
+			spec.ProducerMainOut = outputs[0]
+		}
+
+		e.register(spec)
 	}
 }
 
