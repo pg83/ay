@@ -211,7 +211,11 @@ func explicitStyleCheck(name TOK, env Environment) StyleCheck {
 	case tokStyleYAML, tokStyleYAMLConf:
 		return yamlStyleCheck(env)
 	case tokStyleYQL:
-		return StyleCheck{Name: strYqlfmt, Wrapper: strToolsYqlfmtLinterWrapperPy}
+		// STYLE_YQL (build/conf/custom_lint.conf) is _ADD_CUSTOM_EXPLICIT_LINTER_CHECK(NAME
+		// yqlfmt ...), which runs from the resource of the linter.
+		linter := linterGlobalResources[strYqlfmt.string()]
+
+		return StyleCheck{Name: strYqlfmt, Wrapper: strToolsYqlfmtLinterWrapperPy, Resource: linter.resource, Peer: linter.peer}
 	}
 
 	check := StyleCheck{Name: strClangFormatJson, ConfigMap: strBuildConfigTestsJsonStyleDefaultConfigsJson, Wrapper: strToolsClangFormatJsonLinterWrapperPy, Resource: strClangFormatResourceGlobal, Peer: "build/platform/clang/clang-format"}
