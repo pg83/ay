@@ -3965,6 +3965,30 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			return true
 		}
 
+		if v.Raw == strYaToolsConfPlugin {
+			// YA_TOOLS_CONF of build/ymake.core.conf calls the plugin with the directory and
+			// the selected tools; an exception of the plugin skips it with the message of
+			// ymake's macro wrapper.
+			args := anyStrs(expandStmtTokens(v.Args, env))
+			report := func(msg string) {
+				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
+			}
+
+			if len(args) > 0 {
+				calls, failure := yaToolsConfResourceFiles(fs, args[0], args[1:], report)
+
+				if failure != "" {
+					report("_YA_TOOLS_CONF(" + strings.Join(args, " ") + ") was not processed properly: " + failure + ". Skip _YA_TOOLS_CONF")
+				}
+
+				for _, call := range calls {
+					applyResourceFiles(fs, modulePath, call, v.Line, d)
+				}
+			}
+
+			return true
+		}
+
 		report := func(msg string) {
 			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
 		}
@@ -4112,27 +4136,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		applyDeclareInDirs(fs, modulePath, v, env, onWarn)
 	case tokRestrictPath:
 		restrictPath(modulePath, expandStmtTokens(v.Args, env), onWarn)
-	case tokYaToolsConf:
-		// YA_TOOLS_CONF(Dir, TOOLS[]) of build/ymake.core.conf passes the directory and the
-		// selected tools to _YA_TOOLS_CONF.
-		args := expandStmtTokens(v.Args, env)
-		tools := slices.Index(args, internStr("TOOLS").any())
-
-		if tools < 0 {
-			tools = len(args)
-		}
-
-		if tools != 1 {
-			throwFmt("%s: YA_TOOLS_CONF expects one directory, got %d arguments", modulePath, tools)
-		}
-
-		report := func(msg string) {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
-		}
-
-		for _, call := range yaToolsConfResourceFiles(fs, args[0].string(), anyStrs(args[min(tools+1, len(args)):]), report) {
-			applyResourceFiles(fs, modulePath, call, v.Line, d)
-		}
 	case tokSetResourceUriFromJson:
 		name := "SET_RESOURCE_URI_FROM_JSON"
 

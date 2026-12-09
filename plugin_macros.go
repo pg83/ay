@@ -136,6 +136,6 @@ var pluginMacroNames = map[STR]bool{
 	internStr("_TS_TEST_FOR_CONFIGURE"):                     true,
 	internStr("_TS_TSC_BUILD_COMMAND"):                      true,
 	strValidateTsTestForArgs:                                true,
-	internStr("_YA_TOOLS_CONF"):                             true,
+	strYaToolsConfPlugin:                                    true,
 	internStr("_YQL_PREBUILT_FINALIZE"):                     true,
 }

@@ -1031,6 +1031,7 @@ var (
 	strTsCheckPrepareDepsConfigure                                                           = internStr("_TS_CHECK_PREPARE_DEPS_CONFIGURE")
 	strTsConfError                                                                           = internStr("_TS_CONF_ERROR")
 	strTsLargeFiles                                                                          = internStr("_TS_LARGE_FILES")
+	strYaToolsConfPlugin                                                                     = internStr("_YA_TOOLS_CONF")
 	strTsLibraryConfigure                                                                    = internStr("_TS_LIBRARY_CONFIGURE")
 	strTsLibraryForArgs                                                                      = internStr("_TS_LIBRARY_FOR_ARGS")
 	strTsOutputPrefix                                                                        = internStr("_TS_OUTPUT_PREFIX")

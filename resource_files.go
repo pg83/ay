@@ -420,15 +420,42 @@ func globSegMatch(pat, name string) bool {
 // tool definitions, the toolchains and the formulas they reference. The trunk dropped the
 // ya.conf.json manifest, added tools/internal/ya-tool-registry.json and lets YA_TOOLS_CONF
 // select tools by name (TOOLS), all of them when the list is empty.
-func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report func(string)) [][]string {
+func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report func(string)) (calls [][]string, failure string) {
 	confDir = strings.TrimRight(confDir, "/")
+
+	// json.load of the plugin: a file that does not decode raises out of it.
+	load := func(rel string) map[string]any {
+		data := concatChunks(fs.read(rel))
+
+		if text := pyJSONDecodeText(data); text != "" {
+			panic(yaToolsConfFailure(text))
+		}
+
+		var m map[string]any
+
+		throw(json.Unmarshal(data, &m))
+
+		return m
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			text, ok := r.(yaToolsConfFailure)
+
+			if !ok {
+				panic(r)
+			}
+
+			calls, failure = nil, string(text)
+		}
+	}()
 
 	confAbs := fs.root() + "/" + confDir
 
 	if present, isDir := fs.exists(srcRootRel, confDir); !present || !isDir {
 		report(`Directory "` + confAbs + `" not found`)
 
-		return nil
+		return nil, ""
 	}
 
 	var resourceFiles []string
@@ -484,7 +511,7 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report f
 	toolsDir := confDir + "/tools/tools/"
 
 	addToolFormula := func(rel string) {
-		tool, _ := readJSONObject(fs, rel)["tool"].(map[string]any)
+		tool, _ := load(rel)["tool"].(map[string]any)
 
 		if tool["type"] != "simple" {
 			return
@@ -540,10 +567,8 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report f
 
 	for _, rel := range ymakeGlob(fs, confDir+"/tools/toolchains/*"+yaToolchainSuffix) {
 		resourceFiles = append(resourceFiles, rel)
-		addBottles(readJSONObject(fs, rel), fs.root()+"/"+rel)
+		addBottles(load(rel), fs.root()+"/"+rel)
 	}
-
-	var calls [][]string
 
 	if len(resourceFiles) > 0 {
 		sort.Strings(resourceFiles)
@@ -554,8 +579,10 @@ func yaToolsConfResourceFiles(fs *Tree, confDir string, tools []string, report f
 		calls = append(calls, []string{formula})
 	}
 
-	return calls
+	return calls, ""
 }
+
+type yaToolsConfFailure string
 
 // The order of os.walk with sorted names: at each level the files of a directory come
 // before the paths under its subdirectories.
