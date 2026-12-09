@@ -54,6 +54,16 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 			arg = ps.Token.string()
 		}
 
+		// ymake substitutes the variables of the module (${MODDIR}, a SET of the makefile
+		// ...) in the arguments it hands to onpy_srcs (build/plugins/pybuild.py), so
+		// _root_relative resolves ${MODDIR}/../x.py to the path of x.py under its root; the
+		// roots stay the references the plugin knows.
+		arg = strings.ReplaceAll(arg, "${MODDIR}", e.instance.Path.relString())
+
+		if strings.Contains(arg, "${") {
+			arg = e.pyExpandVariables(arg)
+		}
+
 		if rest, ok := strings.CutPrefix(arg, "$(S)/"); ok {
 			arg = "${ARCADIA_ROOT}/" + rest
 		} else if rest, ok := strings.CutPrefix(arg, "$(B)/"); ok {
@@ -512,5 +522,47 @@ func (e *EmitContext) emitPyAssertRewrite(group int) {
 
 		e.packResources(ResourcePack{DontCompress: true, Tag: e.d.unit.HashTag, Items: e.pyGenResourceItems(entries[:n])})
 		entries = entries[n:]
+	}
+}
+
+// The variables of the module in a source argument, the roots and the directories of the
+// module left as the references _root_relative and rootrel_arc_src read.
+func (e *EmitContext) pyExpandVariables(arg string) string {
+	var b strings.Builder
+
+	env := Environment{s: &e.frame.ifEnv}
+
+	for {
+		start := strings.Index(arg, "${")
+
+		if start < 0 {
+			b.WriteString(arg)
+
+			return b.String()
+		}
+
+		end := strings.IndexByte(arg[start:], '}')
+
+		if end < 0 {
+			b.WriteString(arg)
+
+			return b.String()
+		}
+
+		name := arg[start+2 : start+end]
+		b.WriteString(arg[:start])
+
+		switch name {
+		case "ARCADIA_ROOT", "ARCADIA_BUILD_ROOT", "CURDIR", "BINDIR":
+			b.WriteString(arg[start : start+end+1])
+		default:
+			if value, ok := env.lookupENV(internEnv(name)); ok && !strings.Contains(value, "${") {
+				b.WriteString(value)
+			} else {
+				b.WriteString(arg[start : start+end+1])
+			}
+		}
+
+		arg = arg[start+end+1:]
 	}
 }
