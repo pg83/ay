@@ -64,6 +64,14 @@ func finishYqlModule(instance ModuleInstance, env Environment, d *ModuleData) {
 }
 
 func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
+	// .EPILOGUE=_YQL_INTERNALIZED_FAT_EPILOGUE of YQL_INTERNALIZED_LIBRARY_FAT
+	// (build/conf/project_specific/yql_udf.conf): the exports of the C ABI are required and
+	// an internalized archive keeps no shared RTTI identity for the UBSan vptr checks.
+	if d.moduleStmt != nil && d.moduleStmt.Name == tokYqlInternalizedLibraryFat {
+		assertMacro(modulePath, internAnys([]string{"_YQL_INTERNALIZED_EXPORTS", "YQL_EXPORT_SYMBOLS", "must", "specify", "the", "library's", "C", "ABI", "exports."}), env, onWarn)
+		assertMacro(modulePath, internAnys([]string{"_YQL_FAT_SANITIZER_SUPPORTED", "Internalized", "libraries", "are", "incompatible", "with", "UBSan", "vptr", "checks."}), env, onWarn)
+	}
+
 	if !d.yqlPrebuiltAliases {
 		return
 	}
@@ -569,4 +577,97 @@ func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *Modu
 		OUTFiles:   internAnys([]string{output}), OutputIncludes: internAnys(includes), Line: stmt.Line,
 		DeclSeq: d.nextDeclSeq(),
 	})
+}
+
+// YQL_INTERNALIZED_LIBRARY_FAT (build/conf/project_specific/yql_udf.conf) is a FAT_OBJECT
+// whose .CMD, $LINK_FAT_OBJECT, the module replaces while _YQL_INTERNALIZE_LIBRARY_DIRECT is
+// on: internalize_library.py archives the objects of the module ($AUTO_INPUT), the global
+// sources of its closure ($_LD_LINK_FAT_SRCS_GLOBALS_NO_WA, the .a and .o of SRCS_GLOBAL)
+// and the archives of its peers ($PEERS) into ${output;suf=_internalized.a:REALPRJNAME},
+// with $TARGET as an alias, keeping the C ABI symbols YQL_EXPORT_SYMBOLS names in
+// $_YQL_INTERNALIZED_EXPORTS. The command is rendered from the configuration.
+func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedObjs,
+	peerArchiveRefs []NodeRef, peerArchivePaths []VFS, peerGlobalRefs []NodeRef, peerGlobalPaths []VFS,
+	globalRefs []NodeRef, globalOutputs []VFS, globals []ResourceDecl) *ModuleEmitResult {
+	ctx, instance, d := e.ctx, e.instance, e.d
+	text := instance.Platform.conf.moduleCommand(d.confModule)
+
+	if text == "" {
+		throwFmt("gen: %s: module %s has no .CMD", instance.Path.relString(), d.moduleStmt.Name.string())
+	}
+
+	target := buildJoined(instance.Path.relString(), e.arName(instance.Path.relString(), d.unit.ARPrefix, archiveName))
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals = nil
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, d.moduleStmt.Name.str())
+
+	targets := [1]ANY{target.any()}
+	auto := make([]ANY, 0, len(local.outs))
+
+	for _, out := range local.outs {
+		auto = append(auto, out.any())
+	}
+
+	srcsGlobal := make([]ANY, 0, len(globalOutputs)+len(peerGlobalPaths)+len(e.moduleGlobals))
+
+	for _, out := range concat(globalOutputs, peerGlobalPaths, e.moduleGlobals) {
+		srcsGlobal = append(srcsGlobal, out.any())
+	}
+
+	peerArgs := make([]ANY, 0, len(peerArchivePaths))
+
+	for _, peer := range peerArchivePaths {
+		peerArgs = append(peerArgs, peer.any())
+	}
+
+	// The objects, the global archives and the peer archives the command names are its
+	// inputs, as the module structure makes them in ymake.
+	ev.peers = concat(local.outs, globalOutputs, peerGlobalPaths, peerArchivePaths, e.moduleGlobals)
+	ev.locals = []confMacroBinding{
+		{name: strTARGET, values: targets[:], bound: true},
+		{name: strAutoInput, values: auto, bound: true},
+		{name: strSrcsGlobal, values: srcsGlobal, bound: true},
+		{name: strPeers, values: peerArgs, bound: true},
+	}
+
+	ev.render(ctx.cmdFragment(internStr(text)).script)
+
+	node, toolRefs := ev.node(e, target)
+
+	node.DepRefs = ctx.na.refList(dedupRefs(concat(local.refs, globalRefs, peerGlobalRefs, peerArchiveRefs))...)
+
+	buildDeps := ctx.na.refList(node.DepRefs...)
+	ref := e.emitNode(node)
+
+	e.codegen.moduleBuildDeps.put(ref, buildDeps)
+
+	for i, out := range node.Outputs {
+		spec := GeneratedFileSpec{OutputPath: out, ProducerRef: ref, GeneratorRefs: toolRefs}
+
+		if i > 0 {
+			spec.ProducerMainOut = node.Outputs[0]
+		}
+
+		e.register(spec)
+	}
+
+	// TModule::ImportPeerdirPolicy (devtools/ymake/module_state.cpp) lets a module take only
+	// a static library or a proxy library as a peer, so a final target like this one is not
+	// a library anyone can PEERDIR.
+	result := &ModuleEmitResult{
+		ModuleStmtName: d.moduleStmt.Name, ARRef: ref, ARPath: ptr(target), LDRef: ref, LDPath: ptr(target),
+		ArchiveFile: target, ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals), isPROGRAM: true,
+	}
+
+	ctx.memoPut(instance, result)
+
+	return result
 }

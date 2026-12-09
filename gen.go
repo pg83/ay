@@ -965,7 +965,9 @@ func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
 }
 
 func picTransition(name TOK) bool {
-	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary
+	// .TRANSITION=pic of YQL_INTERNALIZED_LIBRARY_FAT (build/conf/project_specific/yql_udf.conf):
+	// an internalized archive is linked into a shared library, so its closure is built as PIC.
+	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary || name == tokYqlInternalizedLibraryFat
 }
 
 func isDllModuleType(name TOK) bool {
@@ -2996,6 +2998,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	if d.yqlPrebuiltResource != "" && (d.moduleStmt.Name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt) {
 		return e.genYqlInternalizedArchive(archiveName, resourceGlobalsClosure)
+	}
+
+	if d.moduleStmt.Name == tokYqlInternalizedLibraryFat {
+		return e.genYqlInternalizedFat(archiveName, local, peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths, globalRefs, globalOutputs, resourceGlobalsClosure)
 	}
 
 	if d.yqlPrebuiltResource != "" {

@@ -308,6 +308,8 @@ var (
 	strAssertNoYamake                                                                        = internStr("_ASSERT_NO_YAMAKE")
 	strAuto                                                                                  = internStr("AUTO")
 	strAutoInput                                                                             = internStr("AUTO_INPUT")
+	strSrcsGlobal                                                                            = internStr("SRCS_GLOBAL")
+	strFakeSrcCpp                                                                            = internStr("build/scripts/_fake_src.cpp")
 	strB                                                                                     = internStr("$(B)")
 	strB2                                                                                    = internStr("-b")
 	strB3                                                                                    = internStr("-B")

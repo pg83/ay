@@ -36,16 +36,16 @@ var cythonSourceMacros = [...]STR{
 }
 
 const (
-	stmtPrioDefault         = 2
-	stmtPrioSrcs            = 4
-	prioAddIncl             = 0
-	prioRuleAddIncl         = 2
-	prioOutputAddIncl       = 3
-	yaffPluginPath          = "library/cpp/yaff/tools/protoc_plugin"
-	declSeqBlock            = 1 << 24
-	declSeqModuleEnd        = 1 << 40
-	declSeqText             = declSeqModuleEnd - 1
-	notRootedPath       VFS = 1<<32 - 1
+	stmtPrioDefault       = 2
+	stmtPrioSrcs          = 4
+	prioAddIncl           = 0
+	prioRuleAddIncl       = 2
+	prioOutputAddIncl     = 3
+	yaffPluginPath        = "library/cpp/yaff/tools/protoc_plugin"
+	declSeqBlock          = 1 << 24
+	declSeqModuleEnd      = 1 << 40
+	declSeqText           = declSeqModuleEnd - 1
+	notRootedPath     VFS = 1<<32 - 1
 )
 
 const (
@@ -2807,6 +2807,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				env.setStringID(envMODULE_LANG, moduleLang)
 			}
 
+			// FAT_OBJECT (build/ymake.core.conf) compiles one source of its own, so that the
+			// archive of the module always has an object no one removes: it disables
+			// NEED_ADD_FAKE_SRC and declares SRCS(build/scripts/_fake_src.cpp) in the body.
+			if d.moduleStmt.Name == tokYqlInternalizedLibraryFat {
+				env.setBool(envNeedAddFakeSrc, false)
+				d.setVars.set(strNeedAddFakeSrc, strNo)
+				collectStmts(ctx, modulePath, kind, language, []Stmt{astOne(astSrcs, SrcsStmt{Sources: []ANY{strFakeSrcCpp.any()}, Line: v.Line})}, env, d, onWarn, platform)
+			}
+
 		case *SrcsStmt:
 			if d.moduleStmt != nil && isRustModule(d.moduleStmt.Name) {
 				applyRustMacro(UnknownStmt{Name: tokCrateSources, Args: expandStmtTokens(v.Sources, env)}, modulePath, env, d)
@@ -3755,6 +3764,10 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 		return ModuleUnit{Type: name, Tag: unitTagPy3, HashTag: unitTagPy3Native, CCTag: tagPy3Native, ObjSuf: tagPy3, ARPrefix: "libpy3c", GlobalARTag: tagPy3NativeGlobal, SbomLang: unitSbomCpp}
 	case tokYqlPrebuiltTool:
 		return ModuleUnit{Type: tokPrebuiltProgram, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
+	case tokYqlInternalizedLibraryFat:
+		// FAT_OBJECT (build/ymake.core.conf) has no MODULE_PREFIX and the suffix of an
+		// archive; the module is a final target of its own.
+		return ModuleUnit{Type: name, ARPrefix: "", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
 	case tokYqlPythonUdf, tokPrebuiltYqlPythonUdf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy2, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy2}
 	case tokYqlPython3Udf, tokPrebuiltYqlPython3Udf:

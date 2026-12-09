@@ -142,6 +142,7 @@ var tokName = [...]STR{
 	tokYqlCurrentAbiVersion:        internStr("YQL_CURRENT_ABI_VERSION"),
 	tokYqlPrebuiltProgram:          internStr("YQL_PREBUILT_PROGRAM"),
 	tokYqlInternalizedLibrary:      internStr("YQL_INTERNALIZED_LIBRARY"),
+	tokYqlInternalizedLibraryFat:   internStr("YQL_INTERNALIZED_LIBRARY_FAT"),
 	tokYqlLibrary:                  internStr("YQL_LIBRARY"),
 	tokUsrvGenProtoStructs:         internStr("USRV_GEN_PROTO_STRUCTS"),
 	tokUsrvGenGrpcServiceV2:        internStr("USRV_GEN_GRPC_SERVICE_V2"),
@@ -1030,6 +1031,7 @@ const (
 	tokPartitionedRecurseRootRelative
 	tokPyProgramPlugin
 	tokYqlInternalizedLibrary
+	tokYqlInternalizedLibraryFat
 )
 
 type TOK uint16
