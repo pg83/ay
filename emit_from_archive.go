@@ -69,12 +69,6 @@ func (e *EmitContext) emitFromArchive(stmt FromArchiveEntry) {
 			ProducerMainOut: outputs[0],
 		})
 
-		if i < len(stmt.OUTFiles) {
-			if e.moduleInput(out.relString()) && !e.producersOnly() {
-				e.collectObj(ref, out, SrcMeta{Prio: stmtPrioDefault})
-			} else if isNativeSourceExt(out.relString()) || isCodegenProducingSrc(out.relString()) {
-				e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault, Auto: true})
-			}
-		}
+		e.addOutputSource(ref, out, i >= len(stmt.OUTFiles), false, stmt.DeclSeq)
 	}
 }

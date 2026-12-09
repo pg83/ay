@@ -14,6 +14,18 @@ var (
 func (e *EmitContext) emitRunPythonStmt(rp *RunPythonStmt) {
 	instance := e.instance
 
+	if rp.Raw != nil {
+		macro := kwRUN_PYTHON3
+
+		if rp.Lua {
+			macro = internStr("RUN_LUA")
+		}
+
+		e.emitRunConf(macro, rp.Raw, rp.DeclSeq)
+
+		return
+	}
+
 	var resourceUses []STR
 
 	if e.peers != nil {

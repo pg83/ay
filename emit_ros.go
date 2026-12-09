@@ -23,6 +23,10 @@ type ConfProduced struct {
 	includes []ANY
 	inputs   []VFS
 	sources  []VFS
+	// The induced dependencies the command declares (induced_deps) and its inputs that
+	// are parsed (not input=TEXT), whose induced dependencies its outputs inherit.
+	induced []TypedInclude
+	parsed  []VFS
 }
 
 func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) *ConfProduced {
@@ -38,7 +42,7 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 
 	defer func() {
 		ev.bindings = arena
-		ev.locals, ev.auto = nil, false
+		ev.locals, ev.auto, ev.inline, ev.textWords = nil, false, false, nil
 
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
@@ -49,9 +53,29 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 		ev.setMainInput(call.main)
 	}
 
+	// ConvertArgsToPositionalArrays (devtools/ymake/module_builder.cpp): the typed
+	// keyword values found in the other arguments become ${<mods>"<value>"} first, and
+	// TCommands::TInliner parses the argument values of such a macro as command syntax
+	// (quotes, escapes, ${comma:""}).
 	args := call.args
+	ev.inline, ev.textWords = macro.sig.deepReplaces(), nil
 
-	if slices.ContainsFunc(args, strHasDollar) {
+	var known []ANY
+
+	if ev.inline {
+		if deep := deepReplaceArgs(&macro.sig, anyStrs(call.args)); deep != nil {
+			args = make([]ANY, len(call.args))
+
+			for i, arg := range call.args {
+				args[i] = arg
+
+				if deep[i] != arg.string() {
+					args[i] = internStr(deep[i]).any()
+					known = append(known, args[i])
+				}
+			}
+		}
+	} else if slices.ContainsFunc(args, strHasDollar) {
 		args = make([]ANY, 0, len(call.args))
 
 		for _, arg := range call.args {
@@ -75,12 +99,23 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 
 	ev.auto = true
 	ev.locals = append(locals, extra...)
+
+	// TCommands::Preevaluate (devtools/ymake/command_store.cpp) collects the inputs and
+	// outputs the arguments named (the SpecFiles of the call) before the command's own.
+	for _, arg := range known {
+		ev.renderDeepArg(arg, nil)
+	}
+
 	ev.render(command.template().script)
 
 	node, toolRefs := ev.node(e, 0)
-	produced := &ConfProduced{node: node, toolRefs: toolRefs, outputs: append([]CmdOutput(nil), ev.outputs...), includes: append([]ANY(nil), ev.includes...)}
+	produced := &ConfProduced{node: node, toolRefs: toolRefs, outputs: append([]CmdOutput(nil), ev.outputs...), includes: append([]ANY(nil), ev.includes...), induced: append([]TypedInclude(nil), ev.induced...)}
 
 	for _, input := range ev.inputs {
+		if !input.text {
+			produced.parsed = append(produced.parsed, input.path)
+		}
+
 		if input.path.isBuild() {
 			produced.inputs = append(produced.inputs, input.path)
 		}

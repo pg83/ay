@@ -1037,6 +1037,13 @@ func expandRunPythonStmt(stmt *RunPythonStmt, env Environment) *RunPythonStmt {
 	expanded.OutputIncludes = expandStmtTokens(stmt.OutputIncludes, env)
 	expanded.InducedDeps = expandStmtTokens(stmt.InducedDeps, env)
 
+	if stmt.Raw != nil {
+		// The makefile substitutes the variables of a statement when it reads it (TDirParser),
+		// the escaped ones excepted; files a variable declares as text inputs (the late glob
+		// of DECLARE_IN_DIRS) move to IN_NOPARSE, as ymake does not parse a glob input.
+		expanded.Raw = runProgramSourceInputArguments(stmt.Raw, env)
+	}
+
 	if stmt.StdoutFile != nil {
 		stdout := expandStmtTokenAny((*stmt.StdoutFile), env)
 

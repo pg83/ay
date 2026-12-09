@@ -1205,11 +1205,7 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 			e.srcs[pos.index] = SrcMeta{}
 			e.emitOneSource(meta)
 		case prodFromSandbox:
-			refs, paths := e.emitFromSandbox(e.d.fromSandboxes[pos.index])
-
-			for i, ref := range refs {
-				e.collectObj(ref, paths[i], SrcMeta{Prio: stmtPrioDefault})
-			}
+			e.emitFromSandbox(e.d.fromSandboxes[pos.index])
 		case prodBundle:
 			e.emitBundle(e.d.bundles[pos.index])
 		case prodPireInline:

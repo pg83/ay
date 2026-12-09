@@ -43,6 +43,7 @@ type EmitContext struct {
 	ccPending          []CCPending
 	filePending        []func()
 	srcsClosed         bool
+	foreignCmdTools    bool
 	refs               []NodeRef
 	outs               []VFS
 	metas              []SrcMeta
@@ -684,9 +685,15 @@ func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {
 }
 
 func (e *EmitContext) collectScriptOutput(output VFS) {
-	if e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary {
+	if e.collectsScriptOutputs() {
 		e.outs = append(e.outs, output)
 	}
+}
+
+// A module whose every registered output is an input of its node (.EXTS=.* of UNION,
+// PACKAGE ...), which register collects.
+func (e *EmitContext) collectsScriptOutputs() bool {
+	return e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary
 }
 
 func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {

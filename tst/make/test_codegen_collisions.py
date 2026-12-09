@@ -23,8 +23,8 @@ END()
         self.write("generate.py", "raise AssertionError('the conflicting action must be skipped')\n")
         result = self.make("-k")
         message = f"$B/{PROJECT}/accepted.cpp was already added in this project. Skip command: "
-        self.assertRegex(plain_stderr(result), re.escape(message) +
-                         (r"\d+" if self.backend == "ya" else "RUN_PYTHON3"))
+        # ymake names the command by its id (SkipId of the command reference).
+        self.assertRegex(plain_stderr(result), re.escape(message) + r"\d+")
         graph = self.read_graph(result)
         source = self.node(graph, "accepted.cpp")
         compiled = self.node(graph, "accepted.cpp.o")

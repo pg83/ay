@@ -40,6 +40,12 @@ func (spec *RunProgramNodeSpec) isOutput(v VFS) bool {
 }
 
 func (e *EmitContext) emitRunProgramStmt(rp *RunProgramStmt) {
+	if rp.CallArgs != nil {
+		e.emitRunConf(kwRUN_PROGRAM, rp.CallArgs, rp.DeclSeq)
+
+		return
+	}
+
 	e.emitRunProgram(rp)
 	e.collectRunProgramObjects(rp)
 

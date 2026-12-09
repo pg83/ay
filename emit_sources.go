@@ -225,7 +225,7 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 		return false
 	}
 
-	if meta.Global && e.d.confModule != nil && e.instance.Platform.conf.exportsVariable(e.d.confModule, kwSRCS) && !e.globalArchiveInput(name) {
+	if meta.Global && e.exportsSrcs() && !e.globalArchiveInput(name) {
 		return false
 	}
 
@@ -255,6 +255,12 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 	e.collectObj(ref, input, meta)
 
 	return true
+}
+
+// The module exports SRCS to its consumers (.GLOBAL): TModuleBuilder::AddDep builds a GLOBAL
+// input of such a module in it only when it goes to the global archive.
+func (e *EmitContext) exportsSrcs() bool {
+	return e.d.confModule != nil && e.instance.Platform.conf.exportsVariable(e.d.confModule, kwSRCS)
 }
 
 // A GLOBAL input TModuleBuilder::AddSource puts into the global archive: the module uses

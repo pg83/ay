@@ -20,7 +20,9 @@ func (e *EmitContext) emitExplicitCF(cf *ConfigureFileStmt) {
 
 	outVFS := copyFileOutputVFS(instance.Path.relString(), cf.Dst)
 
-	e.emitConfigureFile(srcVFS, outVFS)
+	// CONFIGURE_FILE of build/ymake.core.conf: ${addincl;output:Dst} goes through
+	// TModuleBuilder::AddSource like any output of the module.
+	e.addOutputSource(e.emitConfigureFile(srcVFS, outVFS), outVFS, false, false, cf.DeclSeq)
 }
 
 func (e *EmitContext) emitLibraryHInSource(meta SrcMeta) {

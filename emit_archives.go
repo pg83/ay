@@ -126,4 +126,8 @@ func (e *EmitContext) emitArchive(
 		ProducerRef: arRef,
 		OnUse:       pending,
 	})
+
+	// ARCHIVE of build/ymake.core.conf: ${addincl;noauto;output:NAME}, a member of the
+	// module's archive when its extension is a module input (AddSource checks that first).
+	e.addOutputSource(arRef, archiveVFS, true, false, a.DeclSeq)
 }

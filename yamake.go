@@ -524,6 +524,9 @@ type RunPythonStmt struct {
 	OutputIncludes []ANY
 	InducedDeps    []ANY
 	Line           int
+	// The arguments as the makefile gives them: the call is rendered from the .CMD of its
+	// macro when they are set.
+	Raw []ANY
 }
 
 type ConfigureFileStmt struct {
@@ -2019,7 +2022,7 @@ func parseRunProgram(args []ANY, line int) *RunProgramStmt {
 }
 
 func parseRunPython(args []ANY, line int) *RunPythonStmt {
-	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line}
+	stmt := &RunPythonStmt{ScriptPath: args[0], Line: line, Raw: args}
 	i := 1
 	currentSection := kwARGS.any()
 
