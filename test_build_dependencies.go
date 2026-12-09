@@ -259,15 +259,22 @@ func (ctx *GenCtx) testDependencyClosure(dependency TestBuildDependency, seen ma
 	seen[result] = true
 
 	if jm := result.java; jm != nil {
-		for peer := range ctx.javaManagedPeersClosure(jm) {
-			if peer.java != nil {
-				dependency := TestBuildDependency{peer.java.instance, peer.java.result}
+		// The Java module a DEPENDS names contributes the closure dependency management
+		// selected for it (ApplyDependencyManagement, devtools/ymake/dependency_management.cpp).
+		// A module of that closure contributes only its non-manageable peers: its own
+		// dependency management may keep a version the root replaced, and the root decides
+		// which versions are built.
+		if root {
+			for peer := range ctx.javaManagedPeersClosure(jm) {
+				if peer.java != nil {
+					dependency := TestBuildDependency{peer.java.instance, peer.java.result}
 
-				result.testDependencyModule.peers = append(result.testDependencyModule.peers, dependency)
-				ctx.testDependencyClosure(dependency, seen, false, publish)
-			} else if peer.foreign != nil {
-				result.testDependencyModule.peers = append(result.testDependencyModule.peers,
-					TestBuildDependency{peer.foreign.testDependencyModule.instance, peer.foreign})
+					result.testDependencyModule.peers = append(result.testDependencyModule.peers, dependency)
+					ctx.testDependencyClosure(dependency, seen, false, publish)
+				} else if peer.foreign != nil {
+					result.testDependencyModule.peers = append(result.testDependencyModule.peers,
+						TestBuildDependency{peer.foreign.testDependencyModule.instance, peer.foreign})
+				}
 			}
 		}
 
