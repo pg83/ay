@@ -133,6 +133,36 @@ func (b *DirBackend) realLocation(rel string) (string, bool) {
 	return filepath.ToSlash(out), true
 }
 
+func (b *DirBackend) statPath(rel string) (present, isDir bool) {
+	info, err := os.Stat(filepath.Join(b.fs.srcRoot, rel))
+
+	return err == nil, err == nil && info.IsDir()
+}
+
+func (b *DirBackend) scanDir(rel string) []osDirEntry {
+	dir := filepath.Join(b.fs.srcRoot, rel)
+	entries, err := os.ReadDir(dir)
+
+	if err != nil {
+		return nil
+	}
+
+	out := make([]osDirEntry, 0, len(entries))
+
+	for _, entry := range entries {
+		e := osDirEntry{name: entry.Name(), isDir: entry.IsDir(), link: entry.Type()&os.ModeSymlink != 0}
+
+		if e.link {
+			info, err := os.Stat(filepath.Join(dir, e.name))
+			e.isDir = err == nil && info.IsDir()
+		}
+
+		out = append(out, e)
+	}
+
+	return out
+}
+
 func (b *DirBackend) isLink(rel string) bool {
 	info, err := os.Lstat(filepath.Join(b.fs.srcRoot, rel))
 

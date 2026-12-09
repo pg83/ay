@@ -5,6 +5,10 @@ type Backend interface {
 	readDir(dir STR, rel string) DirView
 	pathExists(rel string) bool
 	isLink(rel string) bool
+	// os.stat of a path for the ported plugins: links are followed.
+	statPath(rel string) (present, isDir bool)
+	// os.scandir of a directory for the ported plugins: is_dir follows links.
+	scanDir(rel string) []osDirEntry
 	// TFsPath::RealLocation of a source-root relative path, relative to the source root.
 	realLocation(rel string) (string, bool)
 	confRoot() string
@@ -14,6 +18,12 @@ type Backend interface {
 	dirNode(rel string) int32
 	treeIDs() bool
 	subtreeID(rel string) ObjectID
+}
+
+type osDirEntry struct {
+	name  string
+	isDir bool
+	link  bool
 }
 
 func openBackend(fs *Tree) Backend {

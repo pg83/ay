@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -13,8 +14,12 @@ const (
 	indexedHeaderSize   = 64
 	indexedEntrySize    = 32
 	indexedKindDir      = 2
+	indexedKindDangling = 3
 	indexedModeLink     = 1 << 16
 	indexedReleaseBytes = 256 << 20
+
+	// Flags at offset 48 of the header: the canonical target of each link follows its name.
+	indexedLinkTargets = 1
 )
 
 type indexedEntry struct {
@@ -32,10 +37,11 @@ type IndexedTree struct {
 	names   []byte
 	blob    []byte
 
-	touched    int
-	touchedLo  int
-	touchedHi  int
-	releasable bool
+	touched     int
+	touchedLo   int
+	touchedHi   int
+	releasable  bool
+	linkTargets bool
 }
 
 func openIndexed(path string) (*IndexedTree, error) {
@@ -78,14 +84,46 @@ func openIndexed(path string) (*IndexedTree, error) {
 	}
 
 	return &IndexedTree{
-		raw:        raw,
-		entries:    unsafe.Slice((*indexedEntry)(unsafe.Pointer(&raw[indexedHeaderSize])), count),
-		names:      raw[namesOff : namesOff+namesSize],
-		blob:       raw[dataOff : dataOff+dataSize],
-		touchedLo:  int(dataOff),
-		touchedHi:  int(dataOff),
-		releasable: true,
+		raw:         raw,
+		entries:     unsafe.Slice((*indexedEntry)(unsafe.Pointer(&raw[indexedHeaderSize])), count),
+		names:       raw[namesOff : namesOff+namesSize],
+		blob:        raw[dataOff : dataOff+dataSize],
+		touchedLo:   int(dataOff),
+		touchedHi:   int(dataOff),
+		releasable:  true,
+		linkTargets: u64(48)&indexedLinkTargets != 0,
 	}, nil
+}
+
+// The canonical path of the target of a link entry, written by the packer after the name
+// (dev/index.go); unknown in an archive without link targets or for a target out of the
+// tree.
+func (t *IndexedTree) linkTarget(i int) (string, bool) {
+	e := &t.entries[i]
+
+	if !t.linkTargets || e.mode&indexedModeLink == 0 {
+		return "", false
+	}
+
+	rest := t.names[e.nameOff+e.nameLen:]
+
+	if len(rest) < 2 || rest[0] != 0 {
+		return "", false
+	}
+
+	end := bytes.IndexByte(rest[1:], 0)
+
+	if end <= 0 {
+		return "", false
+	}
+
+	target := unsafe.String(&rest[1], end)
+
+	if target == "." {
+		target = ""
+	}
+
+	return target, true
 }
 
 func (t *IndexedTree) release() {
@@ -153,7 +191,9 @@ func (t *IndexedTree) child(dir int, name string) int {
 		}
 	}
 
-	if lo < first+count && t.name(lo) == name {
+	// A dangling link is listed by os.scandir only (IndexedTree.dangling); no path resolves
+	// through it.
+	if lo < first+count && t.name(lo) == name && t.entries[lo].kind != indexedKindDangling {
 		return lo
 	}
 

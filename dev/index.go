@@ -22,13 +22,18 @@ const usage = `usage: index [--root-marker <file>] < archive.tar > slice.indexed
 `
 
 const (
-	header       = 64
-	entrySize    = 32
-	kindFileOut  = 1
-	kindDirOut   = 2
-	modeSymlink  = 1 << 16
-	align        = 4096
-	maxLinkDepth = 40
+	header      = 64
+	entrySize   = 32
+	kindFileOut = 1
+	kindDirOut  = 2
+	// A symbolic link that resolves to nothing: os.scandir lists it, os.stat fails.
+	kindDanglingOut = 3
+	modeSymlink     = 1 << 16
+	align           = 4096
+	maxLinkDepth    = 40
+
+	// Flags at offset 48 of the header; an archive written before them has none.
+	headerLinkTargets = 1
 )
 
 var magic = []byte("AYIDX\x00\x00\x01")
@@ -52,6 +57,7 @@ type node struct {
 	spool    int64
 	offset   int64
 	alias    *node
+	target   string
 	first    int
 	count    int
 }
@@ -154,8 +160,16 @@ func (t *tree) add(name string, n *node) {
 }
 
 func (t *tree) lookup(p string, depth int) *node {
+	n, _ := t.resolve(p, depth)
+
+	return n
+}
+
+// The node a path names and its canonical path, with every symbolic link on the way
+// replaced by its target.
+func (t *tree) resolve(p string, depth int) (*node, string) {
 	if depth > maxLinkDepth {
-		return nil
+		return nil, ""
 	}
 
 	n := t.root
@@ -169,13 +183,13 @@ func (t *tree) lookup(p string, depth int) *node {
 
 	for i, part := range parts {
 		if n.kind != kindDir {
-			return nil
+			return nil, ""
 		}
 
 		child := n.get(part)
 
 		if child == nil {
-			return nil
+			return nil, ""
 		}
 
 		here := join(done, part)
@@ -185,31 +199,34 @@ func (t *tree) lookup(p string, depth int) *node {
 			target := child.link
 
 			if strings.HasPrefix(target, "/") {
-				return nil
+				return nil, ""
 			}
 
 			joined := join(done, target)
 
 			if strings.HasPrefix(path.Clean(joined), "..") {
-				return nil
+				return nil, ""
 			}
 
 			resolved := clean(joined)
 			rest := strings.Join(parts[i+1:], "/")
 
 			if rest != "" {
-				return t.lookup(join(resolved, rest), depth+1)
+				return t.resolve(join(resolved, rest), depth+1)
 			}
 
-			return t.lookup(resolved, depth+1)
+			return t.resolve(resolved, depth+1)
 		case kindHardlink:
-			return t.lookup(child.link, depth+1)
+			// A hard link is a name of its own: only the contents are shared.
+			target, _ := t.resolve(child.link, depth+1)
+
+			return target, here
 		}
 
 		n, done = child, here
 	}
 
-	return n
+	return n, done
 }
 
 func (t *tree) findRoot(marker string) string {
@@ -254,15 +271,21 @@ func (t *tree) resolveLinks(n *node, p string) {
 
 		switch child.kind {
 		case kindSymlink, kindHardlink:
-			target := t.lookup(here, 0)
+			target, canonical := t.resolve(here, 0)
 
 			if target == nil || target.kind != kindFile && target.kind != kindDir {
-				n.remove(name)
+				if child.kind != kindSymlink {
+					n.remove(name)
+				}
 
 				continue
 			}
 
 			child.alias = target
+
+			if child.kind == kindSymlink {
+				child.target = canonical
+			}
 		case kindDir:
 			t.resolveLinks(child, here)
 		}
@@ -278,9 +301,10 @@ func final(n *node) *node {
 }
 
 type slot struct {
-	node *node
-	name string
-	link bool
+	node   *node
+	name   string
+	link   bool
+	target string
 }
 
 func layout(top *node) []slot {
@@ -296,7 +320,7 @@ func layout(top *node) []slot {
 
 			for _, name := range dir.names {
 				child := dir.children[name]
-				children = append(children, slot{node: final(child), name: name, link: child.kind == kindSymlink})
+				children = append(children, slot{node: final(child), name: name, link: child.kind == kindSymlink, target: child.target})
 			}
 
 			sort.SliceStable(children, func(i, j int) bool { return children[i].name < children[j].name })
@@ -445,17 +469,41 @@ func main() {
 
 		if s.link {
 			mode |= modeSymlink
+
+			// The canonical path of the link's target follows its name, after a NUL and up to
+			// the next one (headerLinkTargets); a target out of the re-rooted tree is empty.
+			target, ok := strings.CutPrefix(s.target+"/", root+"/")
+
+			if root == "" {
+				target, ok = s.target+"/", true
+			}
+
+			names = append(names, 0)
+
+			if target = strings.TrimSuffix(target, "/"); ok && target == "" {
+				names = append(names, '.')
+			} else if ok {
+				names = append(names, target...)
+			}
+
+			names = append(names, 0)
 		}
 
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(offset))
 		entries = binary.LittleEndian.AppendUint32(entries, uint32(len(s.name)))
 
-		if s.node.kind == kindDir {
+		switch {
+		case s.node.kind == kindSymlink:
+			entries = binary.LittleEndian.AppendUint32(entries, kindDanglingOut)
+			entries = binary.LittleEndian.AppendUint32(entries, mode)
+			entries = binary.LittleEndian.AppendUint64(entries, 0)
+			entries = binary.LittleEndian.AppendUint64(entries, 0)
+		case s.node.kind == kindDir:
 			entries = binary.LittleEndian.AppendUint32(entries, kindDirOut)
 			entries = binary.LittleEndian.AppendUint32(entries, mode)
 			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.first))
 			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.count))
-		} else {
+		default:
 			entries = binary.LittleEndian.AppendUint32(entries, kindFileOut)
 			entries = binary.LittleEndian.AppendUint32(entries, mode)
 			entries = binary.LittleEndian.AppendUint64(entries, uint64(s.node.offset))
@@ -474,6 +522,7 @@ func main() {
 	binary.LittleEndian.PutUint64(head[24:], uint64(len(names)))
 	binary.LittleEndian.PutUint64(head[32:], uint64(dataOffset))
 	binary.LittleEndian.PutUint64(head[40:], uint64(dataSize))
+	binary.LittleEndian.PutUint64(head[48:], headerLinkTargets)
 
 	out := bufio.NewWriterSize(os.Stdout, 1<<20)
 

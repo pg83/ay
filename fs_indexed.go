@@ -162,24 +162,90 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
 }
 
-// The archive keeps the tree of a revision, whose paths are canonical; a target that names
-// no entry is taken in its existing directory, as TFsPath::RealLocation takes it.
+// TFsPath::RealLocation in the archive: the path with each link on the way replaced by the
+// canonical path of its target (recorded by the packer); a path that names no entry is
+// taken in the real location of its existing directory.
 func (b *ArchiveBackend) realLocation(rel string) (string, bool) {
-	if rel == "" || b.pathExists(rel) {
-		return rel, true
+	if rel == "" {
+		return "", true
 	}
 
-	dir := ""
+	if real, i := b.canonical(rel); i >= 0 {
+		return real, true
+	}
+
+	dir, base := "", rel
 
 	if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
-		dir = rel[:slash]
+		dir, base = rel[:slash], rel[slash+1:]
 	}
 
-	if dir == "" || b.pathExists(dir) {
-		return rel, true
+	real, i := b.canonical(dir)
+
+	if i < 0 || !b.tree.isDir(i) {
+		return "", false
 	}
 
-	return "", false
+	if real == "" {
+		return base, true
+	}
+
+	return real + "/" + base, true
+}
+
+// The canonical path of an entry and its index, -1 when the path names no entry.
+func (b *ArchiveBackend) canonical(rel string) (string, int) {
+	i := 0
+	real := ""
+
+	for rel != "" {
+		if !b.tree.isDir(i) || b.tree.mode(i)&ownerExec == 0 {
+			return "", -1
+		}
+
+		name, rest, _ := strings.Cut(rel, "/")
+
+		if i = b.tree.child(i, name); i < 0 {
+			return "", -1
+		}
+
+		if target, ok := b.tree.linkTarget(i); ok {
+			real = target
+		} else if real == "" {
+			real = name
+		} else {
+			real += "/" + name
+		}
+
+		rel = rest
+	}
+
+	return real, i
+}
+
+func (b *ArchiveBackend) statPath(rel string) (present, isDir bool) {
+	i := b.lookupRel(rel)
+
+	return i >= 0, i >= 0 && b.tree.isDir(i)
+}
+
+// The archive holds a link as an entry of its target; a link that dangled when it was
+// packed is not in it.
+func (b *ArchiveBackend) scanDir(rel string) []osDirEntry {
+	i := b.lookupRel(rel)
+
+	if i < 0 || !b.tree.isDir(i) || b.tree.mode(i)&ownerRead == 0 {
+		return nil
+	}
+
+	first, count := b.tree.children(i)
+	out := make([]osDirEntry, 0, count)
+
+	for child := first; child < first+count; child++ {
+		out = append(out, osDirEntry{name: b.tree.name(child), isDir: b.tree.isDir(child), link: b.tree.mode(child)&indexedModeLink != 0})
+	}
+
+	return out
 }
 
 func (b *ArchiveBackend) isLink(rel string) bool {

@@ -19,12 +19,13 @@ const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
 `
 
 const (
-	header      = 64
-	entrySize   = 32
-	kindFile    = 1
-	kindDir     = 2
-	modeSymlink = 1 << 16
-	align       = 4096
+	header       = 64
+	entrySize    = 32
+	kindFile     = 1
+	kindDir      = 2
+	kindDangling = 3
+	modeSymlink  = 1 << 16
+	align        = 4096
 )
 
 var magic = []byte("AYIDX\x00\x00\x01")
@@ -190,6 +191,10 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 	for k := int(e.a); k < int(e.a+e.b); k++ {
 		c := in.entries[k]
 		at := where + "/" + c.name
+
+		if c.kind == kindDangling {
+			continue
+		}
 
 		if c.kind != kindDir {
 			have, ok := into.children[c.name]
