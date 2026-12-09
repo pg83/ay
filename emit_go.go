@@ -846,14 +846,26 @@ func (e *EmitContext) goToolCmdFlagsFor() []ANY {
 }
 
 func (e *EmitContext) goIncludedSrcs(goRes *GoSrcsResult) []VFS {
-	return e.goCgoClosure(goRes.AsmInclSrcs)
+	return e.goCgoClosure(goRes.AsmInclSrcs, goRes.GoFiles)
 }
 
-func (e *EmitContext) goCgoClosure(includedSrcs []VFS) []VFS {
+// The headers a Go archive reads: the closures of its cgo sources and, as for every Go
+// source, of the C includes in the comments at the head of a Go file, which
+// TGoImportProcessor (devtools/ymake/include_processors/go_processor.cpp) resolves as the
+// includes of the file.
+func (e *EmitContext) goCgoClosure(includedSrcs []VFS, goFiles []VFS) []VFS {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	na := ctx.na
 
-	if len(d.cgoSrcs) > 0 {
+	var withIncludes []VFS
+
+	for _, f := range goFiles {
+		if f.isSource() && len(e.scanner.parsers.sourceParsedWalkable(f, nil)) > 0 {
+			withIncludes = append(withIncludes, f)
+		}
+	}
+
+	if len(d.cgoSrcs) > 0 || len(withIncludes) > 0 {
 		cvs := e.cvScratch[:0]
 		extrasCap := len(includedSrcs)
 
@@ -864,11 +876,17 @@ func (e *EmitContext) goCgoClosure(includedSrcs []VFS) []VFS {
 			cvs = append(cvs, cv)
 		}
 
+		for _, f := range withIncludes {
+			walk(f)
+		}
+
 		for _, f := range d.cgoSrcs {
 			walk(resolveSourceANY(ctx, instance, f, d.srcDirs).Path)
 		}
 
-		walk(build(instance.Path.relString(), "/_cgo_gotypes.go"))
+		if len(d.cgoSrcs) > 0 {
+			walk(build(instance.Path.relString(), "/_cgo_gotypes.go"))
+		}
 
 		e.cvScratch = retainMaxLen(e.cvScratch, cvs)
 

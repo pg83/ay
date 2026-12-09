@@ -205,15 +205,46 @@ func goMayHaveCIncludes(data []byte) bool {
 	}
 }
 
+// ScanGoImports (devtools/ymake/include_parsers/go_import_parser.rl6) reads the C includes of
+// the comments at the head of a Go file only: at the start of each line it takes the
+// whitespace and the block comments, then an import statement or a // comment; on anything
+// else it stops at a var, func, type, const or interface and skips the rest of any other
+// line, so a comment after code on its line or after the first declaration is not read.
 func goCommentBodies(data []byte) [][]byte {
 	var out [][]byte
 
-	n := len(data)
-	i := 0
+	n, i := len(data), 0
 
 	for i < n {
-		switch {
-		case data[i] == '/' && i+1 < n && data[i+1] == '/':
+		for i < n {
+			if c := data[i]; c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' {
+				i++
+
+				continue
+			}
+
+			if data[i] == '/' && i+1 < n && data[i+1] == '*' {
+				start := i + 2
+				end := bytes.Index(data[start:], blockCommentClose)
+
+				if end < 0 {
+					return out
+				}
+
+				out = append(out, data[start:start+end])
+				i = start + end + 2
+
+				continue
+			}
+
+			break
+		}
+
+		if i >= n {
+			break
+		}
+
+		if data[i] == '/' && i+1 < n && data[i+1] == '/' {
 			start := i + 2
 
 			for i < n && data[i] != '\n' {
@@ -221,42 +252,26 @@ func goCommentBodies(data []byte) [][]byte {
 			}
 
 			out = append(out, data[start:i])
-		case data[i] == '/' && i+1 < n && data[i+1] == '*':
-			start := i + 2
-			end := bytes.Index(data[start:], blockCommentClose)
 
-			if end < 0 {
+			continue
+		}
+
+		for _, keyword := range goDeclarationKeywords {
+			if bytesHasPrefixAt(data, i, keyword) {
 				return out
 			}
-
-			out = append(out, data[start:start+end])
-			i = start + end + 2
-		case data[i] == '"' || data[i] == '\'':
-			q := data[i]
-
-			i++
-
-			for i < n && data[i] != q && data[i] != '\n' {
-				if data[i] == '\\' {
-					i++
-				}
-
-				i++
-			}
-
-			i++
-		case data[i] == '`':
-			i++
-
-			for i < n && data[i] != '`' {
-				i++
-			}
-
-			i++
-		default:
-			i++
 		}
+
+		next := bytes.IndexByte(data[i:], '\n')
+
+		if next < 0 {
+			return out
+		}
+
+		i += next + 1
 	}
 
 	return out
 }
+
+var goDeclarationKeywords = [...]string{"var", "func", "type", "const", "interface"}
