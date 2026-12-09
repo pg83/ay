@@ -433,7 +433,7 @@ func genStream(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hos
 	emitter.stripPackagesFromResults = stripPackagesFromResults
 	emitter.keepGoing, emitter.onWarn = keepGoing, onWarn
 
-	runGenIntoWithResources(fs, parsers, targets, hostP, targetP, emitter, onWarn, tests, keepGoing, demandSelf, genPass{})
+	runGenIntoWithResources(fs, parsers, targets, hostP, targetP, emitter, onWarn, tests, keepGoing, demandSelf, genPass{}).flushPeerPolicyErrors(onWarn)
 
 	return emitter.finish()
 }

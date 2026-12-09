@@ -1371,6 +1371,46 @@ func (p *confProgram) markDirBodies() {
 			}
 		}
 	}
+
+	p.markPeerPolicyBodies()
+}
+
+// The macros whose flattened body calls the base macro _PEERDIR_POLICY, new in the
+// configuration of the trunk: PEERDIR_FROM_POLICY and _PEERDIR_TO_POLICY_OVERRIDE of
+// build/ymake.core.conf and the macros calling them, as GENERATE_ENUM_SERIALIZATION,
+// PY_SRCS or USE_PYTHON3.
+func (p *confProgram) markPeerPolicyBodies() {
+	for grown := true; grown; {
+		grown = false
+
+		mark := func(macro *ConfMacro) {
+			if macro == nil || macro.peerPolicy {
+				return
+			}
+
+			for _, call := range macro.calls {
+				nested := call.macro
+
+				if nested == nil {
+					nested = p.macros[call.name]
+				}
+
+				if call.name == strPeerPolicy || nested != nil && nested.peerPolicy {
+					macro.peerPolicy, grown = true, true
+
+					return
+				}
+			}
+		}
+
+		for _, macro := range p.macros {
+			mark(macro)
+		}
+
+		for _, macro := range p.specials {
+			mark(macro)
+		}
+	}
 }
 
 func (t *confTables) build() {
@@ -2003,7 +2043,7 @@ func (t *confTables) varSteps(name STR, depth int) bool {
 
 	for _, call := range macro.calls {
 		switch call.name {
-		case tokEnable.str(), tokDisable.str(), kwSET, kwDEFAULT, tokSetAppend.str():
+		case tokEnable.str(), tokDisable.str(), kwSET, kwDEFAULT, tokSetAppend.str(), strPeerPolicy:
 			if strings.IndexByte(call.args.string(), '"') >= 0 || strings.HasPrefix(call.args.string(), "$") {
 				return false
 			}
@@ -2052,6 +2092,19 @@ func (t *confTables) callSteps(name STR, args string, out []confInitStep, depth 
 		value := internStr(strings.Join(words[1:], " "))
 
 		return append(out, confInitStep{variable: internEnv(words[0]), value: value, appended: true, original: true, expand: strings.IndexByte(value.string(), '$') >= 0}), true
+	case strPeerPolicy:
+		// TModuleDef::ProcessBaseMacro (devtools/ymake/module_loader.cpp) appends a "mode
+		// pattern" pair per pattern to PEERDIR_FROM_POLICY or _PEERDIR_TO_POLICY_OVERRIDE;
+		// the body of a module calls it through _PEERDIR_TO_POLICY_OVERRIDE.
+		variable, pairs := peerPolicyWords(internAnys(words))
+
+		if pairs == nil {
+			return out, false
+		}
+
+		value := internStr(strings.Join(anyStrs(pairs), " "))
+
+		return append(out, confInitStep{variable: variable, value: value, appended: true, original: true, expand: strings.IndexByte(value.string(), '$') >= 0}), true
 	}
 
 	macro := t.inits[name]
@@ -3095,6 +3148,7 @@ type ConfMacro struct {
 	calls      []ConfMacroCall
 	conditions bool
 	dirs       bool
+	peerPolicy bool
 	command    bool
 	foreach    bool
 	guard      ENV
@@ -3603,7 +3657,11 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		d.deferBodyGuards(platform, macro, 0)
 
 		if confBodyVariableMacros[v.Name] {
-			d.applyBodyVariables(ctx, modulePath, kind, language, v, env, onWarn, platform)
+			d.applyBodyVariables(ctx, modulePath, kind, language, v, 0, env, onWarn, platform)
+		} else if macro.peerPolicy {
+			// TModuleDef::ProcessBaseMacro (devtools/ymake/module_loader.cpp) stores the
+			// rules of _PEERDIR_POLICY whatever statement of ay models the rest of the body.
+			d.applyBodyVariables(ctx, modulePath, kind, language, v, strPeerPolicy, env, onWarn, platform)
 		}
 
 		return
@@ -3639,7 +3697,7 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 // statements is interpreted. GEN_PCH_FILE of
 // build/internal/conf/project_specific/sdc/sdc.conf keeps its module out of the fake ones
 // that way, collects the headers it generates and adds them to the inputs of the archive.
-func (d *ModuleData) applyBodyVariables(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, env Environment, onWarn func(Warn), platform *Platform) {
+func (d *ModuleData) applyBodyVariables(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, v UnknownStmt, only STR, env Environment, onWarn func(Warn), platform *Platform) {
 	var visit func(macro *ConfMacro, name STR, args []ANY)
 
 	visit = func(macro *ConfMacro, name STR, args []ANY) {
@@ -3655,14 +3713,16 @@ func (d *ModuleData) applyBodyVariables(ctx *GenCtx, modulePath string, kind Mod
 					nested = platform.conf.alias(callee)
 				}
 
-				if nested != nil {
+				if nested != nil && (only == 0 || nested.peerPolicy) {
 					visit(nested, callee, args)
 				}
 
 				return
 			}
 
-			d.collectMacroCall(ctx, modulePath, kind, language, callee, args, v.Line, env, onWarn, platform)
+			if only == 0 || callee == only {
+				d.collectMacroCall(ctx, modulePath, kind, language, callee, args, v.Line, env, onWarn, platform)
+			}
 		})
 	}
 

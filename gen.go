@@ -158,6 +158,7 @@ type ModuleEmitResult struct {
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
 	InducedDeps                     ParsedIncludeSet
+	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
 	cowShared                       *SharedCompileScope
 	cowPartial                      bool
@@ -289,6 +290,7 @@ type GenCtx struct {
 	rootDemand          ModuleDemand
 	loops               *moduleLoops
 	plainCycles         int
+	peerPolicyErrors    [2][]Warn
 	excluded            map[VFS]bool
 	addInclDirExists    map[VFS]bool
 	generatedModules    int
@@ -1217,6 +1219,8 @@ func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets 
 		}
 	}
 
+	ctx.flushPeerPolicyErrors(onWarn)
+
 	var makeFiles []MakeFileEntry
 
 	if makeFilesReported && ctx.generatedModules > 0 {
@@ -2031,6 +2035,16 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	defer func() { frame.resolved = resolved[:0] }()
 
+	peerFromRules := loadPeerLocalRules(env, envPeerFromPolicy)
+
+	if len(peerFromRules) > 0 {
+		defer func() {
+			if result != nil {
+				result.peerFromRules = peerFromRules
+			}
+		}()
+	}
+
 	for _, name := range d.restrictedMacros {
 		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: name.string() + " for " + moduleNodeName(instance, &ModuleEmitResult{}, d.moduleStmt) + " is not allowed for " + d.moduleStmt.Name.string() + " modules!"})
 	}
@@ -2143,6 +2157,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	ctx.checkModuleBlacklist(instance, d, resolved)
+	e.checkDirectPeerPolicies(resolved, loadPeerLocalRules(env, envPeerToPolicyOverride))
 
 	ownResourceGlobals := e.resourceDeclarations()
 

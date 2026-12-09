@@ -504,6 +504,8 @@ func (ctx *GenCtx) javaPendingEmit(fn func()) *PendingEmit {
 }
 
 func (ctx *GenCtx) javaEmit(jm *JavaModule) {
+	ctx.javaCheckPeerPolicies(jm)
+
 	switch jm.unit.kind {
 	case juContrib:
 		ctx.javaEmitContrib(jm)

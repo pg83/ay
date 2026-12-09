@@ -265,6 +265,7 @@ type JavaData struct {
 	inModuleBody           bool
 	peerdirTags            []ANY
 	dmTagsExclude          []ANY
+	peerRules              javaPeerRules
 	moduleTag              STR
 	autoincluded           bool
 	recurses               []VFS

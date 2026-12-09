@@ -221,6 +221,13 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	d.peerdirTags = javaTags(jm.instance.Platform.conf, env, envPeerdirTags)
 	d.moduleTag = env.stringID(envMODULE_TAG)
 	d.dmTagsExclude = javaTags(jm.instance.Platform.conf, env, envDependencyManagementTagsExclude)
+	d.peerRules = javaPeerRules{
+		requireDM:     env.is(envHasManageablePeers, strYes),
+		consumeNative: env.is(envConsumeNonManageablePeers, strYes),
+		from:          loadPeerLocalRules(env, envPeerFromPolicy),
+		overrides:     loadPeerLocalRules(env, envPeerToPolicyOverride),
+	}
+	d.peerRules.transparent = d.peerRules.requireDM && env.is(envDependencyManagementTransparent, strYes)
 	d.sbrUIDExt = env.string(envSbrUIDExt)
 	d.test.parallelWorkers = env.string(envParallelTestsWithinNodeWorkers)
 
