@@ -27,7 +27,7 @@ func (e *EmitContext) appendModulePeer(paths []VFS, result *ModuleEmitResult, ca
 
 	info := e.codegen.moduleInputs(output)
 
-	if info == nil || len(info.Includes) == 0 && len(info.Globals) == 0 && len(info.CythonGlobalIncludes) == 0 {
+	if info == nil || len(info.Includes) == 0 && len(info.Templates) == 0 && len(info.Globals) == 0 && len(info.CythonGlobalIncludes) == 0 {
 		return paths
 	}
 
@@ -51,13 +51,21 @@ func (e *EmitContext) moduleCythonIncludes(peers []VFS) []VFS {
 }
 
 func (e *EmitContext) modulePeerInputs(peers []VFS) InputChunks {
-	inputs := e.ctx.na.inputs.alloc(len(peers))
+	inputs := e.ctx.na.inputs.alloc(2 * len(peers))
 	k := 0
 
 	for _, peer := range peers {
 		if info := e.codegen.moduleInputs(peer); info != nil {
 			if len(info.Includes) > 0 {
 				inputs[k] = info.Includes
+				k++
+			}
+
+			// The templates of a peer are inputs of the node that builds from its output,
+			// and a module does not pass them on (the .in rule of the JSON visitor works on
+			// a BuildFrom edge, devtools/ymake/json_visitor.cpp).
+			if len(info.Templates) > 0 {
+				inputs[k] = info.Templates
 				k++
 			}
 		}

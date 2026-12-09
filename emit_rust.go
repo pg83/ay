@@ -61,6 +61,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	for _, peer := range peers {
 		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
 			inputs = append(inputs, info.Includes...)
+			inputs = append(inputs, info.Templates...)
 		}
 	}
 
@@ -216,7 +217,11 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}, nil)
 
 	if len(textTemplates) > 0 {
-		e.codegen.setModuleInputs(out, d.moduleStmt.Name, na.vfsList(textTemplates...), nil, nil, nil, false)
+		// The .in rule of the JSON visitor (devtools/ymake/json_visitor.cpp): the included
+		// deps and the included inputs of a template go to the node that builds from it, so
+		// a module that links the archive of the crate sees its templates and a module
+		// behind another peer does not.
+		e.codegen.setModuleTemplates(out, na.vfsList(textTemplates...))
 	}
 
 	result.ARRef, result.LDRef = ref, ref
