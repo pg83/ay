@@ -190,7 +190,10 @@ func (x *usrvDepsIndex) deps(file string) ([]IncludeDirective, bool) {
 			dep = internBytes(x.data[i+1 : end-1])
 		}
 
-		out = append(out, IncludeDirective{kind: includeQuoted, target: includeTarget(dep.any())})
+		// induced_deps=h+cpp (the _USRV_UNPACK_TAR of build/internal/conf/project_specific/
+		// uservices.conf) names includes of the C++ language, which resolve through the
+		// include directories of the module and not next to the file that carries them.
+		out = append(out, IncludeDirective{kind: includeSystem, target: includeTarget(dep.any())})
 
 		if i = jsonSkipSpace(x.data, end); x.data[i] != ',' {
 			return out, true
