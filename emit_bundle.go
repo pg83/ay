@@ -32,6 +32,11 @@ func (e *EmitContext) emitBundle(b BundleEntry) {
 		ProducerRef:   ref,
 		GeneratorRefs: nil,
 	})
+
+	// The output of the bundle goes through TModuleBuilder::AddSource as the output of any
+	// other action of the module: one with an extension of the module inputs (the .a of
+	// BUNDLE_OUTPUT(... RENAME cached.a) in a program) is an input of its link.
+	e.addOutputSource(ref, dst, false, false, b.DeclSeq)
 }
 
 func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
