@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -92,12 +93,23 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 		})
 	}
 
-	for _, outTok := range run.OUTFiles {
-		if !isCCSourceExt(outTok.string()) {
+	// Each output goes through TModuleBuilder::AddSource in the order of the command: an
+	// input of the module (TModuleDef::IsInput) is a member of its archive, noauto or not;
+	// an automatic source is compiled.
+	for _, outTok := range append(append([]ANY(nil), run.OUTFiles...), run.OUTNoAutoFiles...) {
+		out := outVFSByToken[outTok]
+
+		if e.moduleInput(outTok.string()) {
+			if !e.producersOnly() {
+				e.collectObj(e.codegen.mustInfo(out).ProducerRef, out, SrcMeta{Prio: stmtPrioDefault})
+			}
+
 			continue
 		}
 
-		e.enqueueSrc(SrcMeta{Source: outVFSByToken[outTok].any(), Prio: stmtPrioDefault})
+		if slices.Contains(run.OUTFiles, outTok) && isCCSourceExt(outTok.string()) {
+			e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault})
+		}
 	}
 }
 

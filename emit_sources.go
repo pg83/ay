@@ -184,6 +184,12 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		e.emitSsqlsSource(meta)
 	default:
 		if e.collectObjectSource(meta) {
+			// AddDep also adds a GLOBAL input that misses the global archive as a global
+			// source of the module (EDT_Search2), as SRCS_GLOBAL of the linking command.
+			if meta.Global && !e.globalArchiveInput(meta.Source.relOrSelf().string()) {
+				e.collectModuleGlobalSource(src)
+			}
+
 			return
 		}
 
@@ -206,10 +212,20 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 	}
 }
 
+// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp) first asks
+// TModuleDef::IsInput: a file whose extension the module takes as input (.EXTS of its
+// configuration) is a member of the archive, whatever produced it. TModuleBuilder::AddDep
+// builds a GLOBAL one in this module only when the module does not export SRCS (.GLOBAL)
+// or when it goes to the global archive (UseGlobalCmd and .GLOBAL_EXTS); otherwise the
+// input reaches the linking module as a global source.
 func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 	name := meta.Source.relOrSelf().string()
 
-	if !strings.HasSuffix(name, ".o") && !strings.HasSuffix(name, ".obj") {
+	if !e.moduleInput(name) {
+		return false
+	}
+
+	if meta.Global && e.d.confModule != nil && e.instance.Platform.conf.exportsVariable(e.d.confModule, kwSRCS) && !e.globalArchiveInput(name) {
 		return false
 	}
 
@@ -239,6 +255,18 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 	e.collectObj(ref, input, meta)
 
 	return true
+}
+
+// A GLOBAL input TModuleBuilder::AddSource puts into the global archive: the module uses
+// the global command and the extension is in .GLOBAL_EXTS (TModuleDef::IsGlobalInput).
+func (e *EmitContext) globalArchiveInput(name string) bool {
+	if e.d.confModule == nil || !e.d.useGlobalCmd(e.instance.Platform) {
+		return false
+	}
+
+	global, _ := e.instance.Platform.conf.isModuleInput(e.d.confModule, name, true)
+
+	return global
 }
 
 func (e *EmitContext) noAutoOutput(v VFS) bool {

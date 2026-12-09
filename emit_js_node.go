@@ -85,7 +85,17 @@ func (e *EmitContext) emitJoinSrcsStmt(js *JoinSrcsStmt) {
 	ctx.na.dirs.commit(len(jsSources))
 	info.ParsedIncludes = ParsedIncludeSet{parsedIncludesLocal: includes[:len(jsSources):len(jsSources)]}
 
-	e.register(info)
+	registered := e.register(info)
+
+	// The output of JOIN_SRCS goes through TModuleBuilder::AddSource like any other: an input
+	// of the module is a member of its archive where the macro stands, a source is compiled.
+	if e.moduleInput(outputName) {
+		if !e.producersOnly() {
+			e.collectObj(registered.ProducerRef, joinOutVFS, SrcMeta{Prio: stmtPrioDefault})
+		}
+
+		return
+	}
 
 	e.enqueueSrc(SrcMeta{Source: joinOutVFS.any(), Prio: stmtPrioDefault})
 }
