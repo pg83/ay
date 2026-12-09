@@ -1491,7 +1491,33 @@ func ensureResourcePeer(modulePath string, d *ModuleData) {
 	d.peerdirs = append(d.peerdirs, strLibraryCppResource.any())
 }
 
+// Each list of TModuleIncDirs (devtools/ymake/addincls.h) is a TDirs, a vector that holds a
+// directory once, so a repeated ADDINCL(FOR lang dir) of a module gives one entry; the lists
+// of Get() are kept apart, and a directory in two of them is rendered twice.
+func uniqueAddIncl(paths []VFS) []VFS {
+	if len(paths) < 2 {
+		return paths
+	}
+
+	out := paths[:0]
+
+	dedupers.with(func(dd *DeDuper) {
+		dd.reset()
+
+		for _, p := range paths {
+			if !dd.has(p.strID()) {
+				dd.add(p.strID())
+
+				out = append(out, p)
+			}
+		}
+	})
+
+	return out
+}
+
 func filterInvalidAddIncl(fs *Tree, d *ModuleData, modulePath string, onWarn func(Warn)) {
+	d.cythonAddIncl = uniqueAddIncl(d.cythonAddIncl)
 	d.addIncl = filterOwnAddIncl(fs, d.addIncl, modulePath, onWarn)
 	d.addInclGlobal = filterOwnAddIncl(fs, d.addInclGlobal, modulePath, onWarn)
 	d.cythonAddIncl = filterOwnAddIncl(fs, d.cythonAddIncl, modulePath, onWarn)
