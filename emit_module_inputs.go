@@ -1,6 +1,10 @@
 package main
 
-import "path"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 func moduleOutputPath(result *ModuleEmitResult) VFS {
 	if result.ARPath != nil {
@@ -375,4 +379,107 @@ func (e *EmitContext) publishOwnModuleIncludedDeps() *ModuleIncludedDeps {
 	e.codegen.forwardModuleIncludedDeps(lDOutputPath(e.instance, name), deps)
 
 	return deps
+}
+
+// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp) keeps a declared source the
+// module does not build - a header listed in SRCS, by hand or through HEADERS() - as an
+// EDT_Search dependency of the module node, and with --add-inputs (SANDBOXING=yes) the
+// JSON visitor follows such an edge (TJSONVisitor::AcceptDep), so the generated files the
+// header includes become dependencies of whatever takes the output of the module as an
+// input: the link of a consumer, a Go archive and an archive built by the configured
+// command of a module, while the archive of the module itself takes only its objects.
+// The closure of the header is read when a consumer asks, since the include of a header is
+// resolved by whoever reads it first and a compile of another module may be that reader.
+//
+// ay leaves out the generated headers and sources (h, hpp, inc, pch, cc, cpp) a link takes
+// this way: the comparison with ya drops them from the reference links
+// (refLinkPrunedExts, dev/norm/normalize.go), so they are a deliberate difference.
+func (e *EmitContext) publishSearchIncludedDeps(result *ModuleEmitResult) {
+	if len(e.declaredHeaders) == 0 {
+		return
+	}
+
+	output := moduleOutputPath(result)
+
+	if output == 0 {
+		return
+	}
+
+	headers := slices.Clone(e.declaredHeaders)
+	scanner, reg, na := e.scanner, e.codegen, e.ctx.na
+	existing := reg.moduleIncludedDeps(output)
+
+	reg.forwardModuleIncludedDeps(output, &ModuleIncludedDeps{settle: func(deps *ModuleIncludedDeps) {
+		var inputs []VFS
+		var refs []NodeRef
+
+		if existing != nil {
+			inputs, refs = slices.Clone(existing.Inputs), slices.Clone(existing.Refs)
+		}
+
+		add := func(path VFS) {
+			if slices.Contains(inputs, path) || searchLinkInputOmitted(path) {
+				return
+			}
+
+			if info := reg.lookup(path); info != nil {
+				inputs = append(inputs, path)
+				refs = append(refs, info.ProducerRef)
+			}
+		}
+
+		for _, header := range headers {
+			cl, _ := scanner.closure(header)
+
+			cl.each(func(path VFS) {
+				if !path.isBuild() {
+					return
+				}
+
+				add(path)
+
+				// A generated file passes on the dependencies its producer induces, the way
+				// the compile of a source that includes it does.
+				if info := reg.lookup(path); info != nil {
+					for _, induced := range info.includedBuildInputs() {
+						add(induced)
+					}
+				}
+			})
+		}
+
+		deps.Inputs, deps.Refs = na.vfsList(inputs...), na.refList(dedupRefs(refs)...)
+	}})
+}
+
+func searchLinkInputOmitted(path VFS) bool {
+	switch rel := path.relString(); {
+	case strings.HasSuffix(rel, ".h"), strings.HasSuffix(rel, ".hpp"), strings.HasSuffix(rel, ".inc"),
+		strings.HasSuffix(rel, ".pch"), strings.HasSuffix(rel, ".cc"), strings.HasSuffix(rel, ".cpp"):
+		return true
+	}
+
+	return false
+}
+
+// The included dependencies a module publishes ride with its output: a node that takes the
+// archives of the closure as its inputs inherits them (includeNodeInputs). A Go command
+// names its own output as the only input root, so it collects them from the closure itself.
+func (e *EmitContext) peerIncludedDeps(peerPaths []VFS) ([]VFS, []NodeRef) {
+	var inputs []VFS
+	var refs []NodeRef
+
+	for _, peer := range peerPaths {
+		if deps := e.codegen.moduleIncludedDeps(peer); deps != nil {
+			for _, input := range deps.Inputs {
+				if !slices.Contains(inputs, input) {
+					inputs = append(inputs, input)
+				}
+			}
+
+			refs = append(refs, deps.Refs...)
+		}
+	}
+
+	return e.ctx.na.vfsList(inputs...), e.ctx.na.refList(dedupRefs(refs)...)
 }

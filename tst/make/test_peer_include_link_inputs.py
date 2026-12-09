@@ -1,6 +1,12 @@
 import re
 
-from tst.make.lib import MakeTest, PROJECT
+from tst.make.lib import MakeTest, PROJECT, xfail_on_ay
+
+# ya puts on a link every generated file the declared headers of its peers include; the
+# comparison with ya drops the generated headers and sources (h, hpp, inc, pch, cc, cpp)
+# from the reference links (refLinkPrunedExts, dev/norm/normalize.go), and ay leaves them
+# out on purpose. The other generated files (.inl, .ipp ...) reach the link on both.
+LINK_HEADERS = "ay leaves generated headers and sources off a link: the comparison with ya drops them"
 
 
 class PeerIncludeLinkInputsTest(MakeTest):
@@ -115,6 +121,7 @@ END()
             self.assert_input_edge(consumer, archive, output)
             self.assert_search_inputs(archive, unpack, False)
 
+    @xfail_on_ay(LINK_HEADERS)
     def test_declared_peer_header_passes_generated_includes_to_link(self):
         self.write_peers()
         self.write("ya.make", f"""\
@@ -146,6 +153,7 @@ END()
                     args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
                     self.assertFalse(any(selected in arg for arg in args))
 
+    @xfail_on_ay(LINK_HEADERS)
     def test_build_from_search_inputs_reach_the_go_archive(self):
         self.write_peers()
         self.write("ya.make", f"""\
@@ -193,6 +201,7 @@ func value() int { return int(C.value()) }
 
                 self.assert_search_inputs(archive, unpack, declared)
 
+    @xfail_on_ay(LINK_HEADERS)
     def test_build_from_search_inputs_follow_the_configured_module_command(self):
         config_path = "build/conf/project_specific/yql_udf.conf"
         source = self.root / config_path
@@ -225,6 +234,7 @@ END()
         self.assert_search_inputs(compiled, unpack, False)
         self.assert_search_inputs(archive, unpack, True)
 
+    @xfail_on_ay(LINK_HEADERS)
     def test_build_from_search_follows_a_peer_include_resolved_by_compilation(self):
         self.write("ya.make", f"""\
 PROGRAM(driver)
@@ -277,6 +287,7 @@ END()
                     args = [arg.replace("$(BUILD_ROOT)", "$(B)") for arg in command["cmd_args"]]
                     self.assertFalse(any(source in arg or facade in arg for arg in args))
 
+    @xfail_on_ay(LINK_HEADERS)
     def test_udf_build_from_uses_the_peer_proto_producer(self):
         self.write("ya.make", f"""\
 YQL_UDF(driver)

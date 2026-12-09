@@ -17,6 +17,10 @@ type InputSpec struct {
 	tools          []VFS
 	root           VFS
 	existingSource VFS
+	// A node that links the closure of its module (a link, a Go archive, an archive built
+	// by the configured command of a module): the generated headers and sources it would
+	// take as inputs are left out (searchLinkInputOmitted).
+	link bool
 }
 
 type NodeSpec struct {

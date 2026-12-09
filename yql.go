@@ -643,6 +643,7 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 	node, toolRefs := ev.node(e, target)
 
 	node.DepRefs = ctx.na.refList(dedupRefs(concat(local.refs, globalRefs, peerGlobalRefs, peerArchiveRefs))...)
+	node.input.link = true
 
 	buildDeps := ctx.na.refList(node.DepRefs...)
 	ref := e.emitNode(node)

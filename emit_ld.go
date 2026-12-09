@@ -305,7 +305,7 @@ func (e *EmitContext) emitLD(
 		Env:  envFull, Inputs: inputs, Outputs: outputs,
 		KV:        kv,
 		DepRefs:   deps,
-		Resources: instance.Platform.UsesLinkResources},
+		Resources: instance.Platform.UsesLinkResources}, input: InputSpec{link: true},
 	}
 
 	if dyn != nil {

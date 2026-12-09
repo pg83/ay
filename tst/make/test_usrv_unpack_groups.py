@@ -150,6 +150,51 @@ END()
                      for name in ("all_definitions_fwd.hpp", "component.hpp", "definitions.hpp")]
         self.assertEqual(sorted(path for path in compiled["inputs"] if path.endswith(".hpp")), generated)
 
+    def test_declared_header_of_a_peer_puts_the_variable_parsers_on_the_link(self):
+        # One unpack makes every file of the variable, and the union of their documented
+        # dependencies is induced by each of its outputs, so a header of a peer that
+        # includes the facade takes the parsers along: ya puts them on the link of the
+        # consumer, through the declared header of the peer (EDT_Search).
+        project = self.project_name
+        var = f"{project}/var"
+        names = ("V.hpp", "V.types.hpp", "V.types_parsers.ipp")
+        files = [f"{var}/include/taxi_config/variables/{name}" for name in names] + [f"{var}/src/taxi_config/variables/V.cpp"]
+        deps = {file: [] for file in files}
+        deps[files[0]] = ["taxi_config/variables/V.types.hpp"]
+        deps[files[3]] = ["taxi_config/variables/V.hpp", "taxi_config/variables/V.types_parsers.ipp"]
+        self.write("var/ya.make", f"""\
+LIBRARY()
+NO_PLATFORM()
+USRV_BUILD(
+    FROM inputs.tar
+    DEPS_FILE deps.json
+{chr(10).join('    ' + file for file in files)}
+)
+ADDINCL(
+    GLOBAL ${{CMAKE_CURRENT_BINARY_DIR}}/{var}/include
+)
+SRCDIR(
+    ${{CMAKE_CURRENT_BINARY_DIR}}/{var}/src
+)
+END()
+""")
+        self.write("var/inputs.tar", "")
+        self.write("var/deps.json", json.dumps(deps))
+        self.write("lib/ya.make", f"LIBRARY()\nNO_PLATFORM()\nPEERDIR({var})\nSRCS(lib.cpp lib.hpp)\nEND()\n")
+        self.write("lib/lib.hpp", "#include <taxi_config/variables/V.hpp>\n")
+        self.write("lib/lib.cpp", "int lib;\n")
+        self.write("ya.make", f"PROGRAM(driver)\nNO_PLATFORM()\nSRCS(main.cpp)\nPEERDIR({project}/lib)\nEND()\n")
+        self.write("main.cpp", "int main() { return 0; }\n")
+
+        graph = self.graph(LINUX, "-k")
+        parsers = f"$(B)/{var}/{files[2]}"
+        unpack = self.node(graph, f"var/{files[2]}")
+        link = self.node(graph, "driver")
+        self.assertIn(parsers, link["inputs"])
+        self.assertIn(unpack["uid"], link["deps"])
+        archive = self.node(graph, f"lib/libvariables-answer__ay_e2e__-lib.a")
+        self.assertNotIn(parsers, archive["inputs"])
+
 
 class UsrvClientUnpackGroupsTest(UsrvUnpackGroupsTest):
     """A client groups its headers by the dependencies the document gives them."""
@@ -179,4 +224,7 @@ class UsrvClientUnpackGroupsTest(UsrvUnpackGroupsTest):
         self.skipTest("checked for a small variable")
 
     def test_generated_sources_of_a_client_module_shape(self):
+        self.skipTest("checked for a small variable")
+
+    def test_declared_header_of_a_peer_puts_the_variable_parsers_on_the_link(self):
         self.skipTest("checked for a small variable")

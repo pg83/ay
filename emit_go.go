@@ -1144,9 +1144,10 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	})
 
 	vet := e.goVet()
-	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds)
+	peerIncluded, peerIncludedRefs := e.peerIncludedDeps(peerArchivePaths)
+	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds, peerIncluded)
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
-	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged)
+	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged + len(peerIncludedRefs))
 	ndep := 0
 
 	if goRes.SymabisRef != 0 {
@@ -1158,6 +1159,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	ndep += copy(depBlock[ndep:], peerArchiveRefs)
 	ndep += copy(depBlock[ndep:], peerGlobalRefs)
 	ndep += copy(depBlock[ndep:], mergedSbomRefs[:merged])
+	ndep += copy(depBlock[ndep:], peerIncludedRefs)
 
 	na.noderefs.commit(ndep)
 
@@ -1179,7 +1181,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 		Env: env, Inputs: inputs, KV: &goKV,
 		Outputs:   na.vfsList(append([]VFS{outPath}, vet.outputs...)...),
 		DepRefs:   depBlock[:ndep],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, link: true},
 	}
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSourceInputs)}})
@@ -1448,7 +1450,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		Env: env, Inputs: inputs, KV: kv,
 		Outputs:   outputs,
 		DepRefs:   deps[:k:k],
-		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath},
+		Resources: goToolResources(na, resourceGlobals)}, input: InputSpec{root: outPath, link: true},
 	}
 
 	if !isTest {

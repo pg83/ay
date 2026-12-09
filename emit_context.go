@@ -19,6 +19,7 @@ type PeerContext struct {
 
 type EmitContext struct {
 	moduleIncludeRoots []VFS
+	declaredHeaders    []VFS
 	moduleGlobals      []VFS
 	moduleGlobalInputs []VFS
 	globalSources      []VFS
@@ -233,10 +234,10 @@ func (e *EmitContext) resolveNodeCodegenRefs(node *NodeSpec) {
 		node.ResourceGlobals = e.ctx.declSlices.internCopy(e.peers.ResourceGlobals)
 	}
 
-	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0, node.input.tools)
+	resolveCodegenInputRefs(&node.Node, node.Inputs, e.codegen, e.ctx.na, node.input.root != 0, node.input.tools, node.input.link)
 }
 
-func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool, tools []VFS) {
+func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistry, na *NodeArenas, includes bool, tools []VFS, link bool) {
 	if ownershipOn {
 		inputs.checkRoots()
 	}
@@ -276,7 +277,7 @@ func resolveCodegenInputRefs(node *Node, inputs InputChunks, reg *CodegenRegistr
 
 			refs = append(refs, info.ProducerRef)
 
-			if main := info.ProducerMainOut; main != 0 && main != input {
+			if main := info.ProducerMainOut; main != 0 && main != input && !(link && searchLinkInputOmitted(main)) {
 				if mains == nil {
 					mains = vfsScratches.get()
 				}

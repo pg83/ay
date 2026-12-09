@@ -1786,6 +1786,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	defer func() {
 		if result != nil {
 			e.publishSearchScope(result)
+			e.publishSearchIncludedDeps(result)
 			e.publishModuleIncludes(result)
 			e.recordTestDependencyModule(result, moduleName, env)
 		}
