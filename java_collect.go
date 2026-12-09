@@ -614,7 +614,14 @@ func expandJavaConfMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, v UnknownStmt
 		name = platform.conf.moduleAlias(d.confModule, name)
 	}
 
-	macro := platform.conf.alias(name)
+	// A macro of a family keeps its body in the specialisation its first argument selects
+	// (_YAFF_JAVA("yes", ...) of build/internal/conf/project_specific/yabs.conf), and the
+	// generic one holds the body of the calls that select none.
+	macro := platform.conf.special(name, v.Args)
+
+	if macro == nil {
+		macro = platform.conf.alias(name)
+	}
 
 	if macro == nil {
 		return
