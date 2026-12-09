@@ -16,6 +16,66 @@ type PeerPolicyPattern struct {
 	re       *regexp.Regexp
 	exact    bool
 	suffix   bool
+	// A loose regex needs a directory that starts with a prefix of an anchored alternative
+	// or contains a literal of an unanchored one; checked before the regex runs.
+	altPrefixes []string
+	altLiterals []string
+	altFilter   bool
+}
+
+// The prefilter of a loose pattern: for each top-level alternative of the anchored
+// pattern either its literal prefixes or a literal it must contain; none when an
+// alternative has neither.
+func (p *PeerPolicyPattern) setAltFilter(parsed *syntax.Regexp) {
+	alternatives := []*syntax.Regexp{parsed}
+
+	if parsed.Op == syntax.OpAlternate {
+		alternatives = parsed.Sub
+	}
+
+	for _, alt := range alternatives {
+		if prefixes := anchoredPrefixes(alt); len(prefixes) > 0 {
+			p.altPrefixes = append(p.altPrefixes, prefixes...)
+
+			continue
+		}
+
+		literal := requiredLiteral(alt)
+
+		if literal == "" {
+			p.altPrefixes, p.altLiterals = nil, nil
+
+			return
+		}
+
+		p.altLiterals = append(p.altLiterals, literal)
+	}
+
+	p.altFilter = true
+}
+
+// The longest case-sensitive literal on the top level of a concatenation.
+func requiredLiteral(re *syntax.Regexp) string {
+	switch re.Op {
+	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase == 0 {
+			return string(re.Rune)
+		}
+	case syntax.OpCapture:
+		return requiredLiteral(re.Sub[0])
+	case syntax.OpConcat:
+		best := ""
+
+		for _, sub := range re.Sub {
+			if literal := requiredLiteral(sub); len(literal) > len(best) {
+				best = literal
+			}
+		}
+
+		return best
+	}
+
+	return ""
 }
 
 // The directory prefixes a rule pattern can match only under: ymake matches the pattern
@@ -143,7 +203,12 @@ func peerPolicyPattern(pattern string) PeerPolicyPattern {
 	compiled := PeerPolicyPattern{re: regexp.MustCompile("^" + pattern)}
 
 	if parsed, err := syntax.Parse("^"+pattern, syntax.Perl); err == nil {
-		compiled.prefixes = anchoredPrefixes(parsed.Simplify())
+		simple := parsed.Simplify()
+		compiled.prefixes = anchoredPrefixes(simple)
+
+		if len(compiled.prefixes) == 0 {
+			compiled.setAltFilter(simple)
+		}
 	}
 
 	return compiled
@@ -155,6 +220,11 @@ func (p PeerPolicyPattern) matches(dir string) bool {
 		return strings.HasSuffix(dir, p.contains)
 	case p.contains != "":
 		return strings.Contains(dir, p.contains)
+	}
+
+	if p.altFilter && !slices.ContainsFunc(p.altPrefixes, func(prefix string) bool { return strings.HasPrefix(dir, prefix) }) &&
+		!slices.ContainsFunc(p.altLiterals, func(literal string) bool { return strings.Contains(dir, literal) }) {
+		return false
 	}
 
 	return strings.HasPrefix(dir, p.prefix) && (p.re == nil || p.re.MatchString(dir))
@@ -447,6 +517,41 @@ func (p *PeerPolicies) match(from, to STR, fallback bool) (allow, matched bool) 
 	}
 
 	return false, false
+}
+
+// The first rule of each tier that matches the pair, -1 for none: the priority rules come
+// first (TPeersRules::Finalize partitions them stably), so the first matching rule decides
+// for MatchPriority and, when it is a fallback one, for the fallback MatchGlobal.
+func (p *PeerPolicies) firstInTiers(from, to STR) (priority, fallback int) {
+	priority, fallback = -1, -1
+
+	if p == nil || len(p.rules) == 0 {
+		return
+	}
+
+	froms := p.from.matching(p.rules, from, ruleFrom)
+	tos := p.to.matching(p.rules, to, ruleTo)
+	anyTo := p.to.any
+
+	for len(tos) > 0 || len(anyTo) > 0 {
+		var index int
+
+		if len(anyTo) == 0 || len(tos) > 0 && tos[0] < anyTo[0] {
+			index, tos = tos[0], tos[1:]
+		} else {
+			index, anyTo = anyTo[0], anyTo[1:]
+		}
+
+		if _, found := slices.BinarySearch(froms, index); found || p.from.anySet.has(uint32(index)) {
+			if index < p.priority {
+				return index, -1
+			}
+
+			return -1, index
+		}
+	}
+
+	return
 }
 
 func (p *Platform) allowPeer(from, to STR, onWarn func(Warn)) bool {

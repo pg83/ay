@@ -18,11 +18,13 @@ type peerLocalRule struct {
 // SetupPeerdirRestrictions (devtools/ymake/module_state.cpp) installs them outside of
 // OPENSOURCE only.
 func loadPeerLocalRules(env Environment, variable ENV) []peerLocalRule {
-	if env.bool(envOPENSOURCE) {
+	value := env.string(variable)
+
+	if value == "" || env.bool(envOPENSOURCE) {
 		return nil
 	}
 
-	words := strings.Fields(env.expand(env.string(variable)))
+	words := strings.Fields(env.expand(value))
 
 	var rules []peerLocalRule
 
@@ -47,7 +49,9 @@ func (p *Platform) directPeerAllowed(from, to STR, overrides, provider []peerLoc
 		return true
 	}
 
-	if _, matched := policies.match(from, to, false); matched {
+	priority, fallbackRule := policies.firstInTiers(from, to)
+
+	if priority >= 0 {
 		return true
 	}
 
@@ -63,8 +67,8 @@ func (p *Platform) directPeerAllowed(from, to STR, overrides, provider []peerLoc
 		}
 	}
 
-	if allow, matched := policies.match(from, to, true); matched {
-		return allow
+	if fallbackRule >= 0 {
+		return policies.rules[fallbackRule].allow
 	}
 
 	return true
