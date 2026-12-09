@@ -89,6 +89,17 @@ END()
         outputs = [out.removeprefix(prefix) for n in graph["graph"] for out in n["outputs"] if out.startswith(prefix)]
         self.assertFalse(any(out.startswith(("middle/", "leaf/")) or out.startswith("wrapper/wrapper.cpp.") for out in outputs))
 
+    def test_prebuilt_archive_keeps_the_system_libraries_of_the_module(self):
+        # EXTRALIBS of the module are its global link flags (OBJADDE_LIB_GLOBAL), whichever
+        # command makes its archive: the copy of a prebuilt archive passes them on to the link
+        # of a consumer as the compiled library does (yt/yql/purecalc/io_specs/mkql/abi).
+        self.wrapper()
+        self.write("wrapper/ya.make", (self.project / "wrapper/ya.make").read_text().replace("SRCS(wrapper.cpp)\n", "SRCS(wrapper.cpp)\nEXTRALIBS(-lutil)\n"))
+        for flags in (("--build=relwithdebinfo",), ("-DBUILD_YQL_FROM_SOURCES=yes",)):
+            with self.subTest(flags=flags):
+                graph = self.graph(*flags)
+                self.assertIn("-lutil", command_args(self.node(graph, "driver"), "link_exe.py"))
+
     def test_fat_archive_compiles_its_inherited_source(self):
         project = self.project_name
         cases = [("abi/fat", "__/__/__/"), ("alternate/abi/fat", "__/__/__/__/")]

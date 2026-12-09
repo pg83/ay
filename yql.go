@@ -219,9 +219,14 @@ func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []Re
 	ev.render(ctx.cmdFragment(internStr(text)).script)
 
 	ref := ev.emitNode(e, target)
+
+	// EXTRALIBS of the module are its global link flags (OBJADDE_LIB_GLOBAL) whichever
+	// command makes the archive, so the copy of a prebuilt archive passes them on to the link
+	// of a consumer (EXTRALIBS(-lutil) of yt/yql/purecalc/io_specs/mkql/abi keeps the system
+	// library the prebuilt archive needs).
 	result := &ModuleEmitResult{
 		ModuleStmtName: d.moduleStmt.Name, ARRef: ref, ARPath: ptr(target), LDRef: ref, LDPath: ptr(target),
-		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals),
+		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals), ObjAddLibsGlobal: d.objAddLibsGlobal,
 	}
 
 	ctx.memoPut(instance, result)
