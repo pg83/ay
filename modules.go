@@ -3595,9 +3595,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					} else if v.Name == tokCopyFile || v.Name == tokCopyFileWithContext {
 						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandPathArguments)
 					} else if v.Name == tokSetAppend && textAppend != nil {
-						expanded.Args = expandRootDeferredTokens(v.Args, env, tokenExpandLazy)
+						expanded.Args = keepEscapedReferences(v.Args, func(args []ANY) []ANY { return expandRootDeferredTokens(args, env, tokenExpandLazy) })
 					} else if v.Name == tokSetAppend {
-						expanded.Args, _ = derefList(v.Args, env)
+						expanded.Args = keepEscapedReferences(v.Args, func(args []ANY) []ANY { args, _ = derefList(args, env); return args })
 					} else {
 						expanded.Args = expandStmtTokens(v.Args, env)
 					}
@@ -7608,4 +7608,40 @@ func suppressionStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language 
 	}
 
 	collectStmts(ctx, modulePath, kind, language, []Stmt{&GlobalSrcsStmt{Sources: args}}, env, d, onWarn, platform)
+}
+
+// SET_APPEND evaluates its value with EvalExpr (TEvalContext::SetStatement,
+// devtools/ymake/lang/eval_context.cpp), and Expand (devtools/ymake/lang/expansion.rl6)
+// emits the character after a backslash as it is: an escaped reference such as the
+// \$_SDC_PCH_MODULE_INPUT that GEN_PCH_FILE of build/internal/conf/project_specific/sdc/sdc.conf
+// appends to _LD_LINK_LIB_EXTRA_INPUT stays the reference $_SDC_PCH_MODULE_INPUT, which the
+// command that reads the variable expands. The other words are expanded as before.
+func keepEscapedReferences(args []ANY, expand func([]ANY) []ANY) []ANY {
+	escaped := func(arg ANY) bool { return strings.HasPrefix(arg.string(), `\$`) }
+
+	if !slices.ContainsFunc(args, escaped) {
+		return expand(args)
+	}
+
+	var out, run []ANY
+
+	flush := func() {
+		if len(run) > 0 {
+			out = append(out, expand(run)...)
+			run = nil
+		}
+	}
+
+	for _, arg := range args {
+		if escaped(arg) {
+			flush()
+			out = append(out, internStr(arg.string()[1:]).any())
+		} else {
+			run = append(run, arg)
+		}
+	}
+
+	flush()
+
+	return out
 }

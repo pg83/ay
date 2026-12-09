@@ -25,8 +25,9 @@ func (e *EmitContext) emitARNamed(
 	emit *StreamingEmitter,
 ) NodeRef {
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, e.linkLibExtraFor(false), tc, hostP, emit.nodeArenas())
-	buildDeps := e.ctx.na.refList(node.DepRefs...)
+	extra := e.linkLibExtraFor(false)
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, extra, tc, hostP, emit.nodeArenas())
+	buildDeps := e.archiveBuildDeps(node.DepRefs, extra)
 
 	e.includeNodeInputs(&node)
 	e.appendModuleOutputs(&node)
@@ -182,8 +183,9 @@ func (e *EmitContext) emitARNode(
 	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, e.linkLibExtraFor(true), tc, hostP, emit.nodeArenas())
-	buildDeps := e.ctx.na.refList(node.DepRefs...)
+	extra := e.linkLibExtraFor(true)
+	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, extra, tc, hostP, emit.nodeArenas())
+	buildDeps := e.archiveBuildDeps(node.DepRefs, extra)
 
 	e.includeNodeInputs(&node)
 	e.resolveNodeCodegenRefs(&node)
@@ -271,4 +273,25 @@ func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, 
 	}
 
 	return n
+}
+
+// The build dependencies of an archive: its objects and the producers of the inputs
+// $_LD_LINK_LIB_EXTRA_INPUT gives its command (the ${hide;input:_SDC_PCH_INPUTS} of
+// GEN_PCH_FILE, build/internal/conf/project_specific/sdc/sdc.conf), which ymake makes
+// EDT_BuildFrom inputs of the module command like the objects, so the tools behind them
+// are configured for the host graph.
+func (e *EmitContext) archiveBuildDeps(objects []NodeRef, extra *renderedFragment) []NodeRef {
+	if extra == nil || len(extra.inputs) == 0 {
+		return e.ctx.na.refList(objects...)
+	}
+
+	refs := append([]NodeRef(nil), objects...)
+
+	for _, input := range extra.inputs {
+		if info := e.codegen.lookup(input); info != nil {
+			refs = append(refs, info.ProducerRef)
+		}
+	}
+
+	return e.ctx.na.refList(dedupRefs(refs)...)
 }
