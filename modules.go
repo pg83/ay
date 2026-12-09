@@ -3122,10 +3122,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			d.checkFlagSyntax("USER_CFLAGS", v.Flags)
-
-			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon],
-				d.exportsGlobalOperands(ctx, modulePath, "USER_CFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
+			d.applyCFlags(ctx, modulePath, v, env, onWarn, platform)
 		case *CXXFlagsStmt:
 			d.checkFlagSyntax("USER_CXXFLAGS", v.Flags)
 
@@ -3630,6 +3627,14 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					d.versionSet = true
 				}
 
+				// CGO_CFLAGS(FLAGS...) (build/conf/go.conf) is SET_APPEND(CGO_CFLAGS_VALUE $FLAGS)
+				// and CFLAGS($FLAGS): the call in its body is CFLAGS itself, not the alias a Go
+				// module gives the statement, so its GLOBAL operands are rejected there as in any
+				// CFLAGS of such a module.
+				if expanded.Name == tokCgoCflags {
+					d.applyCFlags(ctx, modulePath, &CFlagsStmt{Flags: v.Args, Line: v.Line}, env, onWarn, platform)
+				}
+
 				if expanded.Name == tokLargeFiles {
 					applyLargeFiles(fs, ctx.scannerForPlatform(platform).codegen, modulePath, expanded, d, onWarn)
 					recordHandledMacro(expanded.Name, expanded.Args)
@@ -3986,6 +3991,14 @@ func bindRunProgramFiles(v *RunProgramStmt, env Environment) *RunProgramStmt {
 
 func warnUnmodelledMacro(onWarn func(Warn), modulePath string, name TOK) {
 	onWarn(Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q not modelled — implement its upstream semantics (see yatool/build/conf, yatool/build/ymake.core.conf); skipped", modulePath, name.string())})
+}
+
+// CFLAGS(Flags...) (build/ymake.core.conf) is SET_APPEND_WITH_GLOBAL(USER_CFLAGS $Flags).
+func (d *ModuleData) applyCFlags(ctx *GenCtx, modulePath string, v *CFlagsStmt, env Environment, onWarn func(Warn), platform *Platform) {
+	d.checkFlagSyntax("USER_CFLAGS", v.Flags)
+
+	d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon],
+		d.exportsGlobalOperands(ctx, modulePath, "USER_CFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 }
 
 func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {
@@ -4509,11 +4522,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 	case tokGoLinkFlags:
 		d.goLinkFlags = append(d.goLinkFlags, expandStmtTokens(v.Args, env)...)
 	case tokCgoCflags:
-
-		expanded := expandStmtTokens(v.Args, env)
-
-		d.cgoCflags = append(d.cgoCflags, expanded...)
-		d.cFlags = append(d.cFlags, expanded...)
+		d.cgoCflags = append(d.cgoCflags, expandStmtTokens(v.Args, env)...)
 	case tokLicense:
 
 		d.hasLicense = true
