@@ -183,11 +183,11 @@ func (e *EmitContext) emitGoProtoSource(meta SrcMeta) {
 	protoRel := e.goProtoRel(meta.Source)
 	base := strings.TrimSuffix(path.Base(protoRel.string()), ".proto")
 	outs := []VFS{build(dir, "/", base, ".pb.go")}
-	goOpts := ""
-
-	if d.grpc {
-		goOpts = "plugins=grpc"
-	}
+	// GO_PROTO_OPTS passes --go_opt=${GO_PROTO_GEN_PLUGINS} (build/conf/go.conf), the
+	// variable _GO_GRPC sets to plugins=grpc for a GRPC() of a GO_PROTO module and a
+	// makefile may set itself.
+	env := Environment{s: &e.frame.ifEnv}
+	goOpts := env.expand(env.string(envGoProtoGenPlugins))
 
 	for _, opt := range d.goProtoOpts {
 		if opt.plugin != "" {

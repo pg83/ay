@@ -162,6 +162,7 @@ var (
 	envGOSTD_VERSION                          = internEnv("GOSTD_VERSION")
 	envGO_PACKAGE_VALUE                       = internEnv("GO_PACKAGE_VALUE")
 	envGO_PROTO                               = internEnv("GO_PROTO")
+	envGoProtoGenPlugins                      = internEnv("GO_PROTO_GEN_PLUGINS")
 	envGO_TEST_IMPORT_PATH                    = internEnv("GO_TEST_IMPORT_PATH")
 	envGettextKeepPath                        = internEnv("GETTEXT_KEEP_PATH")
 	envGlobalLinkLib                          = internEnv("GLOBAL_LINK_LIB")

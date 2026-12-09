@@ -4541,6 +4541,12 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		d.grpc = true
 
+		// The GO_PROTO module renames GRPC to _GO_GRPC (.ALIASES of build/conf/go.conf),
+		// which sets GO_PROTO_GEN_PLUGINS for the generator options of the proto command.
+		if env.bool(envGO_PROTO) {
+			env.setString(envGoProtoGenPlugins, "plugins=grpc")
+		}
+
 		if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 			d.pyProtoPlugins = append(d.pyProtoPlugins, PyProtoPlugin{
 				Name: "grpc_py", ToolPath: argContribToolsProtocPluginsGrpcPython.string(),
