@@ -7,7 +7,8 @@ import (
 
 func setupYqlModule(d *ModuleData, name TOK, env Environment) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
-	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll || name == tokYqlInternalizedLibrary
+	d.yqlStaticPrebuilt = name == tokYqlUdfContrib && d.unit.Type != tokDll
+	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll || name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt
 
 	setupYqlUdfModule(d, name, env)
 
@@ -68,7 +69,20 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 	instance := ModuleInstance{Path: parseModulePathVFS(modulePath), Kind: kind, Language: language, Platform: platform}
 
 	d.yqlPrebuiltAliases = false
-	d.yqlPrebuiltResource = selectYqlPrebuiltResource(ctx, instance, env, d, onWarn)
+
+	if d.yqlStaticPrebuilt {
+		d.yqlStaticPrebuiltEpilogue(ctx, instance, env, onWarn)
+
+		return
+	}
+
+	prefix := env.expand(env.string(envYqlPrebuiltResourcePrefix))
+
+	if prefix == "" {
+		prefix = yqlResourcePrefix(env)
+	}
+
+	d.yqlPrebuiltResource = selectYqlPrebuiltResource(ctx, instance, env, d, onWarn, strYqlPrebuiltResources, prefix)
 
 	if d.moduleStmt.Name == tokYqlInternalizedLibrary {
 		d.yqlInternalizedEpilogue(ctx, instance, env, onWarn)
@@ -231,22 +245,16 @@ func yqlSourceWords(env Environment, variable ENV) []ANY {
 // choose the resource of the sanitizer or build type in use into _YQL_SELECTED_RESOURCE and
 // tell in _YQL_HAVE_PLATFORM_RESOURCE whether the platform has one, the pair
 // _YQL_PREBUILT_SELECT takes.
-func selectYqlPrebuiltResource(ctx *GenCtx, instance ModuleInstance, env Environment, d *ModuleData, onWarn func(Warn)) string {
+func selectYqlPrebuiltResource(ctx *GenCtx, instance ModuleInstance, env Environment, d *ModuleData, onWarn func(Warn), resources STR, prefix string) string {
 	modulePath := instance.Path.relString()
 	conf := instance.Platform.conf
-	prefix := env.expand(env.string(envYqlPrebuiltResourcePrefix))
-
-	if prefix == "" {
-		prefix = strings.ToUpper(env.expand(env.string(envREALPRJNAME))) + "_RESOURCE"
-	}
-
-	macro := conf.alias(strYqlPrebuiltResources)
+	macro := conf.alias(resources)
 
 	if macro == nil {
-		throwFmt("%s: the configuration has no macro %s", modulePath, strYqlPrebuiltResources.string())
+		throwFmt("%s: the configuration has no macro %s", modulePath, resources.string())
 	}
 
-	call := UnknownStmt{Name: internTokMaybeSTR(strYqlPrebuiltResources), Raw: strYqlPrebuiltResources, Args: []ANY{internStr(prefix).any()}}
+	call := UnknownStmt{Name: internTokMaybeSTR(resources), Raw: resources, Args: []ANY{internStr(prefix).any()}}
 
 	conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
 		stmts := appendMacroCallStmts(nil, callee, args, args, 0, func(format string, a ...any) {
@@ -261,6 +269,34 @@ func selectYqlPrebuiltResource(ctx *GenCtx, instance ModuleInstance, env Environ
 	}
 
 	return env.expand(env.string(envYqlSelectedResource))
+}
+
+// The default resource prefix of the YQL epilogues, ${toupper:REALPRJNAME}_RESOURCE.
+func yqlResourcePrefix(env Environment) string {
+	return strings.ToUpper(env.expand(env.string(envREALPRJNAME))) + "_RESOURCE"
+}
+
+// _YQL_STATIC_PREBUILT_EPILOGUE (build/conf/project_specific/yql_udf.conf) of the static
+// modules of YQL_UDF_CONTRIB: their resources are the ${Prefix}_*_STATIC ones, UBSan rejects
+// a cached archive, and _YQL_STATIC_PREBUILT_SELECT either fetches
+// ${REALPRJNAME}.prebuilt.a with the peer, the entry point and the cached registrator of
+// such an archive, or restores the sources and the peers the aliases set aside. The macro
+// runs from the configuration, so its statements are the ones ymake executes.
+func (d *ModuleData) yqlStaticPrebuiltEpilogue(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {
+	modulePath := instance.Path.relString()
+	d.yqlPrebuiltResource = selectYqlPrebuiltResource(ctx, instance, env, d, onWarn, strYqlStaticPrebuiltResources, yqlResourcePrefix(env))
+
+	assertMacro(modulePath, append([]ANY{strYqlStaticUbsanResourceSupported.any()}, internAnys(strings.Fields(
+		"UBSan is incompatible with internalized UDF archives. Set the UDF UBSAN_STATIC resource to None to build from sources."))...), env, onWarn)
+
+	args := []ANY{
+		internStr(env.expand(env.string(envYqlHavePlatformResource))).any(),
+		internStr(env.expand(env.string(envYqlSelectedResource))).any(),
+	}
+
+	expandConfMacro(ctx, modulePath, instance.Kind, instance.Language, UnknownStmt{
+		Name: internTokMaybeSTR(strYqlStaticPrebuiltSelect), Raw: strYqlStaticPrebuiltSelect, Args: args,
+	}, false, env, d, onWarn, instance.Platform)
 }
 
 func yqlPrebuiltOutput(instance ModuleInstance, d *ModuleData) VFS {

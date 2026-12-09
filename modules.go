@@ -287,6 +287,7 @@ type ModuleData struct {
 	macroCalls              []UnknownStmt
 	yqlPrebuiltResource     string
 	yqlPrebuiltAliases      bool
+	yqlStaticPrebuilt       bool
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt

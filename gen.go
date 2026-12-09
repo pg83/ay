@@ -2993,7 +2993,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return result
 	}
 
-	if d.yqlPrebuiltResource != "" && d.moduleStmt.Name == tokYqlInternalizedLibrary {
+	if d.yqlPrebuiltResource != "" && (d.moduleStmt.Name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt) {
 		return e.genYqlInternalizedArchive(archiveName, resourceGlobalsClosure)
 	}
 
