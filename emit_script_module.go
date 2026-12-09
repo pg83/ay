@@ -149,7 +149,10 @@ func (e *EmitContext) scriptModuleResources(closures [][]ResourceDecl, peers ...
 }
 
 func (e *EmitContext) scriptModuleResult(ref NodeRef, out VFS, peers []VFS, globals []ResourceDecl) *ModuleEmitResult {
-	res := &ModuleEmitResult{ARRef: ref, ARPath: ptr(out), LDRef: ref, LDPath: ptr(out), ModuleStmtName: e.d.moduleStmt.Name, ResourceGlobalClosure: globals}
+	// The variants of a multimodule ride with the result of its root variant, which a script
+	// module (the EXECTEST of AI_SKILL_TEST ...) may be.
+	res := &ModuleEmitResult{ARRef: ref, ARPath: ptr(out), LDRef: ref, LDPath: ptr(out), ModuleStmtName: e.d.moduleStmt.Name, ResourceGlobalClosure: globals,
+		ModuleVariants: e.d.moduleVariants}
 
 	res.JavaClosure = append(append([]VFS{}, peers...), out)
 

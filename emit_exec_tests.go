@@ -20,7 +20,17 @@ func (e *EmitContext) genExecTest() *ModuleEmitResult {
 		name = e.d.moduleStmt.Args[0].string()
 	}
 
-	out := build(e.instance.Path.relString(), "/", name, ".pkg.fake")
+	// EXECTEST touches $TARGET (.CMD=$TOUCH_UNIT, build/ymake.core.conf), named with the
+	// MODULE_SUFFIX its body sets to .pkg.fake and a derived module may change
+	// (AI_ARTIFACTS_TEST_BASE of build/internal/conf/project_specific/ai_artifacts.conf sets
+	// .test.pkg.fake, as its UNION twin names its output <dirname>.pkg.fake too).
+	suffix := Environment{s: &e.frame.ifEnv}.string(envMODULE_SUFFIX)
+
+	if suffix == "" {
+		suffix = ".pkg.fake"
+	}
+
+	out := build(e.instance.Path.relString(), "/", name, suffix)
 	na := e.ctx.na
 	node := NodeSpec{Node: Node{Module: true, Platform: e.instance.Platform, KV: &unionKV, Env: envVarsVCS, Outputs: na.vfsList(out), Resources: usesPython3, Inputs: na.inputList(na.vfsList(buildScriptsTouchPy)), Cmds: na.cmdList(e.pythonScriptCmd("touch.py", out.string()))}}
 	ref := e.emitLazyModuleNode(node, nil, out)

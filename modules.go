@@ -1791,6 +1791,7 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	d.aiArtifactsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	d.notsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	interpretPending(ctx, modulePath, kind, language, env, d, onWarn, platform)
 
@@ -2638,6 +2639,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			d.moduleBodyDirs(ctx, modulePath, kind, language, env, onWarn, platform)
 			d.notsModuleBody(ctx, modulePath, kind, language, env, onWarn, platform)
+			d.aiArtifactsBody(ctx, v.Name, modulePath, kind, language, env, onWarn, platform)
 
 			if isDllModuleType(d.unit.Type) {
 				env.setString(envMODULE_TAG, "DLL")
@@ -2708,6 +2710,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			setupPackageModule(v, d)
 			setupSdcUnionModule(v, language, env, d)
 			setupSdcDiagsModule(v, language, env, d)
+			setupAiArtifactsModule(v, d)
 			setupRustModule(v.Name, language, env, d)
 
 			if isRustModule(v.Name) {
@@ -3734,6 +3737,8 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 		return mlaunchModuleUnit(name, language)
 	case tokSdcDiagsLibrary:
 		return sdcDiagsModuleUnit(language)
+	case tokAiPresets, tokAiArtifacts, tokAiSkill:
+		return aiArtifactsModuleUnit(name, language)
 	case tokUdfBase:
 		return ModuleUnit{Type: tokDll, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
 	case tokDocs:

@@ -143,6 +143,9 @@ var tokName = [...]STR{
 	tokYqlPrebuiltProgram:          internStr("YQL_PREBUILT_PROGRAM"),
 	tokYqlInternalizedLibrary:      internStr("YQL_INTERNALIZED_LIBRARY"),
 	tokYqlInternalizedLibraryFat:   internStr("YQL_INTERNALIZED_LIBRARY_FAT"),
+	tokAiPresets:                   internStr("AI_PRESETS"),
+	tokAiArtifacts:                 internStr("AI_ARTIFACTS"),
+	tokAiSkill:                     internStr("AI_SKILL"),
 	tokYqlLibrary:                  internStr("YQL_LIBRARY"),
 	tokUsrvGenProtoStructs:         internStr("USRV_GEN_PROTO_STRUCTS"),
 	tokUsrvGenGrpcServiceV2:        internStr("USRV_GEN_GRPC_SERVICE_V2"),
@@ -1032,6 +1035,9 @@ const (
 	tokPyProgramPlugin
 	tokYqlInternalizedLibrary
 	tokYqlInternalizedLibraryFat
+	tokAiPresets
+	tokAiArtifacts
+	tokAiSkill
 )
 
 type TOK uint16
