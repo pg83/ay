@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -162,6 +163,10 @@ func (ctx *GenCtx) emitDiscoveredModuleTests(suites []*TestSuite) {
 			suite.deps = append(suite.deps, outputs[suite.projectPath.source()]...)
 		}
 
+		if suite.frontend {
+			suite.deps = ctx.emit.tsTransientDeps(suite.deps)
+		}
+
 		for _, ref := range ctx.emitTestSuite(suite) {
 			ctx.emit.result(ref)
 			ctx.emit.testRequired.add(uint32(ref))
@@ -228,4 +233,46 @@ func (ctx *GenCtx) testDataReadError(suite *TestSuite) error {
 	}
 
 	return nil
+}
+
+// BaseFrontendSuite.setup_dependencies (devtools/ya/test/test_types/ts_test.py): ymake
+// propagates the dependencies of TS modules (.PEERDIR_POLICY=as_build_from,
+// .NODE_TYPE=Bundle), so a test that depends on the node of a TS module also depends on the
+// TS modules that node depends on, one level down (_propagate_ts_transient_deps): the
+// output.tar of a peer brings its pnpm-workspace.yaml.
+func (e *StreamingEmitter) tsTransientDeps(deps []NodeRef) []NodeRef {
+	tsModule := func(tag string) bool {
+		return tag == "ts" || tag == "ts_proto" || tag == "ts_proto_from_schema" || tag == "ts_proto_auto"
+	}
+
+	present := make(map[NodeRef]bool, len(deps))
+
+	for _, dep := range deps {
+		present[dep] = true
+	}
+
+	seen := map[NodeRef]bool{}
+	out := slices.Clip(deps)
+
+	for _, dep := range deps {
+		node := e.nodes.s[dep]
+
+		if node == nil || !tsModule(e.tsModuleTags[dep]) {
+			continue
+		}
+
+		for transient := range node.buildDeps(e.fetchRefs) {
+			if present[transient] || seen[transient] {
+				continue
+			}
+
+			seen[transient] = true
+
+			if tag, ok := e.tsModuleTags[transient]; ok && (tsModule(tag) || tag == "ts_prepare_deps") {
+				out = append(out, transient)
+			}
+		}
+	}
+
+	return out
 }

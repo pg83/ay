@@ -59,7 +59,7 @@ func isNotsModule(name TOK) bool {
 
 func (e *EmitContext) notsSuite(name string, globals []ResourceDecl) *TestSuite {
 	nameID := internStr(name)
-	s := &TestSuite{p: e.instance.Platform, projectPath: e.instance.Path.rel(), name: nameID, testType: nameID, ciType: strTest, globals: globals, noCleanEnvironment: true}
+	s := &TestSuite{p: e.instance.Platform, projectPath: e.instance.Path.rel(), name: nameID, testType: nameID, ciType: strTest, globals: globals, noCleanEnvironment: true, frontend: true}
 
 	s.applyTestMeta(e.d.test, false)
 	s.split = 1
@@ -1983,6 +1983,12 @@ func (e *EmitContext) emitNotsModule() *ModuleEmitResult {
 	ev.render(ctx.cmdFragment(internStr(text)).script)
 
 	ref := ev.emitNode(e, target)
+
+	if ctx.emit.tsModuleTags == nil {
+		ctx.emit.tsModuleTags = map[NodeRef]string{}
+	}
+
+	ctx.emit.tsModuleTags[ref] = strings.ToLower(env.string(envMODULE_TAG))
 
 	return &ModuleEmitResult{TestSuites: append(e.notsCheckSuites(globals), e.styleSuites(globals)...), ModuleStmtName: d.nots.Kind, ARRef: ref, ARPath: &target, LDRef: ref, LDPath: &target, ResourceGlobalClosure: globals, PeerArchiveClosureRefs: closure.refs, PeerArchiveClosurePaths: paths,
 		PeerSbomClosureRefs: closure.sbomRefs, PeerSbomClosurePaths: closure.sbomPaths}

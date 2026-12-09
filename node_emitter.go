@@ -40,6 +40,9 @@ type StreamingEmitter struct {
 	na                       *NodeArenas
 	fetchRefs                *DenseMap[STR, NodeRef]
 	moduleMain               BitSet
+	// The module tag (MODULE_TAG in lower case) of the node of a TS module, which the
+	// dependencies of a frontend test follow.
+	tsModuleTags map[NodeRef]string
 }
 
 func newStreamingEmitter(onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef])) *StreamingEmitter {

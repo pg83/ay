@@ -159,6 +159,23 @@ class TypescriptCheckOptionsTest(MakeTest):
         self.assertTrue(descriptions)
         self.assertTrue(any(node["uid"] in checked["deps"] for node in descriptions))
 
+    def test_checks_depend_on_the_workspace_of_a_peer_package(self):
+        # BaseFrontendSuite._propagate_ts_transient_deps (devtools/ya/test/test_types/ts_test.py):
+        # the output.tar of a peer package (module tag ts) among the dependencies of a check
+        # brings the pnpm-workspace.yaml of that package (ts_prepare_deps) with it.
+        self.package("TS_PACKAGE", "TS_LINT(check:strict!)")
+        package = json.loads((self.project / "package.json").read_text())
+        package["dependencies"] = {"@e2e/peer": "workspace:./peer"}
+        self.write("package.json", json.dumps(package))
+        self.write("peer/ya.make", "TS_PACKAGE()\nEND()\n")
+        self.write("peer/package.json", json.dumps({"name": "@e2e/peer", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)}, "files": ["index.js"]}))
+        self.write("peer/pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+        self.write("peer/index.js", "export const peer = 42;\n")
+        graph = self.graph("-t")
+        checked = self.node(graph, "test-results/ts_lint_check_strict_/meta.json")
+        self.assertIn(self.node(graph, "peer/output.tar")["uid"], checked["deps"])
+        self.assertIn(self.node(graph, "peer/pnpm-workspace.yaml")["uid"], checked["deps"])
+
     def package(self, module, macros=""):
         self.write("ya.make", f"{module}()\nTS_BUILD_OUTPUTS(dist)\n{macros}\nEND()\n")
         self.write("package.json", json.dumps({"name": "@e2e/check-options", "version": "1.0.0", "engines": {"node": nodejs_version(self.root)}, "files": ["src", "dist"], "scripts": {"nots:build": "tsc", "check:strict!": "true"}}))

@@ -478,6 +478,7 @@ type TestSuite struct {
 	workBase               string
 	kvPath                 string
 	noCleanEnvironment     bool
+	frontend               bool
 	clearEnvironment       bool
 	noRetries              bool
 	deps                   []NodeRef
