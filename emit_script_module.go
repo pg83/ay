@@ -94,8 +94,23 @@ func (e *EmitContext) emitLazyModuleNode(node NodeSpec, needs []VFS, ownedOutput
 		includedInputs = &IncludedInputPlan{Roots: templates}
 	}
 
+	// A command with several outputs is one action: whoever uses a secondary output builds
+	// from the whole command, and the main output follows it as an input (the ProducerMainOut
+	// rule the command engine keeps for its own nodes).
+	main := VFS(0)
+
+	if len(node.Outputs) > 0 {
+		main = node.Outputs[0]
+	}
+
 	for _, out := range ownedOutputs {
-		reg.register(GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: templates, IncludedInputs: includedInputs})
+		spec := GeneratedFileSpec{OutputPath: out, OwnerModule: e.instance.Path, OwnerChain: e.frame.owned, OwnerSerial: e.frame.serial, ProducerRef: ref, OnUse: pending, IncludedBuildInputs: templates, IncludedInputs: includedInputs}
+
+		if out != main {
+			spec.ProducerMainOut = main
+		}
+
+		reg.register(spec)
 	}
 
 	return ref
