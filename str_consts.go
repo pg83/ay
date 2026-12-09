@@ -1102,6 +1102,7 @@ var (
 	strYfmTool                                                                               = internStr("YFM_TOOL")
 	strYmake                                                                                 = internStr("ymake")
 	strYqlAbiCurrent                                                                         = internStr("YQL_ABI_CURRENT")
+	strYqlPrebuiltResources                                                                  = internStr("_YQL_PREBUILT_RESOURCES")
 	strYqlEssentialsPublicUdfAbiConflict                                                     = internStr("yql/essentials/public/udf/abi_conflict")
 	strYqlEssentialsPublicUdfServiceDropPolicyGlobalsPy                                      = internStr("yql/essentials/public/udf/service/drop_policy_globals.py")
 	strYqlEssentialsToolsAstdiff                                                             = internStr("yql/essentials/tools/astdiff")

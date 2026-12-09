@@ -68,7 +68,7 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 	instance := ModuleInstance{Path: parseModulePathVFS(modulePath), Kind: kind, Language: language, Platform: platform}
 
 	d.yqlPrebuiltAliases = false
-	d.yqlPrebuiltResource = selectYqlPrebuiltResource(modulePath, env, d)
+	d.yqlPrebuiltResource = selectYqlPrebuiltResource(ctx, instance, env, d, onWarn)
 
 	if d.moduleStmt.Name == tokYqlInternalizedLibrary {
 		d.yqlInternalizedEpilogue(ctx, instance, env, onWarn)
@@ -81,9 +81,16 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 			d.peerdirs = append(d.peerdirs, internAnys(yqlUdfImplicitPeers())...)
 		}
 
-		collectStmts(ctx, modulePath, instance.Kind, instance.Language, []Stmt{
-			&SrcsStmt{Sources: d.yqlSourceSrcs}, &PeerdirStmt{Paths: d.yqlSourcePeers},
-		}, env, d, onWarn, instance.Platform)
+		stmts := []Stmt{}
+
+		if suppressions := yqlSourceWords(env, envYqlSourceSuppressions); len(suppressions) > 0 {
+			stmts = append(stmts, &UnknownStmt{Name: tokSuppressions, Raw: tokSuppressions.str(), Args: suppressions})
+		}
+
+		collectStmts(ctx, modulePath, instance.Kind, instance.Language, append(stmts,
+			&SrcsStmt{Sources: yqlSourceWords(env, envYqlSourceSrcs)},
+			&PeerdirStmt{Paths: yqlSourceWords(env, envYqlSourcePeers)},
+		), env, d, onWarn, instance.Platform)
 
 		return
 	}
@@ -119,7 +126,8 @@ func (d *ModuleData) yqlInternalizedEpilogue(ctx *GenCtx, instance ModuleInstanc
 
 	if d.yqlPrebuiltResource == "" {
 		collectStmts(ctx, modulePath, instance.Kind, instance.Language, []Stmt{
-			&SrcsStmt{Sources: d.yqlSourceSrcs}, &PeerdirStmt{Paths: d.yqlSourcePeers},
+			&SrcsStmt{Sources: yqlSourceWords(env, envYqlSourceSrcs)},
+			&PeerdirStmt{Paths: yqlSourceWords(env, envYqlSourcePeers)},
 		}, env, d, onWarn, instance.Platform)
 
 		return
@@ -193,57 +201,66 @@ func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []Re
 	return result
 }
 
-func selectYqlPrebuiltResource(modulePath string, env Environment, d *ModuleData) string {
-	if env.bool(envOPENSOURCE) || env.bool(envBuildYqlFromSources) {
+// The .ALIASES of a prebuilt YQL module (build/conf/project_specific/yql_udf.conf) send
+// SRCS, PEERDIR and SUPPRESSIONS to the _YQL_PREBUILT_* macros, which append their arguments
+// to the _YQL_SOURCE_* variables its epilogue restores when no resource is used. The
+// configuration names the macro, so it runs from there; reports whether it did.
+func (d *ModuleData) yqlAliasExpanded(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, macro STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) bool {
+	name := platform.conf.moduleAlias(d.confModule, macro)
+
+	if name == macro || platform.conf.alias(name) == nil {
+		return false
+	}
+
+	expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: line}, false, env, d, onWarn, platform)
+
+	return true
+}
+
+// The values the aliases of a prebuilt YQL module set aside for its epilogue
+// (_YQL_PREBUILT_SRCS, _YQL_PREBUILT_PEERDIR and _YQL_PREBUILT_SUPPRESSIONS of
+// build/conf/project_specific/yql_udf.conf append to them).
+func yqlSourceWords(env Environment, variable ENV) []ANY {
+	return internAnys(strings.Fields(env.expand(env.string(variable))))
+}
+
+// _YQL_PREBUILT_EPILOGUE (build/conf/project_specific/yql_udf.conf): the resource prefix is
+// _YQL_PREBUILT_RESOURCE_PREFIX, which DEFAULTs to ${toupper:REALPRJNAME}_RESOURCE, and
+// _YQL_PREBUILT_RESOURCES assigns the _YQL_RESOURCE_* variables of the module from
+// ${Prefix}_*. Its body runs here, so the conditions of the configuration above the macro
+// choose the resource of the sanitizer or build type in use into _YQL_SELECTED_RESOURCE and
+// tell in _YQL_HAVE_PLATFORM_RESOURCE whether the platform has one, the pair
+// _YQL_PREBUILT_SELECT takes.
+func selectYqlPrebuiltResource(ctx *GenCtx, instance ModuleInstance, env Environment, d *ModuleData, onWarn func(Warn)) string {
+	modulePath := instance.Path.relString()
+	conf := instance.Platform.conf
+	prefix := env.expand(env.string(envYqlPrebuiltResourcePrefix))
+
+	if prefix == "" {
+		prefix = strings.ToUpper(env.expand(env.string(envREALPRJNAME))) + "_RESOURCE"
+	}
+
+	macro := conf.alias(strYqlPrebuiltResources)
+
+	if macro == nil {
+		throwFmt("%s: the configuration has no macro %s", modulePath, strYqlPrebuiltResources.string())
+	}
+
+	call := UnknownStmt{Name: internTokMaybeSTR(strYqlPrebuiltResources), Raw: strYqlPrebuiltResources, Args: []ANY{internStr(prefix).any()}}
+
+	conf.macroCalls(macro, call, env, &d.confMacroDepth, onWarn, modulePath, func(callee STR, args []ANY) {
+		stmts := appendMacroCallStmts(nil, callee, args, args, 0, func(format string, a ...any) {
+			throwFmt("%s: %s: "+format, append([]any{macro.file, callee.string()}, a...)...)
+		})
+
+		collectStmts(ctx, modulePath, instance.Kind, instance.Language, stmts, env, d, onWarn, instance.Platform)
+	})
+
+	if env.expand(env.string(envYqlHavePlatformResource)) != "yes" {
 		return ""
 	}
 
-	if !env.bool(envOS_LINUX) || !env.bool(envARCH_X86_64) || env.bool(envCppAnalysisMode) {
-		return ""
-	}
-
-	name := path.Base(modulePath)
-
-	if d.yqlUdfShared {
-		name = javaRealPrjName(modulePath, javaNameTwoDirs)
-	}
-
-	if len(d.moduleStmt.Args) > 0 {
-		name = d.moduleStmt.Args[0].string()
-	}
-
-	value := func(variant string) string {
-		resource := env.string(internEnv(strings.ToUpper(name) + "_RESOURCE_" + variant))
-
-		if resource == "None" {
-			return ""
-		}
-
-		return resource
-	}
-
-	var selected string
-
-	switch env.string(envSANITIZER_TYPE) {
-	case "":
-		selected = value("DEFAULT")
-
-		if env.string(envBUILD_TYPE) == "RELWITHDEBINFO" {
-			if resource := value("RELWITHDEBINFO"); resource != "" {
-				selected = resource
-			}
-		}
-	case "address":
-		selected = value("ASAN")
-	case "memory":
-		selected = value("MSAN")
-	case "thread":
-		selected = value("TSAN")
-	case "undefined":
-		selected = value("UBSAN")
-	}
-
-	return selected
+	return env.expand(env.string(envYqlSelectedResource))
 }
 
 func yqlPrebuiltOutput(instance ModuleInstance, d *ModuleData) VFS {

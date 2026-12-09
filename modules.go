@@ -287,8 +287,6 @@ type ModuleData struct {
 	macroCalls              []UnknownStmt
 	yqlPrebuiltResource     string
 	yqlPrebuiltAliases      bool
-	yqlSourceSrcs           []ANY
-	yqlSourcePeers          []ANY
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt
@@ -2777,9 +2775,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				continue
 			}
 
-			if d.yqlPrebuiltAliases {
-				d.yqlSourceSrcs = append(d.yqlSourceSrcs, expandStmtTokens(v.Sources, env)...)
-
+			if d.yqlPrebuiltAliases && d.yqlAliasExpanded(ctx, modulePath, kind, language, kwSRCS, expandStmtTokens(v.Sources, env), v.Line, env, onWarn, platform) {
 				continue
 			}
 
@@ -2878,9 +2874,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 		case *PeerdirStmt:
-			if d.yqlPrebuiltAliases {
-				d.yqlSourcePeers = append(d.yqlSourcePeers, expandStmtTokens(v.Paths, env)...)
-
+			if d.yqlPrebuiltAliases && d.yqlAliasExpanded(ctx, modulePath, kind, language, kwPEERDIR, expandStmtTokens(v.Paths, env), v.Line, env, onWarn, platform) {
 				continue
 			}
 
@@ -3396,6 +3390,16 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if d.skipModuleContentStmt(v.Name) {
+				continue
+			}
+
+			if v.Name == tokSuppressions {
+				if d.yqlPrebuiltAliases && d.yqlAliasExpanded(ctx, modulePath, kind, language, v.Raw, expandStmtTokens(v.Args, env), v.Line, env, onWarn, platform) {
+					continue
+				}
+
+				suppressionStmts(ctx, modulePath, kind, language, expandStmtTokens(v.Args, env), env, d, onWarn, platform)
+
 				continue
 			}
 
@@ -7507,4 +7511,30 @@ func (ctx *GenCtx) scopeOnlyVariables(modulePath string, s Stmt, onWarn func(War
 			}
 		}
 	}
+}
+
+// SUPPRESSIONS (build/plugins/suppressions.py): under a sanitizer whose runtime reads
+// suppressions the listed files become GLOBAL sources of the module, and a name other than
+// the four the sanitizers know is a configuration error.
+func suppressionStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, args []ANY, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
+	switch env.string(envSANITIZER_TYPE) {
+	case "leak", "address", "thread", "undefined":
+	default:
+		return
+	}
+
+	for _, arg := range args {
+		switch path.Base(arg.string()) {
+		case "asan.supp", "tsan.supp", "lsan.supp", "ubsan.supp":
+		default:
+			onWarn(Warn{
+				Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath),
+				Error: "Invalid suppression filename: " + arg.string() + " (any of the following is expected: ('asan.supp', 'tsan.supp', 'lsan.supp', 'ubsan.supp'))",
+			})
+
+			return
+		}
+	}
+
+	collectStmts(ctx, modulePath, kind, language, []Stmt{&GlobalSrcsStmt{Sources: args}}, env, d, onWarn, platform)
 }
