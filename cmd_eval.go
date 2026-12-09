@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,10 @@ type CmdOutput struct {
 	noRel    bool
 	toBinDir bool
 	addIncl  bool
+	main     bool
+	// A temporary output (modifier tmp, IsTmp): an output of the node that
+	// TModuleBuilder does not add to the module sources.
+	tmp bool
 }
 
 type CmdTool struct {
@@ -87,6 +92,13 @@ type CmdEval struct {
 	syntactic int
 	kv        KV
 	kvExts    []KVExt
+	// The macro has deep replacements, so the inliner of ymake parses its argument values
+	// as command syntax.
+	inline bool
+	// Words a variable took from the files its value declares as text inputs (the late
+	// glob of DECLARE_IN_DIRS): ymake does not parse such an input (an IsGlob input of
+	// TActionInputResolver::Resolve).
+	textWords map[ANY]bool
 }
 
 func (ctx *GenCtx) takeCmdEval() *CmdEval {
@@ -227,6 +239,22 @@ func (e *EmitContext) cmdVars() *EnvStore {
 }
 
 func (e *EmitContext) cmdTool(name ARG) (NodeRef, VFS) {
+	// A tool may be named with a root prefix (TOOL ${ARCADIA_BUILD_ROOT}/dir): the module
+	// is that directory (collectRunProgramAuxTools does the same for the TOOL keyword).
+	if text := name.string(); vfsHasPrefix(text) {
+		name = internArg(filepath.Clean(intern(text).relString()))
+	}
+
+	// A command a makefile calls (RUN_PROGRAM ...) takes its tools as tool dependencies of
+	// the module in the graph of its own platform (ToolDep): the tool's makefile is
+	// configured there too, its configure errors included, and a library is "No suitable
+	// TOOL module" (foreignToolResult reports it).
+	if e.foreignCmdTools {
+		if res := e.foreignToolResult(name); res.LDPath != nil {
+			return res.LDRef, *res.LDPath
+		}
+	}
+
 	return e.tool(name)
 }
 
@@ -528,7 +556,23 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	if values, ok := ev.local(t.name); ok {
 		ev.syntactic++
 
-		return append(out, values...)
+		if !ev.inline || len(values) == 0 {
+			return append(out, values...)
+		}
+
+		// TCommands::TInliner (devtools/ymake/command_store.cpp) parses the values of a
+		// macro argument joined (GetAll) as command syntax.
+		var buf []byte
+
+		for i, value := range values {
+			if i > 0 {
+				buf = append(buf, ' ')
+			}
+
+			buf = appendANYText(buf, value)
+		}
+
+		return ev.renderDeepArg(internBytes(buf).any(), out)
 	}
 
 	if cmdCompilerFlagVar(t.env) {
@@ -585,11 +629,60 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 	ev.expanding = append(ev.expanding, id)
 
-	for _, arg := range fragment.script[0] {
-		out = ev.renderArg(arg, out)
+	var declared map[string]bool
+
+	if ranges := ev.vars.s.textInputs[id]; len(ranges) > 0 {
+		text := value.string()
+		declared = map[string]bool{}
+
+		for _, r := range ranges {
+			for word := range strings.FieldsSeq(text[min(r.Start, len(text)):min(r.End, len(text))]) {
+				declared[word] = true
+			}
+		}
+	}
+
+	if declared == nil {
+		for _, arg := range fragment.script[0] {
+			out = ev.renderArg(arg, out)
+		}
+	} else {
+		// The declared files are glob matches, taken as they are (a '$' in a file name
+		// stays); the rest of the value is command syntax.
+		if ev.textWords == nil {
+			ev.textWords = map[ANY]bool{}
+		}
+
+		for word := range strings.FieldsSeq(value.string()) {
+			if declared[word] {
+				w := pathAny(internStr(word))
+
+				ev.textWords[w] = true
+				out = append(out, w)
+
+				continue
+			}
+
+			for _, command := range ev.ctx.cmdFragment(internStr(word)).script {
+				for _, arg := range command {
+					out = ev.renderArg(arg, out)
+				}
+			}
+		}
 	}
 
 	ev.expanding = ev.expanding[:len(ev.expanding)-1]
+
+	return out
+}
+
+// An argument value with a deep replacement, rendered as the command syntax it is.
+func (ev *CmdEval) renderDeepArg(value ANY, out []ANY) []ANY {
+	for _, command := range parseCmdTemplate(value.string()).script {
+		for _, arg := range command {
+			out = ev.renderArg(arg, out)
+		}
+	}
 
 	return out
 }
@@ -689,12 +782,18 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		for j, w := range words {
 			path := ev.inputPath(w)
 
-			ev.addInput(CmdInput{path: path, text: text})
+			ev.addInput(CmdInput{path: path, text: text || ev.textWords[w]})
 			words[j] = path.any()
 		}
-	case cmdFnOutput:
+	case cmdFnOutput, cmdFnTmp:
 		for j, w := range words {
-			words[j] = ev.addOutput(w).any()
+			path := ev.addOutput(w)
+
+			if mod.fn == cmdFnTmp {
+				ev.outputs[slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })].tmp = true
+			}
+
+			words[j] = path.any()
 		}
 	case cmdFnTool:
 		for j, w := range words {
@@ -706,7 +805,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 			words[j] = binary.any()
 		}
-	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl:
+	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl, cmdFnMain:
 		for j, w := range words {
 			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
 
@@ -725,6 +824,10 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				o.noRel = true
 			case cmdFnAddToIncl:
 				o.addIncl = true
+			case cmdFnMain:
+				// EMF_Main (devtools/ymake/macro.h): the first main output names the node
+				// (FindMainElemOrDefault, devtools/ymake/model/action_graph.cpp).
+				o.main = true
 			default:
 				o.toBinDir = true
 			}
@@ -776,6 +879,10 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				words[j] = internAny(s + ext)
 			}
 		}
+	case cmdFnComma:
+		// TComma (devtools/ymake/commands/mods/internal.cpp): the value is a comma,
+		// whatever the argument.
+		out = append(out[:mark], internStr(",").any())
 	case cmdFnCutPath:
 		for j, w := range words {
 			s := w.string()
@@ -1265,9 +1372,11 @@ func (ev *CmdEval) setEnv(def string) {
 
 	def, _ = breakQuotedExec(def, `", "`, false, 0)
 
-	name, value, ok := strings.Cut(def, "=")
+	// TJsonCmdAcceptor (devtools/ymake/json_subst.cpp) splits NAME=VALUE once; a definition
+	// without '=' names a variable with an empty value, an empty name ends the list.
+	name, value, _ := strings.Cut(def, "=")
 
-	if !ok || name == "" {
+	if name == "" {
 		ev.envDone = true
 
 		return
@@ -1588,8 +1697,14 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 
 	outputs := na.vfs.alloc(len(ev.outputs) + 1)[:0]
 
-	if target != 0 {
-		outputs = append(outputs, target)
+	first := target
+
+	if k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.main }); first == 0 && k >= 0 {
+		first = ev.outputs[k].path
+	}
+
+	if first != 0 {
+		outputs = append(outputs, first)
 	}
 
 	for _, output := range ev.outputs {
@@ -1597,7 +1712,7 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 			ev.unsupported("an output that is added to the module sources")
 		}
 
-		if output.path != target {
+		if output.path != first {
 			outputs = append(outputs, output.path)
 		}
 	}

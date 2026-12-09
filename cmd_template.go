@@ -311,7 +311,8 @@ func (p *CmdParser) callAhead() bool {
 
 		switch {
 		case kind == cmdTokEnd || kind == cmdTokCmdSep:
-			return false
+			// A macro call must be closed in the command syntax of ymake.
+			p.fail("unterminated macro call")
 		case kind == cmdTokLParen:
 			if previous != cmdTokVariable {
 				return false
