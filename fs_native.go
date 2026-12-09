@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -85,6 +86,51 @@ func (b *DirBackend) pathExists(rel string) bool {
 	}
 
 	return err == nil
+}
+
+// TFsPath::RealLocation (util/folder/path.cpp): the real path of an existing file, or the
+// real path of its existing directory with the name appended.
+func (b *DirBackend) realLocation(rel string) (string, bool) {
+	root, err := filepath.EvalSymlinks(b.fs.srcRoot)
+
+	if err != nil {
+		return "", false
+	}
+
+	path := filepath.Join(b.fs.srcRoot, rel)
+
+	var real string
+
+	if _, err := os.Stat(path); err == nil {
+		real, err = filepath.EvalSymlinks(path)
+
+		if err != nil {
+			return "", false
+		}
+	} else if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return "", false
+		}
+
+		real = filepath.Join(dir, filepath.Base(path))
+	} else {
+		return "", false
+	}
+
+	out, err := filepath.Rel(root, real)
+
+	// A link out of the source root is a mount of another tree under it (the symlink farm
+	// the e2e suite of ay builds instead of the private overlay ya runs in); ymake sees no
+	// such link, so the path is kept as it is named.
+	if err != nil || out == ".." || strings.HasPrefix(out, "../") {
+		out = rel
+	}
+
+	if out == "." {
+		out = ""
+	}
+
+	return filepath.ToSlash(out), true
 }
 
 func (b *DirBackend) isLink(rel string) bool {

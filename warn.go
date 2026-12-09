@@ -24,6 +24,7 @@ var warnKindStr = [...]string{
 	WarnBadSrc:            "bad-src",
 	WarnUnknownLocation:   "unknown-location",
 	WarnSyntax:            "syntax",
+	WarnUserTarget:        "warning",
 }
 
 const (
@@ -62,6 +63,8 @@ const (
 	WarnUnknownLocation
 
 	WarnSyntax
+
+	WarnUserTarget
 )
 
 type Warn struct {

@@ -385,21 +385,31 @@ type genPass struct {
 	excluded map[VFS]bool
 }
 
-func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
+func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, emitter *StreamingEmitter, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, pass genPass) *GenCtx {
 	ctx := newGenCtx(fs, parsers, hostP, targetP, emitter, onWarn, tests, keepGoing)
 
 	ctx.loops, ctx.excluded = pass.loops, pass.excluded
 	emitter.stripIdleBuildResults = tests != nil && tests.stripIdle
 
-	discovered := make([]DiscoveredTargets, len(targets))
-	all := make([]DiscoveredModule, 0, len(targets))
+	discovered := make([]DiscoveredTargets, 0, len(targets.StartDirs))
+	all := make([]DiscoveredModule, 0, len(targets.StartDirs))
 
-	for i, t := range targets {
-		discovered[i] = discoverRecursedTargets(ctx, source(cleanDir(t)))
+	// A start directory without a makefile is a directory node of no project
+	// (StaticConfigureGraph, devtools/ymake/main.cpp): it configures nothing.
+	for _, t := range targets.StartDirs {
+		dir := source(cleanDir(t))
 
-		if discovered[i].Root.Declaration != nil {
-			all = append(all, discovered[i].Root)
+		if !fs.isFileID(dir.rel(), strYaMake) {
+			continue
 		}
+
+		found := discoverRecursedTargets(ctx, dir)
+
+		if found.Root.Declaration != nil {
+			all = append(all, found.Root)
+		}
+
+		discovered = append(discovered, found)
 	}
 
 	for _, targets := range discovered {
@@ -408,10 +418,10 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []
 
 	ctx.roots = make(map[ModuleInstance]bool, len(all))
 	ctx.rootPaths = make(map[VFS]bool, len(all))
-	ctx.targetDirs = make(map[STR]bool, len(targets))
+	ctx.targetDirs = make(map[STR]bool, len(targets.StartDirs))
 	ctx.rootDemand = rootDemand
 
-	for _, t := range targets {
+	for _, t := range targets.StartDirs {
 		ctx.targetDirs[internStr(cleanDir(t))] = true
 	}
 
@@ -448,6 +458,7 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets []
 
 	ctx.emitDiscoveredModuleTests(suites)
 	ctx.scannerTarget.fixer.finish(ctx.emit)
+	ctx.initUserTargets(targets.Targets)
 
 	if ctx.buckets.h1Mismatches > 0 {
 		onWarn(Warn{
@@ -1168,7 +1179,7 @@ func discoverRecursedTargets(ctx *GenCtx, targetDir VFS) DiscoveredTargets {
 	return targets
 }
 
-func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
+func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onWarn func(Warn), tests *TestOpts, keepGoing bool, rootDemand ModuleDemand, addModulesToResults, stripPackagesFromResults bool) *Graph {
 	newEmitter := func() *StreamingEmitter {
 		emitter := newStreamingEmitter(nil)
 

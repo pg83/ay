@@ -162,6 +162,26 @@ func (b *ArchiveBackend) pathExists(rel string) bool {
 	return b.lookupRel(rel) >= 0
 }
 
+// The archive keeps the tree of a revision, whose paths are canonical; a target that names
+// no entry is taken in its existing directory, as TFsPath::RealLocation takes it.
+func (b *ArchiveBackend) realLocation(rel string) (string, bool) {
+	if rel == "" || b.pathExists(rel) {
+		return rel, true
+	}
+
+	dir := ""
+
+	if slash := strings.LastIndexByte(rel, '/'); slash >= 0 {
+		dir = rel[:slash]
+	}
+
+	if dir == "" || b.pathExists(dir) {
+		return rel, true
+	}
+
+	return "", false
+}
+
 func (b *ArchiveBackend) isLink(rel string) bool {
 	i := b.lookupRel(rel)
 

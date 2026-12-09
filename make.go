@@ -49,6 +49,7 @@ type MakeFlags struct {
 	addModulesToResults      bool
 	stripPackagesFromResults bool
 	srcRoot                  string
+	srcRootGiven             bool
 	bldRoot                  string
 	outRoot                  string
 	installRoot              string
@@ -157,7 +158,7 @@ func warnHandler(keepGoing, verbose bool, errs *ConfigureErrors, emit func(line 
 			throwFmt("%s: %s", w.Kind, w.text())
 		}
 
-		if !(fatalable || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc || w.Kind == WarnUnknownLocation || verbose) {
+		if !(fatalable || w.Kind == WarnUserTarget || w.Kind == WarnMissingAddincl || w.Kind == WarnPlugin || w.Kind == WarnTestDependency || w.Kind == WarnBadSrc || w.Kind == WarnUnknownLocation || verbose) {
 			return
 		}
 
@@ -184,6 +185,13 @@ func cmdMake(g GlobalFlags, args []string) int {
 	}
 
 	fs := newFS(mf.srcRoot)
+	base := mf.srcRoot
+
+	if !mf.srcRootGiven {
+		base = throw2(os.Getwd())
+	}
+
+	targets := resolveMakeTargets(fs, mf.srcRoot, base, mf.targets)
 
 	if mf.noTreeIndex {
 		mf.treeIndex = ""
@@ -223,7 +231,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 	})
 
 	if mf.outputs.context != "" {
-		g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+		g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 		events.sync()
 		writeGenerationOutputs(mf.outputs, g, !mf.sandboxing, errs, g.makeFiles)
@@ -233,12 +241,12 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	if mf.threads == 0 {
 		if mf.dumpGraph {
-			g := genDumpGraphWithResources(fs, parsers, mf.targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
+			g := genDumpGraphWithResources(fs, parsers, targets, hostP, targetP, onWarn, tests, mf.keepGoing, demandSelf, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 			events.sync()
 			writeGraph(g, !mf.sandboxing)
 		} else {
-			genStream(fs, parsers, mf.targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+			genStream(fs, parsers, targets, hostP, targetP, func(*Node, InputChunks, *DenseMap[STR, NodeRef]) {}, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 			events.sync()
 		}
 
@@ -254,7 +262,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 
 	ex.startGarbageCollector()
 
-	results := genStream(fs, parsers, mf.targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
+	results := genStream(fs, parsers, targets, hostP, targetP, ex.onNode, onWarn, tests, mf.keepGoing, mf.addModulesToResults, mf.stripPackagesFromResults)
 
 	ex.run(results)
 
@@ -418,7 +426,7 @@ func yaToolchainFlags(flags map[string]string, tc *Toolchain, tcFlags map[string
 	flags["YA"] = "yes"
 }
 
-func genStream(fs *Tree, parsers *IncludeParserManager, targets []string, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
+func genStream(fs *Tree, parsers *IncludeParserManager, targets MakeTargets, hostP, targetP *Platform, onNode func(*Node, InputChunks, *DenseMap[STR, NodeRef]), onWarn func(Warn), tests *TestOpts, keepGoing, addModulesToResults, stripPackagesFromResults bool) []NodeRef {
 	emitter := newStreamingEmitter(onNode)
 
 	emitter.addModulesToResults = addModulesToResults
@@ -492,6 +500,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.bldRoot = opt.OptArg
 		case opt.Name == "source-root":
 			mf.srcRoot = opt.OptArg
+			mf.srcRootGiven = true
 		case opt.Name == "cmd-prefix":
 			mf.cmdPrefixes = append(mf.cmdPrefixes, parseCmdPrefix(opt.OptArg))
 		case opt.Char == 'D' || opt.Name == "define":
@@ -625,7 +634,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 		cwd := throw2(os.Getwd())
 
 		if rel, err := filepath.Rel(mf.srcRoot, cwd); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			mf.targets = []string{rel}
+			mf.targets = []string{cwd}
 		}
 	}
 

@@ -5,6 +5,8 @@ type Backend interface {
 	readDir(dir STR, rel string) DirView
 	pathExists(rel string) bool
 	isLink(rel string) bool
+	// TFsPath::RealLocation of a source-root relative path, relative to the source root.
+	realLocation(rel string) (string, bool)
 	confRoot() string
 	testPathReadError(rel string) error
 	hasIDs() bool
