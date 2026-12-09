@@ -181,113 +181,69 @@ func (e *EmitContext) docsLibrary(out VFS, generated []VFS, internal bool) NodeR
 	return e.docsNode(cmds, inputs, inputs, []VFS{out}, generated, false, true, envVarsVCS, usesPython3)
 }
 
+// The .CMD of DOCSBOOK and DOCSLIB (build/conf/docs.conf), $_DOCS_YFM_CMD and the manifest
+// steps of the book, rendered from the configuration by the command engine with $TARGET and
+// $PEERS of the module. What the configuration leaves to its macros is set the way they
+// set it: PROCESS_DOCS (build/plugins/docs.py) puts the template variables of DOCS_VARS in
+// $_DOCS_VARS_FLAG as --vars and a JSON string of their JSON object, and
+// _DOCS_YFM_USE_PLANTUML, active in DOCSLIB, adds $_DOCS_PLANTUML_ENV to $_DOCS_ENV, the
+// plantuml tool to $_DOCS_EXTRA_TOOLS and the font configuration to the peers.
 func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
-	docs := e.d.docs
-	module := e.instance.Path.relString()
-	bindir := build(module).string()
-	extractArgs := []string{"--dest-dir", bindir + "/__s"}
-
-	for _, peer := range peers {
-		extractArgs = append(extractArgs, peer.relString())
-	}
-
-	var toolRef NodeRef
-	var toolPath VFS
+	ctx, instance, d := e.ctx, e.instance, e.d
+	docs := d.docs
+	env := Environment{s: &e.frame.ifEnv}
 
 	if docs.plantuml && !book {
 		fontModule := "contrib/java/openjdk-fontconfig"
 
-		if peerYaMakeExists(e.ctx.fs, source(fontModule)) {
-			res := e.genPeerModule(ModuleInstance{Path: source(fontModule), Kind: KindLib, Platform: e.instance.Platform})
+		if peerYaMakeExists(ctx.fs, source(fontModule)) {
+			res := e.genPeerModule(ModuleInstance{Path: source(fontModule), Kind: KindLib, Platform: instance.Platform})
 
 			if res.LDPath != nil {
 				peers = append(peers, *res.LDPath)
-				extractArgs = append(extractArgs, res.LDPath.relString())
 			}
 		}
 
-		toolModule := "contrib/tools/plantuml"
-
-		if peerYaMakeExists(e.ctx.fs, source(toolModule)) {
-			toolRef, toolPath = e.tool(internArg(toolModule))
-			e.ctx.scannerForPlatform(e.ctx.host).codegen.use(toolPath)
-		}
+		env.appendANYs(internEnv("_DOCS_ENV"), []ANY{internStr("$_DOCS_PLANTUML_ENV").any()})
+		env.appendANYs(internEnv("_DOCS_EXTRA_TOOLS"), []ANY{internStr(`${hide;tool:"contrib/tools/plantuml"}`).any()})
 	}
-
-	extract := e.pythonScriptCmd("extract_docs.py", extractArgs...)
-
-	extract.Cwd = bld.cwd()
-
-	args := []string{"$(B)/resources/YFM_TOOL/yfm-docs", "--ignore-ya-make", "--input", bindir + "/__s", "--output", bindir + "/__docsbuild"}
 
 	if docs.varsJSON != "" {
-		args = append(args, "--vars", docs.varsJSON)
+		env.setString(internEnv("_DOCS_VARS_FLAG"), "--vars "+string(appendPyJSONString(nil, docs.varsJSON)))
 	}
 
-	if book {
-		args = append(args, "-f", "html", "--no-template")
-	} else {
-		args = append(args, "-f", "md", "--add-map-file", "--build-manifest", "--crawler-manifest")
+	text := instance.Platform.conf.moduleCommand(d.confModule)
+
+	if text == "" {
+		throwFmt("gen: %s: module %s has no .CMD", instance.Path.relString(), d.moduleStmt.Name.string())
 	}
 
-	config := resolveSourceOrGeneratedVFS(e.ctx, e.instance, docs.config, e.d.srcDirs)
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
 
-	args = append(args, "-j2", "--no-strict", "--allow-html", "--allow-custom-resources", "-e", "unarchive-includer", "-q", "--config", config.string())
+	defer func() {
+		ev.bindings = arena
+		ev.locals = nil
 
-	render := e.pythonScriptCmd("stdout2stderr.py", args...)
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
 
-	render.Cwd = bld.cwd()
+	ev.start(ctx, e, d.moduleStmt.Name.str())
 
-	env := envVarsVCS
-	resources := append([]STR{}, usesPython3...)
+	targets := [1]ANY{out.any()}
+	peerArgs := make([]ANY, len(peers))
 
-	resources = append(resources, strYfmTool)
-
-	if docs.plantuml && !book {
-		env = e.ctx.na.envList(
-			envVarsVCS[0],
-			EnvVar{Name: envJavaPath, Value: strBResourcesJdk21BinJava.any()},
-			EnvVar{Name: envLang, Value: strEnUsUtf8.any()},
-			EnvVar{Name: envLcAll, Value: strCUtf8.any()},
-			EnvVar{Name: envPlantumlPath, Value: strContribToolsPlantumlPlantumlRunCpJar.any()},
-			EnvVar{Name: envJavaOptions, Value: strDsunAwtFontconfigContribJavaOpenjdkFontconfigFontconfigPropertiesDjavaAwtHeadlessTrue.any()},
-		)
-
-		render.Env = env
-		resources = append(resources, strJdk21)
+	for i, peer := range peers {
+		peerArgs[i] = peer.any()
 	}
 
-	cmds := []Cmd{extract, render, e.pythonScriptCmd("tar_sources.py", "--output", out.string(), "--input", bindir+"/__docsbuild")}
-	inputs := scriptInputs("extract_docs.py", "process_command_files.py", "stdout2stderr.py")
+	ev.peers = peers
+	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}, {name: strPeers, values: peerArgs, bound: true}}
+	ev.render(ctx.cmdFragment(internStr(text)).script)
 
-	inputs = append(inputs, config, buildScriptsTarSourcesPy)
-	inputs = append(inputs, peers...)
+	node, _ := ev.node(e, out)
 
-	buildFrom := append([]VFS(nil), inputs...)
+	node.Module = true
 
-	if toolPath != 0 {
-		inputs = append(inputs, toolPath)
-	}
-
-	outputs := []VFS{out}
-
-	if book {
-		pre := build(module, "/preprocessed.tar.gz")
-		manifest := build(module, "/docs.manifest")
-		link := e.pythonScriptCmd("fs_tools.py", "link_or_copy", "_preprocessed.tar.gz", pre.string())
-
-		link.Cwd = build(module).cwd()
-		cmds = append(cmds, link, e.pythonScriptCmd("docs_manifest.py", "--output", manifest.string(), "html="+baseName(out.relString()), "preprocessed=preprocessed.tar.gz"))
-		inputs = append(inputs, scriptInputs("fs_tools.py", "docs_manifest.py")...)
-		buildFrom = append(buildFrom, scriptInputs("fs_tools.py", "docs_manifest.py")...)
-		outputs = append(outputs, pre, manifest)
-	}
-
-	var foreign []NodeRef
-
-	if toolRef != 0 {
-		foreign = append(foreign, toolRef)
-	}
-
-	return e.docsNode(cmds, inputs, buildFrom, outputs, peers, true, true, env, resources, foreign...)
+	return e.emitLazyModuleNode(node, peers)
 }
