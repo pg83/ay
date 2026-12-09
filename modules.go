@@ -3965,6 +3965,17 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			return true
 		}
 
+		if v.Raw == strAiReference {
+			// unit.ondata_files of the plugin: a DATA_FILES call with the witnesses.
+			if data := aiReferenceData(fs, pluginArgLiterals(v.Args), func(msg string) {
+				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: msg})
+			}); len(data) > 0 {
+				d.macroCalls = append(d.macroCalls, UnknownStmt{Name: tokDataFiles, Raw: kwDATA_FILES, Args: internAnys(data), Line: v.Line})
+			}
+
+			return true
+		}
+
 		if v.Raw == strYaToolsConfPlugin {
 			// YA_TOOLS_CONF of build/ymake.core.conf calls the plugin with the directory and
 			// the selected tools; an exception of the plugin skips it with the message of
@@ -4019,10 +4030,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		case strCheckContribCredits:
 			if contribCreditsMissing(modulePath, pluginArgLiterals(v.Args), env) {
 				msg = "License texts not found. See https://st.yandex-team.ru/DTCC-324"
-			}
-		case strAiReference:
-			for _, missing := range aiReferenceMissing(fs, pluginArgLiterals(v.Args)) {
-				report("AI_REFERENCE: " + missing + " does not exist in Arcadia")
 			}
 		}
 

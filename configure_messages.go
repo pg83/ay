@@ -1366,16 +1366,93 @@ func contribCreditsMissing(modulePath string, args []string, env Environment) bo
 	return false
 }
 
-func aiReferenceMissing(fs *Tree, args []string) []string {
-	var missing []string
+// AI_REFERENCE of build/internal/plugins/ai_artifacts.py: every referenced path must exist
+// (os.path.exists, through links) and is published as DATA_FILES by one witness file, the
+// path itself for a file, and for a directory the first ya.make or a.yaml os.walk meets
+// below it, else the least name of the first directory with files.
+func aiReferenceData(fs *Tree, args []string, report func(string)) []string {
+	var data []string
 
 	for _, arg := range args {
-		if present, _ := fs.exists(srcRootRel, path.Clean(arg)); strings.HasPrefix(arg, "/") || !present {
-			missing = append(missing, arg)
+		rel := path.Clean(arg)
+
+		present, isDir := false, false
+
+		if !strings.HasPrefix(arg, "/") && !pathEscapesRoot(rel) {
+			present, isDir = fs.backend.statPath(rel)
+		}
+
+		if !present {
+			report("AI_REFERENCE: " + arg + " does not exist in Arcadia")
+
+			continue
+		}
+
+		if !isDir {
+			data = append(data, arg)
+
+			continue
+		}
+
+		if witness := aiReferenceWitness(fs, rel); witness != "" {
+			data = append(data, strings.TrimSuffix(arg, "/")+"/"+witness)
 		}
 	}
 
-	return missing
+	return data
+}
+
+var aiReferencePreferredWitness = [...]string{"ya.make", "a.yaml"}
+
+// _witness of the plugin: os.walk top-down over sorted directory names, not into linked
+// directories.
+func aiReferenceWitness(fs *Tree, top string) string {
+	fallback := ""
+
+	var walk func(dir, sub string) string
+
+	walk = func(dir, sub string) string {
+		var files []string
+		var dirs []osDirEntry
+
+		for _, e := range fs.backend.scanDir(dir) {
+			if e.isDir {
+				dirs = append(dirs, e)
+			} else {
+				files = append(files, e.name)
+			}
+		}
+
+		for _, name := range aiReferencePreferredWitness {
+			if slices.Contains(files, name) {
+				return joinRel(sub, name)
+			}
+		}
+
+		if fallback == "" && len(files) > 0 {
+			fallback = joinRel(sub, slices.Min(files))
+		}
+
+		slices.SortFunc(dirs, func(a, b osDirEntry) int { return strings.Compare(a.name, b.name) })
+
+		for _, d := range dirs {
+			if d.link {
+				continue
+			}
+
+			if found := walk(dir+"/"+d.name, joinRel(sub, d.name)); found != "" {
+				return found
+			}
+		}
+
+		return ""
+	}
+
+	if found := walk(top, ""); found != "" {
+		return found
+	}
+
+	return fallback
 }
 
 func clangWarningsErrors(args []ANY) []string {
