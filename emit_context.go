@@ -43,6 +43,7 @@ type EmitContext struct {
 	ccPending          []CCPending
 	filePending        []func()
 	srcsClosed         bool
+	cmdTools           map[ARG]CmdTool
 	foreignCmdTools    bool
 	refs               []NodeRef
 	outs               []VFS

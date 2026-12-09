@@ -248,11 +248,28 @@ func (e *EmitContext) cmdTool(name ARG) (NodeRef, VFS) {
 	// A command a makefile calls (RUN_PROGRAM ...) takes its tools as tool dependencies of
 	// the module in the graph of its own platform (ToolDep): the tool's makefile is
 	// configured there too, its configure errors included, and a library is "No suitable
-	// TOOL module" (foreignToolResult reports it).
+	// TOOL module" (foreignToolResult reports it). One module calls the same tool from
+	// many commands, so the answer is kept for it.
 	if e.foreignCmdTools {
-		if res := e.foreignToolResult(name); res.LDPath != nil {
-			return res.LDRef, *res.LDPath
+		if tool, done := e.cmdTools[name]; done {
+			return tool.ref, tool.binary
 		}
+
+		tool := CmdTool{}
+
+		if res := e.foreignToolResult(name); res.LDPath != nil {
+			tool = CmdTool{ref: res.LDRef, binary: *res.LDPath}
+		} else {
+			tool.ref, tool.binary = e.tool(name)
+		}
+
+		if e.cmdTools == nil {
+			e.cmdTools = map[ARG]CmdTool{}
+		}
+
+		e.cmdTools[name] = tool
+
+		return tool.ref, tool.binary
 	}
 
 	return e.tool(name)
