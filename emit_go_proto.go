@@ -74,7 +74,16 @@ func (e *EmitContext) goProtoNamespace() string {
 	return ""
 }
 
-func (e *EmitContext) emitGoProtoCmd(protoRel STR, goOpts *string, plugins []GoProtoOpt, outs []VFS, seq int) {
+// GO_PROTO_V2 (GO_PROTO_USE_V2(), build/conf/proto.conf) makes GO_PROTO_OPTS of
+// build/conf/go.conf run protoc-gen-go of google.golang.org/protobuf without --go_opt and, for
+// GRPC(), protoc-gen-go-grpc ($GO_PROTO_GRPC_OPTS_V2); the wrapper checks the _grpc.pb.go
+// output ($_GO_PROTO_CHECK_OUTPUT) either way.
+type goProtoV2 struct {
+	check VFS
+	grpc  bool
+}
+
+func (e *EmitContext) emitGoProtoCmd(protoRel STR, goOpts *string, plugins []GoProtoOpt, outs []VFS, seq int, v2 *goProtoV2) {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	na := ctx.na
 	protocRef, protoc := e.tool(argContribToolsProtoc)
@@ -91,7 +100,29 @@ func (e *EmitContext) emitGoProtoCmd(protoRel STR, goOpts *string, plugins []GoP
 	args = append(args, argIB2.any(), argISContribLibsProtobufSrc.any())
 	args = append(args, d.protocFlags...)
 
-	if goOpts != nil {
+	if v2 != nil {
+		ref, gen := e.tool(argVendorProtocGenGoV2)
+
+		tools = append(tools, ref)
+		toolPaths = append(toolPaths, gen)
+
+		args = append(args,
+			internV("--plugin=protoc-gen-go=", gen.prefix(), gen.relString()).any(),
+			internV("--go_out=$(B)/", ns).any(),
+		)
+
+		if v2.grpc {
+			ref, gen := e.tool(argVendorProtocGenGoGrpcV2)
+
+			tools = append(tools, ref)
+			toolPaths = append(toolPaths, gen)
+
+			args = append(args,
+				internV("--plugin=protoc-gen-go-grpc=", gen.prefix(), gen.relString()).any(),
+				internV("--go-grpc_out=$(B)/", ns).any(),
+			)
+		}
+	} else if goOpts != nil {
 		ref, gen := e.tool(argVendorProtocGenGo)
 
 		tools = append(tools, ref)
@@ -130,10 +161,16 @@ func (e *EmitContext) emitGoProtoCmd(protoRel STR, goOpts *string, plugins []GoP
 		}
 	}
 
+	head := na.anyList(internV("./", ns).any(), strProto.any(), protoRel.any(), arg2.any(), protoc.any())
+
+	if v2 != nil {
+		head = na.anyList(internV("./", ns).any(), strCheck.any(), v2.check.any(), strProto.any(), protoRel.any(), arg2.any(), protoc.any())
+	}
+
 	cmd := na.chunkList(
 		na.anyList(d.tc.Python3),
 		goProtoHead,
-		na.anyList(internV("./", ns).any(), strProto.any(), protoRel.any(), arg2.any(), protoc.any()),
+		head,
 		na.anyList(args...),
 	)
 
@@ -189,13 +226,21 @@ func (e *EmitContext) emitGoProtoSource(meta SrcMeta) {
 	env := Environment{s: &e.frame.ifEnv}
 	goOpts := env.expand(env.string(envGoProtoGenPlugins))
 
+	var v2 *goProtoV2
+
+	if value := env.string(envGoProtoV2); value == "yes" || value == "on" {
+		check := build(dir, "/", base, "_grpc.pb.go")
+		v2 = &goProtoV2{check: check, grpc: d.grpc}
+		outs = []VFS{check, outs[0]}
+	}
+
 	for _, opt := range d.goProtoOpts {
 		if opt.plugin != "" {
 			outs = append(outs, build(dir, "/", base, opt.ext))
 		}
 	}
 
-	e.emitGoProtoCmd(protoRel, &goOpts, d.goProtoOpts, outs, math.MaxInt)
+	e.emitGoProtoCmd(protoRel, &goOpts, d.goProtoOpts, outs, math.MaxInt, v2)
 }
 
 type GoProtoOpt struct {

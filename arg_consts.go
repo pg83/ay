@@ -291,6 +291,8 @@ var (
 	argVcsVcsJson                                           = internArg("$(B)/vcs.json")
 	argVendorGithubComPseudomutoProtocGenDocCmdProtocGenDoc = internArg("vendor/github.com/pseudomuto/protoc-gen-doc/cmd/protoc-gen-doc")
 	argVendorProtocGenGo                                    = internArg("vendor/github.com/golang/protobuf/protoc-gen-go")
+	argVendorProtocGenGoV2                                  = internArg("vendor/google.golang.org/protobuf/cmd/protoc-gen-go")
+	argVendorProtocGenGoGrpcV2                              = internArg("vendor/google.golang.org/grpc/cmd/protoc-gen-go-grpc")
 	argVerbose                                              = internArg("--verbose")
 	argVerifyResults                                        = internArg("--verify-results")
 	argVisitor                                              = internArg("-visitor")

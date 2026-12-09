@@ -794,6 +794,7 @@ var (
 	strPropagateTimeoutInfo                                                                  = internStr("--propagate-timeout-info")
 	strProperties                                                                            = internStr("--properties")
 	strProto                                                                                 = internStr("--proto")
+	strCheck                                                                                 = internStr("--check")
 	strProto2                                                                                = internStr("proto")
 	strProtoFile                                                                             = internStr("--proto-file")
 	strProtoInclude                                                                          = internStr("_PROTO__INCLUDE")

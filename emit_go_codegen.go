@@ -230,7 +230,7 @@ func (e *EmitContext) emitGoCodegenStmt(st GoCodegenStmt) {
 			outs = append(outs, build(instance.Path.relString(), "/", name))
 		}
 
-		e.emitGoProtoCmd(protoRel, nil, st.plugins, outs, st.seq)
+		e.emitGoProtoCmd(protoRel, nil, st.plugins, outs, st.seq, nil)
 
 		return
 	}
