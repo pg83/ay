@@ -2172,7 +2172,30 @@ func scAddInclArgument(args []ANY, start int) (path, scope ANY, end int, ok bool
 	return 0, 0, start, false
 }
 
+// LOCAL is the default scope of ADDINCL and its argument loop skips the keyword without
+// touching the scope it holds for the next directory (TModuleBuilder, the NMacro::ADDINCL
+// branch of devtools/ymake/module_builder.cpp), so ADDINCL(GLOBAL LOCAL dir) is global.
+func dropAddInclLocal(args []ANY) []ANY {
+	first := slices.Index(args, kwLOCAL.any())
+
+	if first < 0 {
+		return args
+	}
+
+	out := append(make([]ANY, 0, len(args)), args[:first]...)
+
+	for i, arg := range args[first:] {
+		if arg != kwLOCAL.any() || i+first > 0 && args[i+first-1] == kwFOR.any() {
+			out = append(out, arg)
+		}
+	}
+
+	return out
+}
+
 func splitAddInclPaths(args []ANY) *AddInclStmt {
+	args = dropAddInclLocal(args)
+
 	var globalPaths, oneLevelPaths, ownPaths, cythonPaths, cythonGlobalPaths, asmPaths, protoPaths, protoGlobalPaths, protoAllPaths, flatcPaths, flatcGlobalPaths, swigPaths, swigGlobalPaths, scPaths, scGlobalPaths, scExportPaths, userGlobalPaths, allPaths []ANY
 
 	for i := 0; i < len(args); i++ {

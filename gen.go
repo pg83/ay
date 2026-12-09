@@ -2768,19 +2768,14 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 	globalArNameFn = func(dir string) string { return e.globalArName(dir, d.unit.ARPrefix, archiveName) }
 
-	selfPeerAddInclGlobal := filterBuildRootSelfPaths(instance.Path.rel(), peerAddInclGlobal, dedupedAddIncl)
-
-	if d.moduleStmt.Name == tokProtoLibrary {
-		selfPeerAddInclGlobal = peerAddInclGlobal
-	} else if d.multimodule == tokRosLibrary && instance.Language == LangRosBindings {
-		selfPeerAddInclGlobal = peerAddInclGlobal
-	}
-
 	dedupedAddIncl = ctx.na.vfsList(dedupedAddIncl...)
 	vfsScratches.put(addInclScratch)
-	selfPeerAddInclGlobal = ctx.na.vfsList(selfPeerAddInclGlobal...)
 
-	fullPeerAddInclGlobal := ctx.na.vfsList(peerAddInclGlobal...)
+	// The include directories of a module are its own ones and the ones its peers
+	// propagate, each list unique in itself and kept apart: TModuleIncDirs::Get
+	// (devtools/ymake/addincls.cpp) appends LocalUserGlobal and UserGlobalPropagated, so a
+	// directory that is both the module's own and exported by a peer is passed twice.
+	peerAddInclList := ctx.na.vfsList(peerAddInclGlobal...)
 
 	// GEN_PCH_FILE puts the flag of the header it generates in $_PCH_FLAGS with
 	// SET_APPEND_WITH_GLOBAL (build/internal/conf/project_specific/sdc/sdc.conf) and
@@ -2803,7 +2798,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		InclArgs:             ctx.inclArgs,
 		Flags:                d.flags,
 		AddIncl:              dedupedAddIncl,
-		PeerAddInclGlobal:    selfPeerAddInclGlobal,
+		PeerAddInclGlobal:    peerAddInclList,
 		ProtoInclude:         effectiveProtoInclude,
 		ProtoIncludePeers:    peerProtoInclude,
 		SwigInclude:          moduleSwigInclude,
@@ -2859,8 +2854,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	frame.peerCtx = PeerContext{
 		Modules:           modulePeers,
 		GlobalSources:     globalSources,
-		SelfAddInclGlobal: selfPeerAddInclGlobal,
-		PeerAddInclGlobal: fullPeerAddInclGlobal,
+		PeerAddInclGlobal: peerAddInclList,
 		ResourceGlobals:   resourceGlobalsClosure,
 		ProtoInclude:      peerProtoInclude,
 	}
@@ -2893,7 +2887,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.cc.ProtoInclude = dedup(d.protoAddInclGlobal, d.protoAddIncl, effectiveProtoInclude)
 	}
 
-	d.scanCtx = newModuleScanContext(ctx, instance, d, scanAddIncl, d.cc.PeerAddInclGlobal, fullPeerAddInclGlobal, d.cc.ProtoInclude)
+	d.scanCtx = newModuleScanContext(ctx, instance, d, scanAddIncl, peerAddInclList, peerAddInclList, d.cc.ProtoInclude)
 
 	if isPythonProtoModule(d) || isPythonModuleType(d.unit.Type) {
 		d.scanCtx.protoInclude = ctx.na.vfsList(e.pyProtoIncludePlan()...)
