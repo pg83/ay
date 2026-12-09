@@ -27,6 +27,10 @@ func (e *EmitContext) goTestSuites(goRef NodeRef, vetReport VFS, globals []Resou
 
 	if e.d.moduleStmt.Name == tokGoTest {
 		suites = append(suites, e.goTestRunSuite(goRef, globals))
+
+		if bench := e.goBenchSuite(goRef, globals); bench != nil {
+			suites = append(suites, bench)
+		}
 	}
 
 	return suites
@@ -135,6 +139,41 @@ func (e *EmitContext) goTestRunSuite(binRef NodeRef, globals []ResourceDecl) *Te
 			strTimeout.any(), internStr(strconv.Itoa(s.timeout)).any(),
 			strVerbose.any(),
 		}
+	}
+
+	return s
+}
+
+// A GO_TEST module declares a benchmark suite next to its test one (ADD_YTEST(... go.bench)
+// of build/conf/go.conf), which go_bench (build/plugins/ytest.py) keeps only when the tags
+// of the module hold ya:run_go_benchmark. Its name is the test name with _bench
+// (TestName.first_flat_with_bench, build/plugins/_dart_fields.py) and GoBenchSuite
+// (devtools/ya/test/test_types/go_test.py) runs the test binary of the module with
+// --bench-run, the GO_BENCH_TIMEOUT behind --benchmark-timeout, and no splitting.
+func (e *EmitContext) goBenchSuite(binRef NodeRef, globals []ResourceDecl) *TestSuite {
+	if !slices.Contains(e.d.test.tags, "ya:run_go_benchmark") {
+		return nil
+	}
+
+	s := e.goTestRunSuite(binRef, globals)
+	run := s.runCmd
+
+	s.name = internStr(s.name.string() + "_bench")
+	s.testType = strGoBench
+	s.split = 0
+	s.supportsCanonization = false
+	s.canonicalData = false
+
+	timeout := Environment{s: &e.frame.ifEnv}.string(envGoBenchTimeout)
+
+	s.runCmd = func(work string, chunk TestChunk) []ANY {
+		args := append(run(work, chunk), strBenchRun.any())
+
+		if timeout != "" {
+			args = append(args, strBenchmarkTimeout.any(), internStr(timeout).any())
+		}
+
+		return args
 	}
 
 	return s

@@ -75,6 +75,7 @@ type MakeFlags struct {
 	stripIdleArg             *bool
 	testSizes                []string
 	testTags                 []string
+	testTypes                []string
 	sandboxing               bool
 	dist                     bool
 	cacheTests               bool
@@ -444,7 +445,7 @@ func parseMakeFlags(args []string) *MakeFlags {
 	config := getopt.Config{
 		Opts: getopt.OptStr("GrdktAThbx:D:j:B:o:I:C:"),
 		LongOpts: getopt.LongOptStr("musl,help,xbuild:,install:,output:,stat,build-dir:,source-root:,keep-going,dump-graph,release,debug,target-platform:,host-platform:,host-platform-flag:,host-build-type:,verbose,sandboxing,dump-ignored-macros,clear,cmd-prefix:,jobs:,ninja,define:," +
-			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-traceback:," +
+			"target:,build:,target-platform-build-type:,target-platform-flag:,target-platform-tests,test-size:,test-tag:,test-type:,test-traceback:," +
 			"dist,ignore-nodes-exit-code,warning-mode:,cache-tests,output-only-tests,cache-namespace:,report-skipped-suites,tests-retries:," +
 			"backup-test-results,add-modules-to-results,strip-packages-from-results,do-not-output-stderrs,no-src-links,add-changed-ok-configures,no-yt-store," +
 			"ignore-configure-errors:,no-content-uids,no-prefetch,skip-test-console-report,use-links-in-report,compress-ymake-output,no-compress-ymake-output," +
@@ -547,6 +548,8 @@ func parseMakeFlags(args []string) *MakeFlags {
 			mf.testSizes = append(mf.testSizes, strings.ToLower(opt.OptArg))
 		case opt.Name == "test-tag":
 			mf.testTags = append(mf.testTags, opt.OptArg)
+		case opt.Name == "test-type":
+			mf.testTypes = append(mf.testTypes, opt.OptArg)
 		case opt.Name == "dist":
 			mf.dist = true
 		case opt.Name == "strip-idle-build-results":
@@ -767,6 +770,7 @@ ya compatibility flags:
   --test-size <size>            Emit only test suites of these sizes
                                 (repeatable).
   --test-tag <tags>             Select test tags; prefix exclusions with -
+  --test-type <types>          Select test suite types; prefix exclusions with -
                                 (repeatable).
   --dist                        Configure for distbuild: ymake_conf.py runs
                                 without -l.

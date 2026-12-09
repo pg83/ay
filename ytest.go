@@ -61,6 +61,7 @@ type TestOpts struct {
 	outputStyle        string
 	sizes              []string
 	tagFilter          TestTagFilter
+	typeFilter         TestTypeFilter
 	descriptor         string
 	sizeIDs            []STR
 	styleArg           ANY
@@ -107,6 +108,7 @@ func newTestOpts(mf *MakeFlags, yaConf map[string]any) *TestOpts {
 		outputStyle:  testOutputStyleNinja,
 		sizes:        testRunSizes(mf),
 		tagFilter:    newTestTagFilter(mf),
+		typeFilter:   newTestTypeFilter(mf),
 		descriptor:   testPlatformDescriptor(mf),
 		context:      testContextLines(mf),
 		contextReqs:  &Requirements{Network: nwRestricted},
@@ -621,7 +623,7 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 }
 
 func (ctx *GenCtx) testSuiteSelected(s *TestSuite) bool {
-	return !s.skipped && ctx.tests.sizeRequested(s.size) && ctx.tests.tagFilter.matches(s.tags)
+	return !s.skipped && ctx.tests.sizeRequested(s.size) && ctx.tests.tagFilter.matches(s.tags) && ctx.tests.typeFilter.matches(s.testType)
 }
 
 func (ctx *GenCtx) emitTestSuite(s *TestSuite) []NodeRef {
