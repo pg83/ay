@@ -486,6 +486,7 @@ var (
 	envYmakeUseObjcopy                        = internEnv("YMAKE_USE_OBJCOPY")
 	envYqlAbiPeerdirTag                       = internEnv("YQL_ABI_PEERDIR_TAG")
 	envYqlHavePlatformResource                = internEnv("_YQL_HAVE_PLATFORM_RESOURCE")
+	envYqlPrebuiltPythonVersion               = internEnv("_YQL_PREBUILT_PYTHON_VERSION")
 	envYqlPrebuiltResourcePrefix              = internEnv("_YQL_PREBUILT_RESOURCE_PREFIX")
 	envYqlSelectedResource                    = internEnv("_YQL_SELECTED_RESOURCE")
 	envYqlSourcePeers                         = internEnv("_YQL_SOURCE_PEERS")

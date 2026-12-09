@@ -288,6 +288,8 @@ type ModuleData struct {
 	yqlPrebuiltResource     string
 	yqlPrebuiltAliases      bool
 	yqlStaticPrebuilt       bool
+	yqlPrebuiltPythonUdf    bool
+	yqlPythonRegistrations  []YqlPythonRegistration
 	macroPeerdirs           []ANY
 	moduleVariants          uint16
 	listProtos              []ListProtoStmt
@@ -2761,7 +2763,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				moduleLang = moduleLangTokenPy2
 			}
 
-			if d.yqlPythonUdf && !d.usePython2 {
+			// A prebuilt Python UDF module keeps the C++ language of its parents: the
+			// SET(MODULE_LANG PY2/PY3) lives in _MAKE_YQL_PYTHON_UDF and
+			// _MAKE_YQL_PYTHON3_UDF (build/conf/project_specific/yql_udf.conf), which only
+			// _YQL_PYTHON_UDF_SOURCE_FINALIZE calls, after the autoincludes of the module
+			// are read.
+			if d.yqlPythonUdf && !d.usePython2 && !d.yqlPrebuiltPythonUdf {
 				moduleLang = moduleLangTokenPy3
 			}
 
@@ -3717,9 +3724,9 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 		return ModuleUnit{Type: name, Tag: unitTagPy3, HashTag: unitTagPy3Native, CCTag: tagPy3Native, ObjSuf: tagPy3, ARPrefix: "libpy3c", GlobalARTag: tagPy3NativeGlobal, SbomLang: unitSbomCpp}
 	case tokYqlPrebuiltTool:
 		return ModuleUnit{Type: tokPrebuiltProgram, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomCpp}
-	case tokYqlPythonUdf:
+	case tokYqlPythonUdf, tokPrebuiltYqlPythonUdf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy2, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy2}
-	case tokYqlPython3Udf:
+	case tokYqlPython3Udf, tokPrebuiltYqlPython3Udf:
 		return ModuleUnit{Type: tokDll, Tag: unitTagPy3, ARPrefix: "lib", GlobalARTag: tagGlobal, SbomLang: unitSbomPy3}
 	case tokYqlUdf, tokYqlUdfContrib:
 		if kind != KindLib {

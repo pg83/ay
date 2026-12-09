@@ -181,7 +181,6 @@ func makeDefaultIfEnv() Environment {
 
 	for _, n := range []ENV{
 		envTRUE, envUSE_SSE4,
-		envUSE_ARCADIA_PYTHON,
 
 		envUSE_PREBUILT_TOOLS, envCONSISTENT_DEBUG,
 		envTsUsePrebuiltNotsTool,

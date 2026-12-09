@@ -39,6 +39,8 @@ var tokName = [...]STR{
 	tokUdfBase:                internStr("UDF_BASE"),
 	tokYqlPythonUdf:           internStr("YQL_PYTHON_UDF"),
 	tokYqlPython3Udf:          internStr("YQL_PYTHON3_UDF"),
+	tokPrebuiltYqlPythonUdf:   internStr("PREBUILT_YQL_PYTHON_UDF"),
+	tokPrebuiltYqlPython3Udf:  internStr("PREBUILT_YQL_PYTHON3_UDF"),
 	tokRegisterYqlPythonUdf:   internStr("REGISTER_YQL_PYTHON_UDF"),
 	tokUdfNoProbe:             internStr("UDF_NO_PROBE"),
 
@@ -985,6 +987,8 @@ const (
 	tokUdfBase
 	tokYqlPythonUdf
 	tokYqlPython3Udf
+	tokPrebuiltYqlPythonUdf
+	tokPrebuiltYqlPython3Udf
 	tokRegisterYqlPythonUdf
 	tokUdfNoProbe
 	tokYqlPrebuiltTool

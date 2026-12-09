@@ -1102,6 +1102,8 @@ var (
 	strYfmTool                                                                               = internStr("YFM_TOOL")
 	strYmake                                                                                 = internStr("ymake")
 	strYqlAbiCurrent                                                                         = internStr("YQL_ABI_CURRENT")
+	strMakeYqlPython3Udf                                                                     = internStr("_MAKE_YQL_PYTHON3_UDF")
+	strMakeYqlPythonUdf                                                                      = internStr("_MAKE_YQL_PYTHON_UDF")
 	strYqlPrebuiltResources                                                                  = internStr("_YQL_PREBUILT_RESOURCES")
 	strYqlStaticPrebuiltResources                                                            = internStr("_YQL_STATIC_PREBUILT_RESOURCES")
 	strYqlStaticPrebuiltSelect                                                               = internStr("_YQL_STATIC_PREBUILT_SELECT")

@@ -105,7 +105,9 @@ type javaPeerRules struct {
 // loops are dumped (devtools/ymake/main.cpp): CheckTransitiveRequirements, then
 // CheckDirectPeerPolicies; ay keeps them until the last pass of the generation.
 func (ctx *GenCtx) reportPeerPolicy(from, to STR, transitive bool) {
-	message := "[[alt1]]PEERDIR[[rst]] from [[imp]]" + from.string() + "[[rst]] to [[imp]]" + to.string() + "[[rst]] is prohibited by peerdir policy."
+	// The message names the directories of the two modules, which print with their root
+	// ($S/) as every ymake path does.
+	message := "[[alt1]]PEERDIR[[rst]] from [[imp]]$S/" + from.string() + "[[rst]] to [[imp]]$S/" + to.string() + "[[rst]] is prohibited by peerdir policy."
 	stage := &ctx.peerPolicyErrors[1]
 
 	if transitive {

@@ -8,7 +8,9 @@ import (
 func setupYqlModule(d *ModuleData, name TOK, env Environment) {
 	d.yqlPrebuiltTool = name == tokYqlPrebuiltTool
 	d.yqlStaticPrebuilt = name == tokYqlUdfContrib && d.unit.Type != tokDll
-	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll || name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt
+	d.yqlPrebuiltPythonUdf = name == tokPrebuiltYqlPythonUdf || name == tokPrebuiltYqlPython3Udf
+	d.yqlPrebuiltAliases = name == tokYqlPrebuiltProgram || name == tokYqlUdfContrib && d.unit.Type == tokDll ||
+		name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt || d.yqlPrebuiltPythonUdf
 
 	setupYqlUdfModule(d, name, env)
 
@@ -93,6 +95,10 @@ func yqlEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Langu
 	if d.yqlPrebuiltResource == "" {
 		if d.yqlUdfShared {
 			d.peerdirs = append(d.peerdirs, internAnys(yqlUdfImplicitPeers())...)
+		}
+
+		if d.yqlPrebuiltPythonUdf {
+			d.yqlPythonSourceFinalize(ctx, instance, env, onWarn)
 		}
 
 		stmts := []Stmt{}
@@ -271,6 +277,42 @@ func selectYqlPrebuiltResource(ctx *GenCtx, instance ModuleInstance, env Environ
 	return env.expand(env.string(envYqlSelectedResource))
 }
 
+// A registration REGISTER_YQL_PYTHON_UDF recorded for the source fallback of a prebuilt
+// Python UDF module.
+type YqlPythonRegistration struct {
+	name     string
+	resource string
+	libra    string
+	line     int
+}
+
+// _YQL_PYTHON_UDF_SOURCE_FINALIZE (build/plugins/yql_python_udf.py): the sources of a
+// prebuilt Python UDF module need the python of its version (_MAKE_YQL_PYTHON_UDF or
+// _MAKE_YQL_PYTHON3_UDF of build/conf/project_specific/yql_udf.conf) and the registrations
+// the module recorded.
+func (d *ModuleData) yqlPythonSourceFinalize(ctx *GenCtx, instance ModuleInstance, env Environment, onWarn func(Warn)) {
+	modulePath := instance.Path.relString()
+	macro := strMakeYqlPythonUdf
+
+	if env.expand(env.string(envYqlPrebuiltPythonVersion)) == "3" {
+		macro = strMakeYqlPython3Udf
+	}
+
+	expandConfMacro(ctx, modulePath, instance.Kind, instance.Language, UnknownStmt{
+		Name: internTokMaybeSTR(macro), Raw: macro,
+	}, false, env, d, onWarn, instance.Platform)
+
+	registrations := d.yqlPythonRegistrations
+	d.yqlPrebuiltPythonUdf = false
+
+	for _, registration := range registrations {
+		registerYqlPythonUdf(ctx.fs, modulePath, UnknownStmt{
+			Name: tokRegisterYqlPythonUdf, Raw: tokRegisterYqlPythonUdf.str(), Line: registration.line,
+			Args: internAnys([]string{"NAME", registration.name, "RESOURCE_NAME", registration.resource, "ADD_LIBRA_MODULES", registration.libra}),
+		}, d, env, onWarn)
+	}
+}
+
 // The default resource prefix of the YQL epilogues, ${toupper:REALPRJNAME}_RESOURCE.
 func yqlResourcePrefix(env Environment) string {
 	return strings.ToUpper(env.expand(env.string(envREALPRJNAME))) + "_RESOURCE"
@@ -381,8 +423,19 @@ func (e *EmitContext) genYqlPrebuiltCopy(src, out VFS, globals []ResourceDecl, t
 	return result
 }
 
+// YQL_PYTHON_UDF, YQL_PYTHON3_UDF and their PREBUILT_ counterparts of
+// build/conf/project_specific/yql_udf.conf: a shared Python UDF module.
+func isYqlPythonUdfModule(name TOK) bool {
+	switch name {
+	case tokYqlPythonUdf, tokYqlPython3Udf, tokPrebuiltYqlPythonUdf, tokPrebuiltYqlPython3Udf:
+		return true
+	}
+
+	return false
+}
+
 func setupYqlUdfModule(d *ModuleData, name TOK, env Environment) {
-	python := name == tokYqlPythonUdf || name == tokYqlPython3Udf
+	python := isYqlPythonUdfModule(name)
 
 	if !python && !((name == tokYqlUdf || name == tokYqlUdfContrib) && d.unit.Type == tokDll) {
 		return
@@ -390,7 +443,7 @@ func setupYqlUdfModule(d *ModuleData, name TOK, env Environment) {
 
 	d.yqlUdfShared = true
 	d.yqlPythonUdf = python
-	d.usePython3 = name == tokYqlPython3Udf
+	d.usePython3 = name == tokYqlPython3Udf || name == tokPrebuiltYqlPython3Udf
 	d.cxxFlags = append(d.cxxFlags, argDbuildUdf.any())
 	d.ldPlugins = append(d.ldPlugins, strYqlEssentialsPublicUdfServiceDropPolicyGlobalsPy.any())
 	env.setDefaultString(envYqlUdfExport, "$(S)/yql/essentials/public/udf/udfs_exports.exports")
@@ -427,6 +480,7 @@ func finishYqlUdfModule(modulePath string, d *ModuleData, env Environment) {
 
 func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) {
 	name, resource, libra := "CustomPython", "", "no"
+	queue := d.yqlPrebuiltPythonUdf
 
 	for i := 0; i < len(stmt.Args); i += 2 {
 		if i+1 == len(stmt.Args) {
@@ -455,6 +509,16 @@ func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *Modu
 		resource = name
 	}
 
+	// REGISTER_YQL_PYTHON_UDF (build/plugins/yql_python_udf.py): a module whose
+	// _YQL_PREBUILT_KIND is PYTHON_UDF records the registration in
+	// _YQL_PYTHON_REGISTRATIONS, and _YQL_PYTHON_UDF_SOURCE_FINALIZE replays them when the
+	// epilogue falls back to the sources.
+	if queue {
+		d.yqlPythonRegistrations = append(d.yqlPythonRegistrations, YqlPythonRegistration{name: name, resource: resource, libra: libra, line: stmt.Line})
+
+		return
+	}
+
 	addLibra := libra == "yes"
 
 	if addLibra && !env.is(envOPENSOURCE, strEmpty) {
@@ -477,7 +541,9 @@ func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *Modu
 
 	flavor := "System"
 
-	if env.bool(envUSE_ARCADIA_PYTHON) {
+	// register_python_udf (build/plugins/yql_python_udf.py) reads the two variables as
+	// strings: only "yes" selects the Arcadia python and its runtime.
+	if env.is(envUSE_ARCADIA_PYTHON, strYes) {
 		flavor = "Arcadia"
 
 		dir := env.string(envYqlPythonDir)
@@ -488,7 +554,7 @@ func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *Modu
 
 		peers := []string{"library/python/runtime", path.Join(dir, "main")}
 
-		if env.bool(envPYTHON3) {
+		if env.is(envPYTHON3, strYes) {
 			peers = []string{"library/python/runtime_py3", "yql/essentials/udfs/common/python/main_py3"}
 		}
 

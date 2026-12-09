@@ -965,7 +965,7 @@ func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
 }
 
 func picTransition(name TOK) bool {
-	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || name == tokYqlPythonUdf || name == tokYqlPython3Udf || name == tokDynamicLibrary
+	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary
 }
 
 func isDllModuleType(name TOK) bool {
@@ -974,7 +974,8 @@ func isDllModuleType(name TOK) bool {
 
 func isLinkingModuleType(name TOK) bool {
 	switch name {
-	case tokDllTool, tokDll, tokSoProgram, tokDynamicLibrary, tokPy2Module, tokPy3Module, tokPyAnyModule, tokYqlUdf, tokYqlUdfContrib, tokYqlPythonUdf, tokYqlPython3Udf:
+	case tokDllTool, tokDll, tokSoProgram, tokDynamicLibrary, tokPy2Module, tokPy3Module, tokPyAnyModule, tokYqlUdf, tokYqlUdfContrib,
+		tokYqlPythonUdf, tokYqlPython3Udf, tokPrebuiltYqlPythonUdf, tokPrebuiltYqlPython3Udf:
 		return true
 	}
 
