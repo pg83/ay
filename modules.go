@@ -4966,7 +4966,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		env.setString(envYamlLintSrcs, strings.Join(texts, " "))
 	case tokUsrvBuild:
-		d.collectUsrvFiles(v.Args)
+		d.collectUsrvFiles(fs, modulePath, v.Args)
 	case tokUsrvAllSrcs:
 		for _, f := range usrvAllSources(fs, modulePath, anyStrs(v.Args)) {
 			d.srcs = append(d.srcs, SrcMeta{Source: internStr(f).any(), Prio: stmtPrioSrcs, Seq: d.nextDeclSeq()})

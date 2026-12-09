@@ -113,8 +113,14 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 			continue
 		}
 
+		outs := make([]VFS, len(file.Files))
+
+		for k, name := range file.Files {
+			outs[k] = copyFileOutputVFS(module, name)
+		}
+
 		positions = append(positions, ProducerPos{kind: prodUsrvFile, index: i,
-			outs: na.vfsList(copyFileOutputVFS(module, file.File)),
+			outs: na.vfsList(outs...),
 			ins:  na.vfsList(e.sourceInputForSchedulingOf(file.Tar)),
 		})
 	}

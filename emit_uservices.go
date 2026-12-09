@@ -6,15 +6,24 @@ import (
 	"strings"
 )
 
+// One _USRV_UNPACK_TAR call: the files one unpack action of the module extracts from its
+// archive.
 type UsrvFile struct {
 	DeclSeq  int
 	Tar      ANY
-	File     string
+	Files    []string
 	DepsFile ANY
 	Auto     bool
 }
 
-func (d *ModuleData) collectUsrvFiles(args []ANY) {
+// _PROCESS_USRV_FILES (build/internal/plugins/uservices.py) hands the files of a USRV_BUILD
+// to _USRV_UNPACK_TAR, whose OUT and OUT_NOAUTO are lists: a file of its own keeps an action
+// of its own, while the sources of a small configuration variable (at most five documented
+// files under taxi/uservices/gen/taxi_config/variables) and the headers of a client with the
+// same documented dependencies share one, the induced dependencies of a shared action being
+// the union of theirs -- ymake has no per-output induced_deps for a command with several
+// outputs.
+func (d *ModuleData) collectUsrvFiles(fs *Tree, modulePath string, args []ANY) {
 	noDeps := strNoDeps.any()
 	tar, deps := ANY(0), noDeps
 
@@ -49,12 +58,84 @@ func (d *ModuleData) collectUsrvFiles(args []ANY) {
 		throwFmt("USRV_BUILD: FROM is required")
 	}
 
-	for _, f := range files {
-		d.usrvFiles = append(d.usrvFiles, UsrvFile{DeclSeq: d.nextDeclSeq(), Tar: tar, File: f, DepsFile: deps, Auto: deps != noDeps || strings.HasSuffix(f, ".cpp")})
+	add := func(group []string, auto bool) {
+		d.usrvFiles = append(d.usrvFiles, UsrvFile{DeclSeq: d.nextDeclSeq(), Tar: tar, Files: group, DepsFile: deps, Auto: auto})
 	}
 
-	for _, f := range noauto {
-		d.usrvFiles = append(d.usrvFiles, UsrvFile{DeclSeq: d.nextDeclSeq(), Tar: tar, File: f, DepsFile: deps})
+	if deps == noDeps {
+		for _, f := range files {
+			add([]string{f}, strings.HasSuffix(f, ".cpp"))
+		}
+
+		for _, f := range noauto {
+			add([]string{f}, false)
+		}
+
+		d.peerdirs = append(d.peerdirs, strTaxiUservicesArcGenUnpackTarUsrvBuildLib.any())
+
+		return
+	}
+
+	document := fact(fs, usrvFact, copyFileInputVFSOf(fs, parseModulePathVFS(modulePath), deps).rel())
+	dir := modulePath + "/"
+	small := document.err == "" && len(document.entries) <= 5 && strings.HasPrefix(dir, "taxi/uservices/gen/taxi_config/variables/")
+	client := strings.HasPrefix(dir, "taxi/uservices/gen/clients/")
+
+	type usrvGroup struct {
+		key   string
+		files []string
+		auto  bool
+	}
+
+	var groups []usrvGroup
+
+	collect := func(key string, f string, auto bool) {
+		for i := range groups {
+			if groups[i].key == key {
+				groups[i].files = append(groups[i].files, f)
+
+				return
+			}
+		}
+
+		groups = append(groups, usrvGroup{key: key, files: []string{f}, auto: auto})
+	}
+
+	for _, section := range [...]struct {
+		files []string
+		auto  bool
+	}{{files, true}, {noauto, false}} {
+		for _, f := range section.files {
+			shared := small && strings.HasSuffix(f, ".cpp") || small && strings.HasSuffix(f, ".hpp") || small && strings.HasSuffix(f, ".ipp")
+
+			switch {
+			case shared:
+				collect(boolKey(section.auto)+"|", f, section.auto)
+			case client && strings.HasSuffix(f, ".hpp"):
+				// The key of a client header is the sorted document entry it shares with
+				// the headers of its action.
+				var entry []IncludeDirective
+
+				// A malformed entry is reported when the action is emitted; here it only
+				// means the header keeps an action of its own.
+				try(func() { entry, _ = document.deps(f) })
+
+				keys := make([]string, 0, len(entry))
+
+				for _, include := range entry {
+					keys = append(keys, include.target.string())
+				}
+
+				slices.Sort(keys)
+				collect(boolKey(section.auto)+"|"+strings.Join(keys, "\x00"), f, section.auto)
+			default:
+				add([]string{f}, section.auto)
+			}
+		}
+	}
+
+	for _, group := range groups {
+		add(group.files, group.auto)
 	}
 
 	d.peerdirs = append(d.peerdirs, strTaxiUservicesArcGenUnpackTarUsrvBuildLib.any())
@@ -67,15 +148,18 @@ func (e *EmitContext) usrvFileDeclared(file UsrvFile) bool {
 
 	index, malformed := e.ctx.parsers.usrvDepsChecked(copyFileInputVFSOf(e.ctx.fs, e.instance.Path, file.DepsFile))
 
-	switch {
-	case malformed != "":
+	if malformed != "" {
 		e.reportUsrvDeps("Malformed dependencies JSON `" + pluginArgLiteral(file.DepsFile) + "`: " + malformed)
 
 		return false
-	case index != nil && !index.has(file.File):
-		e.reportUsrvDeps("Dependencies for " + file.File + " not found in " + pluginArgLiteral(file.DepsFile))
+	}
 
-		return false
+	for _, name := range file.Files {
+		if index != nil && !index.has(name) {
+			e.reportUsrvDeps("Dependencies for " + name + " not found in " + pluginArgLiteral(file.DepsFile))
+
+			return false
+		}
 	}
 
 	return true
@@ -90,19 +174,31 @@ func (e *EmitContext) emitUsrvFile(file UsrvFile) {
 	toolValue := resourceGlobalArgumentValue([]ANY{strUsrvUnpackTarResourceGlobalUnpackTar.any()}, e.peers.ResourceGlobals, &e.ctx.resourceEnv)
 	toolArgs := toolValue.Args
 	src := e.runProgramInputVFSOf(file.Tar)
-	out := copyFileOutputVFS(e.instance.Path.relString(), file.File)
+	outs := make([]VFS, len(file.Files))
+
+	for i, name := range file.Files {
+		outs[i] = copyFileOutputVFS(e.instance.Path.relString(), name)
+	}
 
 	var parsed []IncludeDirective
 
 	if file.DepsFile != strNoDeps.any() {
 		depFile := copyFileInputVFSOf(e.ctx.fs, e.instance.Path, file.DepsFile)
-		deps, ok := e.ctx.parsers.usrvDepsID(depFile.rel()).deps(file.File)
+		document := e.ctx.parsers.usrvDepsID(depFile.rel())
 
-		if !ok {
-			throwFmt("USRV_BUILD: dependencies for %s missing in %s", file.File, file.DepsFile.string())
+		for _, name := range file.Files {
+			deps, ok := document.deps(name)
+
+			if !ok {
+				throwFmt("USRV_BUILD: dependencies for %s missing in %s", name, file.DepsFile.string())
+			}
+
+			for _, include := range deps {
+				if !slices.Contains(parsed, include) {
+					parsed = append(parsed, include)
+				}
+			}
 		}
-
-		parsed = deps
 	}
 
 	inputs := na.vfsList(src)
@@ -111,23 +207,35 @@ func (e *EmitContext) emitUsrvFile(file UsrvFile) {
 		inputs = na.vfsList(src, producer.ProducerMainOut)
 	}
 
+	args := na.anys.alloc(5 + len(outs))[:0]
+	args = append(args, toolArgs[0], strSourceArg.any(), src.any(), strTarget2.any(), e.instance.Path.rel().build().any())
+
+	for _, output := range outs {
+		args = append(args, output.any())
+	}
+
+	na.anys.commit(len(args))
+
 	n := NodeSpec{Node: Node{Platform: e.instance.Platform, KV: &KV{P: pkUT, PC: pcLightCyan, ShowOut: true}, Env: envVarsVCS,
-		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(toolArgs[0], strSourceArg.any(), src.any(), strTarget2.any(), e.instance.Path.rel().build().any(), out.any())), Env: envVarsVCS, Resources: toolValue.Resources}), Inputs: na.rootInputList(inputs), Outputs: na.vfsList(out)}}
+		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(args), Env: envVarsVCS, Resources: toolValue.Resources}), Inputs: na.rootInputList(inputs), Outputs: na.vfsList(outs...)}}
 
 	e.collectCPPStyleInputs(src)
 	e.emitLazyModuleNode(n, nil)
-	e.collectScriptOutput(out)
 
-	info := e.codegen.mustInfo(out)
+	for i, output := range outs {
+		e.collectScriptOutput(output)
 
-	if strings.HasSuffix(file.File, ".proto") || strings.HasSuffix(file.File, ".fbs") {
-		info.attributes.parsedIncludes.put(info.id, ParsedIncludeSet{parsedIncludesLocal: parsed})
-	} else {
-		info.attributes.parsedIncludes.put(info.id, ParsedIncludeSet{parsedIncludesCpp: parsed, parsedIncludesHeader: parsed})
-	}
+		info := e.codegen.mustInfo(output)
 
-	if file.Auto {
-		e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault})
+		if strings.HasSuffix(file.Files[i], ".proto") || strings.HasSuffix(file.Files[i], ".fbs") {
+			info.attributes.parsedIncludes.put(info.id, ParsedIncludeSet{parsedIncludesLocal: parsed})
+		} else {
+			info.attributes.parsedIncludes.put(info.id, ParsedIncludeSet{parsedIncludesCpp: parsed, parsedIncludesHeader: parsed})
+		}
+
+		if file.Auto {
+			e.enqueueSrc(SrcMeta{Source: output.any(), Prio: stmtPrioDefault})
+		}
 	}
 }
 
@@ -238,4 +346,12 @@ func pathSegmentEnd(s string, i int) int {
 	}
 
 	return len(s)
+}
+
+func boolKey(v bool) string {
+	if v {
+		return "OUT"
+	}
+
+	return "OUT_NOAUTO"
 }
