@@ -66,6 +66,41 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 		cwd = run.CWD.string()
 	}
 
+	// _RUN_ANTLR_BASE (build/ymake.core.conf) runs ${cwd;rootdir;input:GRAMMAR_CWD} with
+	// ${rootrel;input:GRAMMAR_FILES} ahead of its arguments: RUN_ANTLR4_GO names the grammar
+	// relative to the root it lives in and runs there.
+	if len(run.GrammarFiles) > 0 {
+		grammars := make([]string, 0, len(run.GrammarFiles)+len(args))
+
+		for _, grammarTok := range run.GrammarFiles {
+			vfs := e.requireProducedInput("GRAMMAR_FILES", grammarTok.string(), copyFileInputVFSOf(ctx.fs, instance.Path, grammarTok))
+
+			grammars = append(grammars, vfs.relString())
+
+			if vfs.isBuild() {
+				inputBuilds = append(inputBuilds, vfs)
+			} else {
+				inputSources = append(inputSources, vfs)
+			}
+		}
+
+		args = append(grammars, args...)
+	}
+
+	if run.GrammarCwd != nil {
+		vfs := e.requireProducedInput("GRAMMAR_CWD", run.GrammarCwd.string(), copyFileInputVFSOf(ctx.fs, instance.Path, *run.GrammarCwd))
+
+		cwd = "$(S)"
+
+		if vfs.isBuild() {
+			cwd = "$(B)"
+		}
+
+		if !slices.Contains(inputSources, vfs) && !slices.Contains(inputBuilds, vfs) {
+			hiddenInputs = append(hiddenInputs, vfs)
+		}
+	}
+
 	jvRef := ctx.emit.reserve()
 	tc := d.tc
 	inputSourcesSnap := ctx.na.vfsList(inputSources...)
@@ -95,7 +130,7 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 
 	// Each output goes through TModuleBuilder::AddSource in the order of the command: an
 	// input of the module (TModuleDef::IsInput) is a member of its archive, noauto or not;
-	// an automatic source is compiled.
+	// an automatic source is compiled, and a Go module takes its Go sources.
 	for _, outTok := range append(append([]ANY(nil), run.OUTFiles...), run.OUTNoAutoFiles...) {
 		out := outVFSByToken[outTok]
 
@@ -107,7 +142,14 @@ func (e *EmitContext) emitAntlrRunStmt(run AntlrRunInfo) {
 			continue
 		}
 
-		if slices.Contains(run.OUTFiles, outTok) && isCCSourceExt(outTok.string()) {
+		if !slices.Contains(run.OUTFiles, outTok) {
+			continue
+		}
+
+		if isGoModuleType(d.unit.Type) && strings.HasSuffix(outTok.string(), ".go") {
+			e.codegen.use(out)
+			e.collectGoAutoSource(out, run.DeclSeq)
+		} else if isCCSourceExt(outTok.string()) {
 			e.enqueueSrc(SrcMeta{Source: out.any(), Prio: stmtPrioDefault})
 		}
 	}

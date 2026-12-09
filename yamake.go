@@ -570,6 +570,8 @@ type RunAntlrStmt struct {
 	OUTNoAutoFiles []ANY
 	CWD            *ANY
 	OutputIncludes []ANY
+	GrammarFiles   []ANY
+	GrammarCwd     *ANY
 	Line           int
 }
 
@@ -1839,7 +1841,13 @@ func parseRunAntlr(args []ANY, nameTok Token) *RunAntlrStmt {
 			if stmt.CWD == nil {
 				stmt.CWD = &tok
 			}
-		case kwOUTPUT_INCLUDES.any(), kwINDUCED_DEPS.any(), kwTOOL.any(), kwENV.any(), kwGRAMMAR_FILES.any(), kwGRAMMAR_CWD.any():
+		case kwGRAMMAR_FILES.any():
+			stmt.GrammarFiles = append(stmt.GrammarFiles, tok)
+		case kwGRAMMAR_CWD.any():
+			if stmt.GrammarCwd == nil {
+				stmt.GrammarCwd = &tok
+			}
+		case kwOUTPUT_INCLUDES.any(), kwINDUCED_DEPS.any(), kwTOOL.any(), kwENV.any():
 			stmt.OutputIncludes = append(stmt.OutputIncludes, tok)
 		}
 	}

@@ -708,6 +708,8 @@ type AntlrRunInfo struct {
 	OUTNoAutoFiles []ANY
 	CWD            *ANY
 	OutputIncludes []ANY
+	GrammarFiles   []ANY
+	GrammarCwd     *ANY
 }
 
 func parseCopyFileEntry(args []string, withContext bool, line int) CopyFileEntry {
@@ -3272,12 +3274,19 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				OUTFiles:       expandStmtTokens(v.OUTFiles, env),
 				OUTNoAutoFiles: expandStmtTokens(v.OUTNoAutoFiles, env),
 				OutputIncludes: expandStmtTokens(v.OutputIncludes, env),
+				GrammarFiles:   expandStmtTokens(v.GrammarFiles, env),
 			}
 
 			if v.CWD != nil {
 				cwd := expandStmtTokenAny((*v.CWD), env)
 
 				expanded.CWD = &cwd
+			}
+
+			if v.GrammarCwd != nil {
+				cwd := expandStmtTokenAny((*v.GrammarCwd), env)
+
+				expanded.GrammarCwd = &cwd
 			}
 
 			d.antlrRuns = append(d.antlrRuns, expanded)
