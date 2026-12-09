@@ -3111,6 +3111,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.scAddInclGlobal = append(d.scAddInclGlobal, expandConfigVFSPaths(v.ScGlobalPaths, env)...)
 			d.scAddInclExport = append(d.scAddInclExport, expandConfigVFSPaths(v.ScExportPaths, env)...)
 		case *CFlagsStmt:
+			// A module may rename CFLAGS (.ALIASES of the module): a Go module
+			// (build/conf/go.conf) makes it CGO_CFLAGS, so the flags reach the C compiles of
+			// its cgo sources with the other CGO_CFLAGS.
+			if alias := platform.conf.moduleAlias(d.confModule, kwCFLAGS); d.confModule != nil && alias != kwCFLAGS && !v.Global {
+				collectStmts(ctx, modulePath, kind, language, []Stmt{&UnknownStmt{Name: internTokMaybeSTR(alias), Raw: alias, Args: v.Flags, Line: v.Line}}, env, d, onWarn, platform)
+
+				continue
+			}
+
 			d.checkFlagSyntax("USER_CFLAGS", v.Flags)
 
 			d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon],

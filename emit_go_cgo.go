@@ -403,14 +403,18 @@ func (e *EmitContext) emitGoCgo1Stmt() {
 	na.dirs.commit(nd)
 
 	parsed := ParsedIncludeSet{parsedIncludesLocal: includes[:nd:nd]}
+	// _GO_PROCESS_SRCS (build/plugins/gobuild.py) compiles each .cgo2.c with the CGO_CFLAGS
+	// of the module and then the values of CGO2_CFLAGS_VALUE: -Wno-unused-variable and the
+	// sanitizer flags of build/conf/go.conf and whatever the module appends.
 	cgoCF := goCgoCFlags(d)
-	cgo2CF := na.anys.alloc(len(cgoCF) + 1)
+	cgo2Values := expandStmtTokens(valueWords(Environment{s: &e.frame.ifEnv}.str(envCgo2CflagsValue)), Environment{s: &e.frame.ifEnv})
+	cgo2CF := na.anys.alloc(len(cgoCF) + len(cgo2Values))
 	cgo2N := copy(cgo2CF, cgoCF)
 
-	cgo2CF[cgo2N] = argWnoUnusedVariable.any()
-	na.anys.commit(cgo2N + 1)
+	cgo2N += copy(cgo2CF[cgo2N:], cgo2Values)
+	na.anys.commit(cgo2N)
 
-	cgo2Spec := CompileSpec{CFlags: cgo2CF[: cgo2N+1 : cgo2N+1]}
+	cgo2Spec := CompileSpec{CFlags: cgo2CF[:cgo2N:cgo2N]}
 
 	for _, f := range files {
 		e.register(GeneratedFileSpec{OutputPath: f.cgo1, ProducerRef: ref, ParsedIncludes: parsed})
