@@ -115,6 +115,9 @@ type ConfFile struct {
 	callsGuard string
 	callsStart int
 	lintersOK  []STR
+
+	// The definition of a generic macro whose name a specialisation took over in macros.
+	genericBodies map[STR]*ConfMacro
 }
 
 func (f *ConfFile) flushCalls() {
@@ -1109,6 +1112,10 @@ type confProgram struct {
 	commands    map[string]*confCommand
 	commandVars map[string]bool
 	lintersOK   map[STR]bool
+
+	// The definition of the generic macro of a family, which a call that selects none of
+	// its specialisations runs.
+	genericBodies map[STR]*ConfMacro
 }
 
 type confCommand struct {
@@ -1186,10 +1193,14 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 		return f.program
 	}
 
-	p := &confProgram{macros: map[STR]*ConfMacro{}, inits: map[STR]*ConfMacro{}, generics: map[STR]STR{}, specials: map[specialKey]*ConfMacro{}, commands: map[string]*confCommand{}, lintersOK: map[STR]bool{}}
+	p := &confProgram{macros: map[STR]*ConfMacro{}, inits: map[STR]*ConfMacro{}, generics: map[STR]STR{}, specials: map[specialKey]*ConfMacro{}, genericBodies: map[STR]*ConfMacro{}, commands: map[string]*confCommand{}, lintersOK: map[STR]bool{}}
 
 	for name, first := range f.generics {
 		p.generics[name] = first
+	}
+
+	for name, macro := range f.genericBodies {
+		p.genericBodies[name] = macro
 	}
 
 	for _, name := range f.lintersOK {
@@ -1243,8 +1254,25 @@ func (pm *IncludeParserManager) confProgram(f *ConfFile, walking []string) *conf
 			}
 		}
 
+		for name, macro := range imported.genericBodies {
+			if _, ok := p.genericBodies[name]; !ok {
+				p.genericBodies[name] = macro
+			}
+		}
+
 		for name, macro := range imported.macros {
-			if previous, ok := p.macros[name]; !ok || previous != nil {
+			previous, ok := p.macros[name]
+
+			// The name of a family stands for its specialisations in macros; the definition
+			// of the generic macro on either side stays the body of the family.
+			switch {
+			case macro == nil && previous != nil:
+				p.keepGenericBody(name, previous)
+			case ok && previous == nil && macro != nil:
+				p.keepGenericBody(name, macro)
+			}
+
+			if !ok || previous != nil {
 				p.macros[name] = macro
 			}
 		}
@@ -3265,6 +3293,17 @@ func (f *ConfFile) addMacro(header string, branch int32, body *confMacroBody) {
 	}
 
 	if specialized {
+		// TConfReader (devtools/ymake/lang/confreader.cpp) turns the generic macro into the
+		// head of the family and keeps its body: a call whose first argument selects no
+		// specialisation runs it (TYmakeConfig::GetSpecMacroName).
+		if generic := f.macros[key]; generic != nil {
+			if f.genericBodies == nil {
+				f.genericBodies = map[STR]*ConfMacro{}
+			}
+
+			f.genericBodies[key] = generic
+		}
+
 		f.macros[key] = nil
 
 		value := strings.Trim(splitConfMacroParams(params, nil)[0], `"`)
@@ -3644,7 +3683,13 @@ func (c *Conf) special(name STR, args []ANY) *ConfMacro {
 		return nil
 	}
 
-	return c.program.specials[specialKey{name, args[0].str()}]
+	// TYmakeConfig::GetSpecMacroName (devtools/ymake/config/config.cpp): a first argument
+	// that selects no specialisation keeps the name of the generic macro, whose body runs.
+	if macro := c.program.specials[specialKey{name, args[0].str()}]; macro != nil {
+		return macro
+	}
+
+	return c.program.genericBodies[name]
 }
 
 type specialKey struct {
@@ -4237,4 +4282,10 @@ func (c *Conf) macroReaches(from, name STR, depth int) bool {
 	}
 
 	return slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return c.macroReaches(call.name, name, depth+1) })
+}
+
+func (p *confProgram) keepGenericBody(name STR, macro *ConfMacro) {
+	if _, kept := p.genericBodies[name]; !kept {
+		p.genericBodies[name] = macro
+	}
 }
