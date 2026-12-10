@@ -309,16 +309,23 @@ def copy_real(mount, slice_dir, rel):
         return
     dst = os.path.join(slice_dir, rel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    # A read of the arc working copy fails with EIO now and then; the next one succeeds.
+    # arc answers a read of a file it will not give out (encrypted, banned) with EIO, every time.
+    # ymake retries such a read, then reports -WBadFile and goes on with no content
+    # (devtools/ymake/symbols/file_store.cpp, TFileConf::ReadContent). Retry the same way, then
+    # keep the file in the slice as one nobody may read, so that a read of it fails there too.
     for attempt in range(4):
         try:
             shutil.copyfile(src, dst)
             return
         except OSError as error:
-            if error.errno != errno.EIO or attempt == 3:
+            if error.errno != errno.EIO:
                 raise
-            print(f"[provision]   retry after {error} on {rel}", flush=True)
-            time.sleep(2 * (attempt + 1))
+            if attempt < 3:
+                time.sleep(1)
+    print(f"[provision]   unreadable (EIO): {rel}", flush=True)
+    with open(dst, "wb"):
+        pass
+    os.chmod(dst, 0)
 
 
 def _progress(label, i, total, every=2000):
@@ -691,13 +698,27 @@ def sha256_file(path):
 
 def pack_validation_archive(source, destination):
     """Create tar.zst upload bytes using level 3 and two compression workers."""
+    parent = os.path.dirname(source.rstrip(os.sep))
+    unreadable = []
+
+    # A file nobody may read (copy_real) goes in with its mode and without content.
+    def defer_unreadable(info):
+        if info.isreg() and not os.access(os.path.join(parent, info.name), os.R_OK):
+            if info.size:
+                raise RuntimeError(f"{info.name}: cannot read {info.size} bytes to archive")
+            unreadable.append(info)
+            return None
+        return info
+
     with open(destination, "wb") as output:
         with subprocess.Popen(
             ["zstd", "-q", "-3", "-T2", "-c"],
             stdin=subprocess.PIPE, stdout=output,
         ) as compressor:
             with compressor.stdin, tarfile.open(fileobj=compressor.stdin, mode="w|") as archive:
-                archive.add(source, arcname=os.path.basename(source.rstrip(os.sep)))
+                archive.add(source, arcname=os.path.basename(source.rstrip(os.sep)), filter=defer_unreadable)
+                for info in unreadable:
+                    archive.addfile(info)
             if compressor.wait() != 0:
                 raise subprocess.CalledProcessError(compressor.returncode, compressor.args)
     return destination
