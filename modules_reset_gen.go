@@ -21,7 +21,6 @@ func (x *ModuleData) reset() {
 		pyPyiResources:       scrub(x.pyPyiResources),
 		enumSrcs:             scrub(x.enumSrcs),
 		peerdirs:             x.peerdirs[:0],
-		protoCmdPeers:        x.protoCmdPeers[:0],
 		joinSrcs:             scrub(x.joinSrcs),
 		addIncl:              x.addIncl[:0],
 		addInclP:             scrub(x.addInclP),

@@ -6,9 +6,25 @@ package main
 // statements that follow it in the makefile are read. GEN_PCH_FILE of
 // build/internal/conf/project_specific/sdc/sdc.conf keeps its module out of the fake ones
 // that way, collects the headers it generates for the inputs of the archive and adds the
-// compile flag of each one, which a later SET of the makefile may clear.
+// compile flag of each one, which a later SET of the makefile may clear. The proto plugin
+// macros reach CPP_PROTO_PLUGIN0 of build/conf/proto.conf, which appends the arguments of
+// the plugin to $CPP_PROTO_OPTS, switches HAS_CPP_PROTOBUF_PEERS on and adds the runtime
+// peers to $CPP_PROTOBUF_PEERS, the PEERDIR of a LIBRARY.
 var confBodyVariableMacros = map[TOK]bool{
-	tokGenPchFile: true,
+	tokGenPchFile:       true,
+	tokCppProtoPlugin0:  true,
+	tokCppProtoPlugin:   true,
+	tokCppProtoPlugin2:  true,
+	tokCppEvProtoPlugin: true,
+	tokGrpc:             true,
+	tokGrpcWithGmock:    true,
+	tokCppEvlog:         true,
+	tokAliceCapability:  true,
+	tokGenerateTopology: true,
+	tokYaff:             true,
+	tokYaffSchema:       true,
+	tokTasklet:          true,
+	tokApphost:          true,
 }
 
 var handledMacroTokens = map[TOK]bool{

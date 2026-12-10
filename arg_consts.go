@@ -96,7 +96,6 @@ var (
 	argEmitLlvm                                             = internArg("-emit-llvm")
 	argEndPluginInputs                                      = internArg("--end-plugin-inputs")
 	argEndPlugins                                           = internArg("--end-plugins")
-	argEvent2cppOutB                                        = internArg("--event2cpp_out=$(B)")
 	argF                                                    = internArg("-f")
 	argFPIC                                                 = internArg("-fPIC")
 	argFatalWarnings                                        = internArg("--fatal_warnings")

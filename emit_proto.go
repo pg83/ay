@@ -11,7 +11,7 @@ var (
 	pbDescriptorImporterDirectives                    = quotedDirectives(pbDescriptorImporterHeaders)
 	pbRuntimeBaseVFS                                  = source(strings.TrimSuffix(pbRuntimeBase, "/"))
 	pbKV                                              = KV{P: pkPB, PC: pcYellow}
-	cppProtoSpec                                      = &ProtoSpec{kv: &pbKV, modulePlugins: true}
+	cppProtoSpec                                      = &ProtoSpec{kv: &pbKV, modulePlugins: true, opts: strCppProtoOpts}
 	strContribLibsProtobufSrcGoogleProtobufPortDefInc = internV(pbRuntimeBase, "google/protobuf/port_def.inc")
 )
 
@@ -153,12 +153,15 @@ type ProtoSpec struct {
 	modulePlugins bool
 	eventPlugins  bool
 	ccFirstOuts   bool
-	optsTail      []ANY
-	toolLDRef     NodeRef
-	toolBinary    VFS
-	genRefs       []NodeRef
-	genHParsed    []IncludeDirective
-	genCCExtras   []IncludeDirective
+	// The variable the command ends with: $CPP_PROTO_OPTS of _CPP_PROTO_CMD, $CPP_EV_OPTS of
+	// _CPP_EVLOG_CMD (build/conf/proto.conf).
+	opts        STR
+	optsTail    []ANY
+	toolLDRef   NodeRef
+	toolBinary  VFS
+	genRefs     []NodeRef
+	genHParsed  []IncludeDirective
+	genCCExtras []IncludeDirective
 }
 
 type ProtoPBConfig struct {
@@ -172,7 +175,6 @@ type PbModuleEmission struct {
 	grpcCppLDRef          NodeRef
 	protocBinary          VFS
 	cppStyleguideBinary   VFS
-	grpcCppBinary         VFS
 	liteHeaders           bool
 	grpcOutputIndex       int
 	grpcOutputsBeforeBase bool
@@ -188,12 +190,8 @@ type protoPBCommon struct {
 	emit                *EmitContext
 	cppStyleguideLDRef  NodeRef
 	protocLDRef         NodeRef
-	grpcCppLDRef        NodeRef
 	cppStyleguideBinary VFS
 	protocBinary        VFS
-	grpcCppBinary       VFS
-	grpc                bool
-	extraPlugins        []ResolvedCPPProtoPlugin
 	blocks              PbArgBlocks
 }
 
@@ -208,11 +206,6 @@ type protoPBPending struct {
 	scoped   ScopedCommand
 }
 
-type CppProtoOpt struct {
-	text    STR
-	plugins int
-}
-
 type ProtoOpts struct {
 	args    []ANY
 	inputs  []VFS
@@ -221,10 +214,20 @@ type ProtoOpts struct {
 	induced []TypedInclude
 }
 
-func (e *EmitContext) renderProtoOpts(protoVFS VFS) *ProtoOpts {
-	ctx, d := e.ctx, e.d
+// The tail of the command, the variable that its macro names, evaluated from the
+// variables of the module: the plugin macros (CPP_PROTO_PLUGIN0, CPP_EV_PROTO_PLUGIN of
+// build/conf/proto.conf) append their protoc arguments to it as their statements are read,
+// in the order of the makefile, with the arguments the makefile appends itself.
+func (e *EmitContext) renderProtoOpts(protoVFS VFS, name STR) *ProtoOpts {
+	ctx := e.ctx
 
-	if len(d.cppProtoOpts) == 0 {
+	if name == 0 {
+		return nil
+	}
+
+	vars := Environment{s: e.cmdVars()}
+
+	if text := vars.string(internEnvSTR(name)); strings.TrimSpace(text) == "" {
 		return nil
 	}
 
@@ -238,31 +241,25 @@ func (e *EmitContext) renderProtoOpts(protoVFS VFS) *ProtoOpts {
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)
 	}()
 
-	ev.start(ctx, e, strCppProtoOpts)
+	ev.start(ctx, e, name)
 
 	file := [1]ANY{protoVFS.any()}
 
 	ev.auto = true
 	ev.locals = []confMacroBinding{{name: strFile2, values: file[:], bound: true}}
 
-	for _, opt := range d.cppProtoOpts {
-		ev.render(ctx.cmdFragment(opt.text).script)
-	}
+	ev.render(ctx.cmdFragment(internV("$", name.string())).script)
 
 	opts := &ProtoOpts{induced: append([]TypedInclude(nil), ev.induced...)}
 
-	for i, cmd := range ev.cmds {
+	for _, cmd := range ev.cmds {
 		for _, chunk := range cmd.CmdArgs {
-			if len(chunk) > 0 && d.cppProtoOpts[min(i, len(d.cppProtoOpts)-1)].plugins < len(d.cppProtoPlugins) {
-				throwFmt("%s: CPP_PROTO_OPTS arguments before a later proto plugin are not supported", e.instance.Path.relString())
-			}
-
 			opts.args = append(opts.args, chunk...)
 		}
 	}
 
 	if len(ev.outputs) > 0 || len(ev.includes) > 0 {
-		throwFmt("%s: outputs and output includes in CPP_PROTO_OPTS are not supported", e.instance.Path.relString())
+		throwFmt("%s: outputs and output includes in %s are not supported", e.instance.Path.relString(), name.string())
 	}
 
 	for _, input := range ev.inputs {
@@ -291,8 +288,8 @@ func (p *protoPBPending) emitPending() {
 
 	c.emit.emitPB(
 		s.protoRel, s.protoSrc, c.cppStyleguideLDRef, c.protocLDRef,
-		c.grpcCppLDRef, c.cppStyleguideBinary, c.protocBinary, c.grpcCppBinary,
-		c.grpc, c.extraPlugins, c.emit.scanner.walkClosure(s.protoSrc, c.emit.d.scanCtx, scanDomainProto),
+		c.cppStyleguideBinary, c.protocBinary,
+		c.emit.scanner.walkClosure(s.protoSrc, c.emit.d.scanCtx, scanDomainProto),
 		c.blocks, scope.protoIncludeArgs(c.emit.ctx.na), s.spec, s.opts, s.outputs, s.pbRef,
 	)
 
@@ -327,7 +324,6 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 
 	*pe = PbModuleEmission{
 		liteHeaders:           !protoTransitiveHeadersEnabled(d),
-		grpcCppBinary:         pbGrpcCppVFS,
 		grpcOutputIndex:       d.grpcOutputIndex,
 		grpcOutputsBeforeBase: d.grpcOutputsBeforeBase || headerEpilogue,
 		grpcGmock:             d.grpcGmock,
@@ -337,7 +333,7 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 	pe.cppStyleguideLDRef, pe.cppStyleguideBinary = e.tool(argContribToolsProtocPluginsCppStyleguide)
 
 	if cfg.grpc {
-		pe.grpcCppLDRef, pe.grpcCppBinary = e.tool(argContribToolsProtocPluginsGrpcCpp)
+		pe.grpcCppLDRef, _ = e.tool(argContribToolsProtocPluginsGrpcCpp)
 	}
 
 	if spec.modulePlugins || spec.eventPlugins {
@@ -348,15 +344,11 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 				continue
 			}
 
-			ldRef, binary := e.tool(internArg(plugin.ToolPath))
+			ldRef, _ := e.tool(internArg(plugin.ToolPath))
 
 			plugin.OutputsBeforeBase = plugin.OutputsBeforeBase || headerEpilogue
 
-			pe.extraPlugins = append(pe.extraPlugins, ResolvedCPPProtoPlugin{
-				Spec:   plugin,
-				LDRef:  ldRef,
-				Binary: binary,
-			})
+			pe.extraPlugins = append(pe.extraPlugins, ResolvedCPPProtoPlugin{Spec: plugin, LDRef: ldRef})
 		}
 	}
 
@@ -406,19 +398,17 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 		pe.grpcHRefs = na.refList(pe.grpcCppLDRef)
 	}
 
-	pe.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, pe.protocBinary, pe.cppStyleguideBinary, pe.grpcCppBinary,
-		cfg.grpc, pe.grpcOutputIndex, pe.grpcGmock, cfg.cppOutRoot, pe.liteHeaders,
-		d.protocFlags, pe.extraPlugins)
+	pe.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, pe.protocBinary, pe.cppStyleguideBinary,
+		cfg.cppOutRoot, pe.liteHeaders, d.protocFlags)
 
 	e.commandScope()
 
 	pe.pendingCommon = na.protoPBC.one()
 	*pe.pendingCommon = protoPBCommon{
 		emit:               e,
-		cppStyleguideLDRef: pe.cppStyleguideLDRef, protocLDRef: pe.protocLDRef, grpcCppLDRef: pe.grpcCppLDRef,
-		cppStyleguideBinary: pe.cppStyleguideBinary, protocBinary: pe.protocBinary, grpcCppBinary: pe.grpcCppBinary,
-		grpc:         cfg.grpc,
-		extraPlugins: pe.extraPlugins, blocks: pe.blocks,
+		cppStyleguideLDRef: pe.cppStyleguideLDRef, protocLDRef: pe.protocLDRef,
+		cppStyleguideBinary: pe.cppStyleguideBinary, protocBinary: pe.protocBinary,
+		blocks: pe.blocks,
 	}
 
 	return pe
@@ -445,7 +435,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 	*pending = protoPBPending{
 		common:   pe.pendingCommon,
 		protoRel: protoRel, protoSrc: protoVFS,
-		spec: spec, pbRef: pbRef, opts: e.renderProtoOpts(protoVFS),
+		spec: spec, pbRef: pbRef, opts: e.renderProtoOpts(protoVFS, spec.opts),
 	}
 
 	pbPE := e.pendingEmitter(pending)
@@ -877,9 +867,8 @@ func (e *EmitContext) emitPyProtoLibraryResult(resources *ObjcopyEmitResult) *Pr
 }
 
 type ResolvedCPPProtoPlugin struct {
-	Spec   CppProtoPlugin
-	LDRef  NodeRef
-	Binary VFS
+	Spec  CppProtoPlugin
+	LDRef NodeRef
 }
 
 func (e *EmitContext) emitPB(
@@ -887,12 +876,8 @@ func (e *EmitContext) emitPB(
 	srcVFS VFS,
 	cppStyleguideLDRef NodeRef,
 	protocLDRef NodeRef,
-	grpcCppLDRef NodeRef,
 	cppStyleguideBinary VFS,
 	protocBinary VFS,
-	grpcCppBinary VFS,
-	grpc bool,
-	extraPlugins []ResolvedCPPProtoPlugin,
 	transitiveProtoImports Closure,
 	blocks PbArgBlocks,
 	includes []ANY,
@@ -913,10 +898,6 @@ func (e *EmitContext) emitPB(
 		chunks = append(chunks, spec.optsTail)
 	}
 
-	if len(blocks.tail) > 0 {
-		chunks = append(chunks, blocks.tail)
-	}
-
 	if opts != nil && len(opts.args) > 0 {
 		chunks = append(chunks, opts.args)
 	}
@@ -931,22 +912,12 @@ func (e *EmitContext) emitPB(
 		extra = len(opts.tools) + len(opts.inputs)
 	}
 
-	inputs := na.vfs.alloc(5 + len(extraPlugins) + extra)[:0]
+	inputs := na.vfs.alloc(5 + extra)[:0]
 
-	inputs = append(inputs, cppStyleguideBinary)
-
-	if grpc {
-		inputs = append(inputs, grpcCppBinary)
-	}
-
-	inputs = append(inputs, protocBinary)
+	inputs = append(inputs, cppStyleguideBinary, protocBinary)
 
 	if spec.toolBinary != 0 {
 		inputs = append(inputs, spec.toolBinary)
-	}
-
-	for _, plugin := range extraPlugins {
-		inputs = append(inputs, plugin.Binary)
 	}
 
 	if opts != nil {
@@ -966,9 +937,9 @@ func (e *EmitContext) emitPB(
 
 	inputs = inputs[:len(inputs):len(inputs)]
 
-	foreignDepRefs := na.noderefs.alloc(4 + len(extraPlugins) + extra)[:0]
+	foreignDepRefs := na.noderefs.alloc(3 + extra)[:0]
 
-	for _, r := range [3]NodeRef{cppStyleguideLDRef, grpcCppLDRef, protocLDRef} {
+	for _, r := range [2]NodeRef{cppStyleguideLDRef, protocLDRef} {
 		if r != 0 {
 			foreignDepRefs = append(foreignDepRefs, r)
 		}
@@ -976,12 +947,6 @@ func (e *EmitContext) emitPB(
 
 	if spec.toolLDRef != 0 {
 		foreignDepRefs = append(foreignDepRefs, spec.toolLDRef)
-	}
-
-	for _, plugin := range extraPlugins {
-		if plugin.LDRef != 0 {
-			foreignDepRefs = append(foreignDepRefs, plugin.LDRef)
-		}
 	}
 
 	if opts != nil {
@@ -1176,12 +1141,10 @@ type PbArgBlocks struct {
 	head    []ANY
 	midHead []ANY
 	midTail []ANY
-	tail    []ANY
 }
 
-func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary, grpcCppBinary VFS,
-	grpc bool, grpcIndex int, grpcGmock bool, cppOutRoot string, liteHeaders bool,
-	extraProtocFlags []ANY, extraPlugins []ResolvedCPPProtoPlugin) PbArgBlocks {
+func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary VFS,
+	cppOutRoot string, liteHeaders bool, extraProtocFlags []ANY) PbArgBlocks {
 	head := na.anyList(
 		tc.Python3,
 		pbWrapperVFS.any(),
@@ -1230,53 +1193,7 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 
 	mid = mid[:len(mid):len(mid)]
 
-	tailBound := 3
-
-	for _, plugin := range extraPlugins {
-		tailBound += 2 + strings.Count(plugin.Spec.ExtraOutFlag, ",") + 1
-	}
-
-	tail := na.anys.alloc(tailBound)[:0]
-
-	// CPP_PROTO_PLUGIN2(grpc_cpp ...) of GRPC() appends to CPP_PROTO_OPTS where the makefile
-	// calls it, among the other plugins, with the EXTRA_OUT_FLAG of GRPC_WITH_GMOCK.
-	appendGrpc := func() {
-		tail = append(tail,
-			internV("--plugin=protoc-gen-grpc_cpp=", grpcCppBinary.prefix(), grpcCppBinary.relString()).any(),
-			internV("--grpc_cpp_out=$(B)/", cppOutRoot).any(),
-		)
-
-		if grpcGmock {
-			tail = append(tail, strGrpcCppOptMock.any())
-		}
-	}
-
-	for i, plugin := range extraPlugins {
-		if grpc && i == grpcIndex {
-			appendGrpc()
-		}
-
-		tail = append(tail,
-			internV("--plugin=protoc-gen-", plugin.Spec.Name, "=", plugin.Binary.prefix(), plugin.Binary.relString()).any(),
-			internV("--", plugin.Spec.Name, "_out=$(B)/", cppOutRoot).any(),
-		)
-
-		for _, piece := range strings.Split(plugin.Spec.ExtraOutFlag, ",") {
-			if piece == "" {
-				continue
-			}
-
-			tail = append(tail, internV("--", plugin.Spec.Name, "_opt=", piece).any())
-		}
-	}
-
-	if grpc && grpcIndex >= len(extraPlugins) {
-		appendGrpc()
-	}
-
-	na.anys.commit(len(tail))
-
-	return PbArgBlocks{head: head, midHead: midHead, midTail: mid, tail: tail[:len(tail):len(tail)]}
+	return PbArgBlocks{head: head, midHead: midHead, midTail: mid}
 }
 
 // _ADD_CPP_PROTO_OUT(_mock$_GRPC_SUF_H) of GRPC_WITH_GMOCK (build/conf/proto.conf).

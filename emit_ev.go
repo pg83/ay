@@ -1,7 +1,6 @@
 package main
 
 var (
-	evEventlogIncludePath     = evEventlogIncludeVFS.string()
 	evExtraProtobufDirectives = quotedDirectives(evExtraProtobufHeaders)
 	evAbseilCleanupDirectives = quotedDirectives(evAbseilCleanupHeaders)
 	evKV                      = KV{P: pkEV, PC: pcYellow}
@@ -39,7 +38,7 @@ func appendEvWitnessExtras(dst []IncludeDirective, evRel STR) []IncludeDirective
 func (e *EmitContext) emitLibraryEvSource(meta SrcMeta) {
 	src := meta.Source
 	ctx, d := e.ctx, e.d
-	event2cppLDRef, event2cppBinary := e.tool(argToolsEvent2cpp)
+	event2cppLDRef, _ := e.tool(argToolsEvent2cpp)
 	evRel := e.protoSourceRel(e.moduleSourceNameANY(src))
 	evRelPath := evRel.string()
 	evSource := e.sourceForEmission(meta)
@@ -65,19 +64,15 @@ func (e *EmitContext) emitLibraryEvSource(meta SrcMeta) {
 	ctx.na.dirs.commit(len(evHParsed))
 	evHParsed = evHParsed[:len(evHParsed):len(evHParsed)]
 
+	// _CPP_EVLOG_CMD (build/conf/proto.conf) ends with $CPP_EV_OPTS: event2cpp, and the
+	// plugins CPP_EV_PROTO_PLUGIN appends.
 	e.emitCppProtoFamilySource(meta, &ProtoSpec{
 		kv:           &evKV,
 		ccFirstOuts:  true,
 		eventPlugins: true,
-		optsTail: ctx.na.anyList(
-			internV("--plugin=protoc-gen-event2cpp=", event2cppBinary.prefix(), event2cppBinary.relString()).any(),
-			argEvent2cppOutB.any(),
-			internV("-I=", evEventlogIncludePath).any(),
-		),
-		toolLDRef:   event2cppLDRef,
-		toolBinary:  event2cppBinary,
-		genRefs:     ctx.na.refList(event2cppLDRef),
-		genHParsed:  evHParsed,
-		genCCExtras: evGenCCExtras,
+		opts:         strCppEvOpts,
+		genRefs:      ctx.na.refList(event2cppLDRef),
+		genHParsed:   evHParsed,
+		genCCExtras:  evGenCCExtras,
 	})
 }

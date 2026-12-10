@@ -1952,11 +1952,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	var preResolved []ResolvedPeer
 
 	confSelf := e.confSelfPeers()
-	frontSet := make(map[ANY]struct{}, len(d.protoCmdPeers))
-
-	for _, p := range d.protoCmdPeers {
-		frontSet[p] = struct{}{}
-	}
 
 	dedupers.with(func(deduper *DeDuper) {
 		peerSeen := func(p STR) bool {
@@ -1988,20 +1983,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			peerKinds = append(peerKinds, kind)
 		}
 
-		for _, p := range d.peerdirs[:d.startPeers] {
+		for _, p := range d.peerdirs {
 			appendUserPeer(p)
-		}
-
-		for _, p := range d.peerdirs[d.startPeers:] {
-			if _, isFront := frontSet[p]; isFront {
-				appendUserPeer(p)
-			}
-		}
-
-		for _, p := range d.peerdirs[d.startPeers:] {
-			if _, isFront := frontSet[p]; !isFront {
-				appendUserPeer(p)
-			}
 		}
 	})
 
