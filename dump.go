@@ -11,9 +11,11 @@ import (
 	json "github.com/goccy/go-json"
 )
 
+// A resource of the graph is any name in $(...) (_OptimizableGraph.resource_pattern,
+// devtools/ya/build/graph.py); DECLARE_EXTERNAL_RESOURCE names may use lower case.
 var (
-	versionedResourceRe = regexp.MustCompile(`\$\(([A-Z][A-Z0-9_]*)-(?:sbr:)?[0-9]+\)`)
-	resourceMountFoldRe = regexp.MustCompile(`\$\(B\)/resources/([A-Z_][A-Z0-9_]*)`)
+	versionedResourceRe = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)-(?:sbr:)?[0-9]+\)`)
+	resourceMountFoldRe = regexp.MustCompile(`\$\(B\)/resources/([A-Za-z_][A-Za-z0-9_]*)`)
 )
 
 var dumpContentFields = []string{
