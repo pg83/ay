@@ -482,18 +482,23 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 	e.dirScratch = directImports
 
 	if spec.genHParsed != nil {
+		// Every output takes the induced dependencies of all the tools of the command: the
+		// ones of its command line and the ones of the variable it ends with, $CPP_EV_OPTS
+		// with event2cpp and the plugins that CPP_EV_PROTO_PLUGIN or the configuration append.
 		genRefs := spec.genRefs
 
-		if len(pe.extraPlugins) != 0 {
-			genRefs = na.noderefs.alloc(len(spec.genRefs) + len(pe.extraPlugins))[:0]
-			genRefs = append(genRefs, spec.genRefs...)
+		if pending.opts != nil && len(pending.opts.refs) > 0 {
+			refs := na.noderefs.alloc(len(spec.genRefs) + len(pending.opts.refs))[:0]
+			refs = append(refs, spec.genRefs...)
 
-			for _, plugin := range pe.extraPlugins {
-				genRefs = append(genRefs, plugin.LDRef)
+			for _, ref := range pending.opts.refs {
+				if ref != 0 && !slices.Contains(refs, ref) {
+					refs = append(refs, ref)
+				}
 			}
 
-			na.noderefs.commit(len(genRefs))
-			genRefs = genRefs[:len(genRefs):len(genRefs)]
+			na.noderefs.commit(len(refs))
+			genRefs = refs[:len(refs):len(refs)]
 		}
 
 		e.register(GeneratedFileSpec{
