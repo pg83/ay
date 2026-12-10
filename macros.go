@@ -193,7 +193,6 @@ func makeDefaultIfEnv() Environment {
 
 	e.setString(envCXX_RT, "libcxxrt")
 
-	e.setString(envCORE_LIBS_OPTIMIZATION, "-O3")
 	e.setString(envOPENSOURCE_PROJECT, "")
 	e.setString(envSANITIZER_TYPE, "")
 	e.setString(envundefined, "undefined")
