@@ -280,6 +280,9 @@ type ModuleStmt struct {
 	Args   []ANY
 	Line   int
 	Prefix string
+	// The module of the configuration the statement names when it is not Name itself but a
+	// module derived from it there (module ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {...}).
+	Conf STR
 }
 
 type MacroGuardStmt struct {

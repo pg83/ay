@@ -2774,6 +2774,30 @@ func (c *Conf) module(name STR, tag string) *confModule {
 	return c.tables.module(name, tag)
 }
 
+// TDirParser::ModuleStatement (devtools/ymake/makefile_loader.cpp) declares a module for every
+// name the configuration defines as one, and the module gets its configuration by
+// TModuleConf::Inherit (devtools/ymake/config/config.cpp): the properties and the body of the
+// parent, its own on top. A module the configuration derives from a module type ay knows
+// (module ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {...}) is that type with its own
+// configuration; the result is 0 for any other name.
+func (c *Conf) derivedModuleType(name STR) TOK {
+	if stmtKindOf(name) == stmtKindProgram {
+		return 0
+	}
+
+	module, _ := c.tables.modules.get(name)
+
+	for module != nil && module.parent != 0 {
+		if stmtKindOf(module.parent) == stmtKindProgram {
+			return internTokSTR(module.parent)
+		}
+
+		module, _ = c.tables.modules.get(module.parent)
+	}
+
+	return 0
+}
+
 func (c *Conf) moduleCommand(module *confModule) string {
 	for ; module != nil; module = c.tables.module(module.parent, "") {
 		if module.cmd != "" {

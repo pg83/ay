@@ -2296,6 +2296,18 @@ func (ctx *GenCtx) varMacroStmts(key ENV, value STR, modulePath STR) []Stmt {
 	return stmts
 }
 
+// The declaration of a module derived in the configuration from a module type ay knows
+// (Conf.derivedModuleType), or nil.
+func derivedModuleStmt(v *UnknownStmt, conf *Conf) *ModuleStmt {
+	name := v.macroName()
+
+	if typ := conf.derivedModuleType(name); typ != 0 {
+		return &ModuleStmt{Name: typ, Args: v.Args, Line: v.Line, Conf: name}
+	}
+
+	return nil
+}
+
 func allowedOutsideModule(s Stmt) bool {
 	switch v := s.(type) {
 	case *IncludeStmt, *MissingIncludeStmt, *ConfigureErrorStmt, *IfStmt, *SetStmt, *DefaultVarStmt, *ModuleStmt, *EndStmt:
@@ -2483,6 +2495,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			ctx.scopeOnlyVariables(modulePath, s, onWarn)
 		}
 
+		if v, ok := s.(*UnknownStmt); ok && !v.Internal && d.moduleStmt == nil && !d.moduleOpening {
+			if module := derivedModuleStmt(v, platform.conf); module != nil {
+				s = module
+			}
+		}
+
 		if d.moduleStmt == nil && !d.moduleOpening && !allowedOutsideModule(s) {
 			name := stmtMacroName(s)
 			row, col := ctx.statementEnd(modulePath, stmtLine(s), name)
@@ -2622,7 +2640,13 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				bindDllModulePrefix(v, env)
 			}
 
-			env.setStringID(envModuleKind, v.Name.str())
+			// TModuleDef::InitModule (devtools/ymake/module_loader.cpp) sets MODULE_KIND to the name
+			// of the statement, the derived module of the configuration too.
+			if v.Conf != 0 {
+				env.setStringID(envModuleKind, v.Conf)
+			} else {
+				env.setStringID(envModuleKind, v.Name.str())
+			}
 			setupYqlModule(d, v.Name, env)
 			setupUdfBaseModule(v, d, env)
 			setupPythonDllModule(v, env)

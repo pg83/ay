@@ -92,6 +92,10 @@ func multimoduleOwner(stmt *ModuleStmt) STR {
 		return strProtoSchema
 	}
 
+	if stmt.Conf != 0 {
+		return stmt.Conf
+	}
+
 	return stmt.Name.str()
 }
 
