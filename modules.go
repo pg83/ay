@@ -4471,7 +4471,18 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			linted = false
 		}
 
-		if len(v.Args) != 0 && v.Args[0] != kwCONFIG_TYPE.any() {
+		// The stock STYLE_CPP(CONFIG_TYPE="") has no parameter for a positional argument, which
+		// then reaches the plugin as the CONFIG_TYPE tuple; a configuration whose STYLE_CPP
+		// takes positional arguments passes them on as it says.
+		absorbed := false
+
+		if d.conf != nil {
+			if macro := d.conf.alias(tokStyleCpp.str()); macro != nil && (macro.sig.vararg != 0 || len(macro.sig.positional) > 0) {
+				absorbed = true
+			}
+		}
+
+		if len(v.Args) != 0 && v.Args[0] != kwCONFIG_TYPE.any() && !absorbed {
 			if linted {
 				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
 			}
