@@ -36,7 +36,7 @@ func (e *EmitContext) fbsNativeContext(in ModuleCCInputs) fbsNativeContext {
 		cFlags:             d.cFlags,
 		cxxFlags:           d.cxxFlags,
 		cOnlyFlags:         d.cOnlyFlags,
-		clangWarnings:      d.clangWarnings,
+		clangWarnings:      d.cc.ClangWarnings,
 		moduleScopeCFlags:  d.moduleScopeCFlags,
 		perSourceCFlags:    in.PerSourceCFlags,
 		noOptimize:         d.cc.NoOptimize,

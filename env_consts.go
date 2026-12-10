@@ -323,6 +323,7 @@ var (
 	envPeerdir                                = internEnv("PEERDIR")
 	envPeerdirTags                            = internEnv("PEERDIR_TAGS")
 	envPeerdirsRulesPath                      = internEnv("PEERDIRS_RULES_PATH")
+	envUserWarningsValue                      = internEnv("_USER_WARNINGS_VALUE")
 	envPerl                                   = internEnv("PERL")
 	envPerlArchlib                            = internEnv("PERL_ARCHLIB")
 	envPerlInclude                            = internEnv("PERL_INCLUDE")

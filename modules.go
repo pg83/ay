@@ -4009,6 +4009,28 @@ func warnUnmodelledMacro(onWarn func(Warn), modulePath string, name TOK) {
 	onWarn(Warn{Kind: WarnUnknownMacro, Message: fmt.Sprintf("%s: macro %q not modelled — implement its upstream semantics (see yatool/build/conf, yatool/build/ymake.core.conf); skipped", modulePath, name.string())})
 }
 
+// CLANG_WARNINGS(Args...) (build/ymake.core.conf) is SET_APPEND(_CLANG_USER_WARNINGS_VALUE
+// ${Args}). The compile commands (_SRC_CPP_CMD and _SRC_C_CMD, build/conf/compilers) pass
+// $_USER_WARNINGS_VALUE, which the configuration sets to $_CLANG_USER_WARNINGS_VALUE when
+// CLANG is yes and to nothing otherwise.
+func userWarnings(env Environment, clang []ANY) []ANY {
+	if len(clang) == 0 {
+		return nil
+	}
+
+	var out []ANY
+
+	for _, word := range strings.Fields(env.string(envUserWarningsValue)) {
+		if word == "$_CLANG_USER_WARNINGS_VALUE" || word == "${_CLANG_USER_WARNINGS_VALUE}" {
+			out = append(out, clang...)
+		} else {
+			out = append(out, shellWordANYs(env.expandVariable(word))...)
+		}
+	}
+
+	return out
+}
+
 // CFLAGS(Flags...) (build/ymake.core.conf) is SET_APPEND_WITH_GLOBAL(USER_CFLAGS $Flags).
 func (d *ModuleData) applyCFlags(ctx *GenCtx, modulePath string, v *CFlagsStmt, env Environment, onWarn func(Warn), platform *Platform) {
 	d.checkFlagSyntax("USER_CFLAGS", v.Flags)

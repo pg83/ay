@@ -2827,7 +2827,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		CXXFlags:             d.cxxFlags,
 		CXXFlagsVar:          d.cxxFlagsVar,
 		COnlyFlags:           d.cOnlyFlags,
-		ClangWarnings:        d.clangWarnings,
+		ClangWarnings:        userWarnings(env, d.clangWarnings),
 		OwnCFlagsGlobal:      ownCFlagsGlobalSelf,
 		OwnCXXFlagsGlobal:    ownCXXFlagsGlobalSelf,
 		OwnCOnlyFlagsGlobal:  ownCOnlyFlagsGlobalSelf,
