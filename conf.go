@@ -46,12 +46,7 @@ type ConfState struct {
 	tables     []*confTables
 	written    []bool
 	original   []bool
-	selected   EnvStore
 	all        EnvStore
-	needed     BitSet
-	seen       BitSet
-	keys       []ENV
-	used       []bool
 	args       DenseMap[STR, []ANY]
 	bindings   *BumpAllocator[confMacroBinding]
 	expansions *BumpAllocator[confMacroExpansion]
@@ -2581,100 +2576,52 @@ type confRecalc struct {
 	value    ConfValue
 }
 
-func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment) *Conf {
+// TBuildConfiguration::PrepareConfiguration (devtools/ymake/conf.cpp) loads the generated
+// configuration into an empty CommandConf: TYmakeConfig::LoadConfig (lang/confreader.cpp)
+// applies its assignments and those of its imports in the order it reads them, and keeps the
+// when blocks as conditions. CompileAndRecalcAllConditions then runs every condition once, in
+// order, on the values loaded (TCondition::RecalcAll and ApplyCondition,
+// lang/config_conditions.cpp). The values found this way replace those of the platform; the
+// variables no statement sets keep theirs. ARCADIA_BUILD_ROOT is set to the build root only
+// after that, over any value the configuration gave it, and ARCADIA_ROOT lives in the
+// variables of a module.
+func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment, rebase *strings.Replacer) *Conf {
 	program := pm.confProgram(root, nil)
 	stmts := program.stmts
-	scratch := pm.cache.conf
+	env := newEnvironment().cloneInto(&pm.cache.conf.all)
 
-	commands := [...]ENV{
-		envComma, envImportMaskVariable, envDefaultAllocator,
-		envCAsCxxFlags, envYqlPythonDir, envPmScript,
-		envSetTsInputsBaseExcludes, envNotsTool, envPeerdirsRulesPath,
-	}
-
-	needed := &scratch.needed
-
-	clear(needed.words.s)
-
-	neededKeys := append(scratch.keys[:0], envSYSINCL)
-
-	neededKeys = append(neededKeys, commands[:]...)
-
-	for _, key := range neededKeys {
-		needed.add(uint32(key))
-	}
-
-	scratch.used = slices.Grow(scratch.used[:0], len(stmts))[:len(stmts)]
-
-	used := scratch.used
-
-	clear(used)
-
-	need := func(key ENV) {
-		if !needed.has(uint32(key)) {
-			needed.add(uint32(key))
-			neededKeys = append(neededKeys, key)
-		}
-	}
-
-	for grown := true; grown; {
-		grown = false
-
-		for i, r := range stmts {
-			if used[i] || !needed.has(uint32(r.stmt.name)) {
-				continue
-			}
-
-			used[i], grown = true, true
-			confValueVars(r.stmt.value, func(name string) { need(internEnv(name)) })
-			r.file.condVars(r.stmt.branch, need)
-		}
-	}
-
-	scratch.keys = neededKeys
-
-	env := platformEnv.cloneInto(&scratch.selected)
-
-	for _, key := range neededKeys {
-		env.unbind(key)
-	}
-
-	for i, r := range stmts {
-		if used[i] && r.stmt.branch == 0 {
+	for _, r := range stmts {
+		if r.stmt.branch == 0 {
 			applyConfStmt(env, *r.stmt, false)
 		}
 	}
 
-	for i, r := range stmts {
-		if used[i] && r.stmt.branch != 0 && r.file.holds(r.stmt.branch, env) {
+	for _, r := range stmts {
+		if r.stmt.branch != 0 && r.file.holds(r.stmt.branch, env) {
 			applyConfStmt(env, *r.stmt, true)
 		}
 	}
 
-	all := platformEnv.cloneInto(&scratch.all)
-
-	for _, r := range stmts {
-		if r.stmt.branch == 0 {
-			applyConfStmt(all, *r.stmt, false)
+	for i, kind := range env.s.kind {
+		if kind == envAbsent {
+			continue
 		}
-	}
 
-	for _, r := range stmts {
-		if r.stmt.branch != 0 && r.file.holds(r.stmt.branch, all) {
-			applyConfStmt(all, *r.stmt, true)
+		key := ENV(i)
+		value := confStringBinding(env, key)
+
+		if rebase != nil {
+			if s := value.value.string(); strings.Contains(s, "$(") {
+				if rebased := rebase.Replace(s); rebased != s {
+					value = confStringValue(rebased)
+				}
+			}
 		}
+
+		value.apply(platformEnv, key)
 	}
 
-	for _, r := range stmts {
-		if key := r.stmt.name; r.stmt.name != 0 && (r.file == root && r.stmt.branch != 0 || !platformEnv.hasBindingID(key)) && all.hasBindingID(key) {
-			confStringBinding(all, key).apply(platformEnv, key)
-		}
-	}
-
-	for _, key := range commands {
-		clear(scratch.seen.words.s)
-		bindConfCommandVariable(key, env, platformEnv, &scratch.seen)
-	}
+	platformEnv.setString(envARCADIA_BUILD_ROOT, "$(B)")
 
 	tables := pm.cache.conf.tablesFor(program)
 	c := &Conf{state: pm.cache.conf, program: program, tables: tables, platformEnv: platformEnv, bases: make([][]ConfAssignment, tables.moduleCount), deepReads: make([][]bool, tables.moduleCount)}
@@ -2687,19 +2634,6 @@ func loadConf(pm *IncludeParserManager, root *ConfFile, platformEnv Environment)
 	})
 
 	return c
-}
-
-func bindConfCommandVariable(key ENV, values, target Environment, seen *BitSet) {
-	if seen.has(uint32(key)) {
-		return
-	}
-
-	seen.add(uint32(key))
-
-	if values.hasBindingID(key) {
-		confStringBinding(values, key).apply(target, key)
-		confValueVars(values.string(key), func(dependency string) { bindConfCommandVariable(internEnv(dependency), values, target, seen) })
-	}
 }
 
 func (c *Conf) sysincl() []string {

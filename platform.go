@@ -147,7 +147,7 @@ func internFlags(flags map[string]string) map[ENV]STR {
 }
 
 func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[string]string, root *ConfFile, pc PlatformConf, cflagsEnv, cxxflagsEnv string) *Platform {
-	rebaseToolchainRoot(flags, tc)
+	rebase := rebaseToolchainRoot(flags, tc)
 
 	clangVer := flags["COMPILER_VERSION"]
 
@@ -243,7 +243,7 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	p.Go = newGoStd(goStdVersion)
 	p.ifEnv = buildPlatformIfEnv(p)
 	p.Linker = pc.Linker.flags(p)
-	p.conf = loadConf(pc.Parsers, root, p.ifEnv)
+	p.conf = loadConf(pc.Parsers, root, p.ifEnv, rebase)
 	p.Sysincl = p.conf.sysincl()
 	p.peerPolicies = pc.Parsers.peerPolicies(p.ifEnv.expand(p.ifEnv.string(envPeerdirsRulesPath)))
 	p.BuildTypeUpperSTR = p.ifEnv.str(envBUILD_TYPE)
@@ -280,19 +280,18 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	return p
 }
 
-func rebaseToolchainRoot(flags map[string]string, tc *Toolchain) {
+func rebaseToolchainRoot(flags map[string]string, tc *Toolchain) *strings.Replacer {
 	if tc.ToolVar == "" {
-		return
+		return nil
 	}
 
-	marker := "$(" + tc.ToolVar + ")"
-	mount := "$(B)/resources/" + tc.MatchRoot + flags["COMPILER_VERSION"]
+	rebase := strings.NewReplacer("$("+tc.ToolVar+")", "$(B)/resources/"+tc.MatchRoot+flags["COMPILER_VERSION"])
 
 	for k, v := range flags {
-		if strings.Contains(v, marker) {
-			flags[k] = strings.ReplaceAll(v, marker, mount)
-		}
+		flags[k] = rebase.Replace(v)
 	}
+
+	return rebase
 }
 
 func buildPlatformIfEnv(p *Platform) Environment {
