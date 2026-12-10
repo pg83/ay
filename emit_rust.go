@@ -25,6 +25,11 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	globals = e.scriptModuleResources([][]ResourceDecl{globals})
 	result.ResourceGlobalClosure = globals
+
+	// The commands of the module (COPY_FILE, RUN_PROGRAM ...) produce their outputs before
+	// the crate reads them: ${input=TEXT:_RUST_INPUTS} of the crate command names a file
+	// such a command writes into the build directory of the module.
+	e.emitDeclaredProducers(nil)
 	var direct, dependencies, native []VFS
 
 	directPeers := map[VFS]bool{}
