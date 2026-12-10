@@ -470,6 +470,7 @@ type ModuleData struct {
 	resourceDeclStmts       []*DeclareResourceStmt
 	primaryOutput           string
 	inducedDeps             ParsedIncludeSet
+	inducedTyped            []TypedInclude
 	setVars                 SetVars
 	confModule              *confModule
 	consumerTags            STR
@@ -5319,10 +5320,17 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			d.setVars.append(nameID, args)
 		}
 	case tokInducedDeps:
-
+		// TModuleBuilder::RememberStatement (devtools/ymake/module_builder.cpp) keeps the files
+		// under their type, and an output of a command that runs this tool applies the types
+		// its include processor uses (TIndDepsRule, devtools/ymake/include_processors): a
+		// header the ones of TCHeaderIncludeProcessor, a C-like source the ones of
+		// TCLikeIncludeProcessor, which the buckets hold; the other processors read the
+		// typed list.
 		if len(v.Args) >= 2 {
-			toHeader := v.Args[0] != strCpp2.any()
-			toCpp := v.Args[0] != strH.any()
+			kind := v.Args[0].string()
+			typ := internStr(kind)
+			toHeader := cHeaderInducedType(kind)
+			toCpp := cSourceInducedType(kind)
 
 			for _, pTok := range v.Args[1:] {
 				if pTok.vfs() == 0 {
@@ -5332,6 +5340,8 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 				}
 
 				dir := IncludeDirective{kind: includeQuoted, target: includeTarget(pTok)}
+
+				d.inducedTyped = append(d.inducedTyped, TypedInclude{Type: typ, Include: dir})
 
 				if toHeader {
 					d.inducedDeps = appendParsedDirectives(d.inducedDeps, parsedIncludesHeader, dir)

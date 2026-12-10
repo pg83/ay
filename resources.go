@@ -805,7 +805,8 @@ func (e *EmitContext) genPrebuiltProgram() *ModuleEmitResult {
 		LDRef:          ref,
 		LDPath:         &dst,
 
-		InducedDeps: d.inducedDeps,
+		InducedDeps:  d.inducedDeps,
+		InducedTyped: d.inducedTyped,
 	}
 
 	ctx.memoPut(instance, result)

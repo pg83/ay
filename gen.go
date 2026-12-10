@@ -158,6 +158,7 @@ type ModuleEmitResult struct {
 	PeerSbomClosureRefs             []NodeRef
 	PeerSbomClosurePaths            []VFS
 	InducedDeps                     ParsedIncludeSet
+	InducedTyped                    []TypedInclude
 	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
 	sharedScope                     *SharedCompileScope
@@ -2704,6 +2705,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			PeerSbomClosureRefs:             peerSbomRefs,
 			PeerSbomClosurePaths:            peerSbomPaths,
 			InducedDeps:                     d.inducedDeps,
+			InducedTyped:                    d.inducedTyped,
 			ModuleStmtName:                  d.moduleStmt.Name,
 			CFlagsGlobal:                    effectiveCFlagsGlobal,
 			dynamicLink:                     d.dynamicLink,

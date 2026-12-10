@@ -238,12 +238,27 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 		appendPath(path)
 	}
 
-	if bucket != parsedIncludesLocal {
-		for _, ref := range info.GeneratorRefs {
-			if tool, _ := s.moduleByRef.get(ref); tool != nil {
-				for _, directive := range tool.InducedDeps.bucket(bucket) {
-					appendDirective(directive)
-				}
+	// A generated file takes the INDUCED_DEPS of the tools of its command of the types its
+	// include processor uses (TDGIterAddable::UseProps, devtools/ymake/add_iter.cpp): a C
+	// file the bucket of its kind, any other file the typed entries its processor takes.
+	for _, ref := range info.GeneratorRefs {
+		tool, _ := s.moduleByRef.get(ref)
+
+		if tool == nil {
+			continue
+		}
+
+		if bucket != parsedIncludesLocal {
+			for _, directive := range tool.InducedDeps.bucket(bucket) {
+				appendDirective(directive)
+			}
+
+			continue
+		}
+
+		for _, include := range tool.InducedTyped {
+			if s.usesInducedType(file, include.Type) {
+				appendDirective(include.Include)
 			}
 		}
 	}
@@ -694,10 +709,6 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 		}
 	}
 
-	if len(info.GeneratorRefs) == 0 || bucket == parsedIncludesLocal {
-		return out
-	}
-
 	for _, gref := range info.GeneratorRefs {
 		tool, _ := s.moduleByRef.get(gref)
 
@@ -705,8 +716,18 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 			continue
 		}
 
-		for _, entry := range tool.InducedDeps.bucket(bucket) {
-			out = sc.resolve(out, vfsPath, incDir, entry)
+		if bucket != parsedIncludesLocal {
+			for _, entry := range tool.InducedDeps.bucket(bucket) {
+				out = sc.resolve(out, vfsPath, incDir, entry)
+			}
+
+			continue
+		}
+
+		for _, include := range tool.InducedTyped {
+			if !sc.noResolve && s.usesInducedType(vfsPath, include.Type) {
+				out = sc.resolve(out, vfsPath, incDir, include.Include)
+			}
 		}
 	}
 

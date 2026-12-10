@@ -72,6 +72,24 @@ func splitInducedDeps(args []ANY) ([]TypedInclude, []ANY) {
 	return includes, plain
 }
 
+// The induced dependencies a C header uses: TCHeaderIncludeProcessor
+// (devtools/ymake/include_processors/cpp_processor.cpp) takes the types h and h+cpp.
+func cHeaderInducedType(name string) bool {
+	return name == "h" || name == "h+cpp"
+}
+
+// The induced dependencies a C-like source uses: TCLikeIncludeProcessor
+// (devtools/ymake/include_processors/cpp_processor.cpp) takes the types cpp, h+cpp and xscpp.
+func cSourceInducedType(name string) bool {
+	return name == "cpp" || name == "h+cpp" || name == "xscpp"
+}
+
+// The induced dependencies a .proto uses: TProtoIncludeProcessor
+// (devtools/ymake/include_processors/proto_processor.cpp) takes the type proto.
+func protoInducedType(name string) bool {
+	return name == "proto"
+}
+
 func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
 	parser, _ := s.parsers.registry.registeredParserFor(file.relString())
 	name := kind.string()
@@ -79,14 +97,14 @@ func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
 	switch parser.(type) {
 	case CIncludeDirectiveParser:
 		if isHeaderSource(file.relString()) {
-			return name == "h" || name == "h+cpp"
+			return cHeaderInducedType(name)
 		}
 
-		return name == "cpp" || name == "h+cpp" || name == "xscpp"
+		return cSourceInducedType(name)
 	case CythonIncludeDirectiveParser:
 		return name == "pyx"
 	case ProtoIncludeDirectiveParser, CfgProtoIncludeDirectiveParser:
-		return name == "proto"
+		return protoInducedType(name)
 	case GoCgoIncludeDirectiveParser:
 		return name == "go"
 	}

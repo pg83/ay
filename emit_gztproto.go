@@ -36,7 +36,6 @@ func (ctx *GenCtx) gztProtoSource(instance ModuleInstance, gztSource VFS, scanCt
 	}
 
 	converterRef, converterBin := ctx.toolRef(instance.Platform, argDictGazetteerConverter)
-	inducedProtos := gztConverterInducedProtos(ctx)
 	na := ctx.emit.nodeArenas()
 	env := envVarsVCS
 	gzRef := ctx.emit.reserve()
@@ -71,6 +70,9 @@ func (ctx *GenCtx) gztProtoSource(instance ModuleInstance, gztSource VFS, scanCt
 
 	*pending = PendingEmit{fn: pe, publication: ctx.emit.pendingPublication()}
 
+	// The .proto takes the proto INDUCED_DEPS of the converter as includes, and passes the
+	// other types on to the commands that read it (TProtoIncludeProcessor,
+	// devtools/ymake/include_processors/proto_processor.cpp).
 	reg.register(GeneratedFileSpec{
 		OutputPath:     genProto,
 		GztProto:       producer,
@@ -78,7 +80,8 @@ func (ctx *GenCtx) gztProtoSource(instance ModuleInstance, gztSource VFS, scanCt
 		OwnerModule:    instance.Path,
 		OwnerChain:     ctx.ownerChain(instance.Path, instance.Platform),
 		ProducerRef:    gzRef,
-		ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: gztGeneratedProtoParse(ctx, scanner, gztSource, inducedProtos)},
+		GeneratorRefs:  na.refList(converterRef),
+		ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: gztGeneratedProtoParse(ctx, scanner, gztSource)},
 		OnUse:          pending,
 	})
 
@@ -136,50 +139,9 @@ func gztCmdArgs(na *NodeArenas, converterBin VFS, protoInclude []VFS, gztSource,
 	return args[:len(args):len(args)]
 }
 
-func gztConverterInducedProtos(ctx *GenCtx) []VFS {
-	res := ctx.toolResult(argDictGazetteerConverter)
-
-	var out []VFS
-
-	seen := make(map[VFS]struct{}, 2)
-
-	for _, dir := range res.InducedDeps.bucket(parsedIncludesCpp) {
-		var v VFS
-
-		if tv := dir.target.vfs(); tv != 0 {
-			if !extIsProto(tv.relString()) {
-				continue
-			}
-
-			v = tv.rel().source()
-		} else {
-			t := dir.target.string()
-
-			if !extIsProto(t) {
-				continue
-			}
-
-			v = source(strings.TrimPrefix(strings.TrimPrefix(t, "$(S)/"), "$(B)/"))
-		}
-
-		if _, ok := seen[v]; ok {
-			continue
-		}
-
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-
-	return out
-}
-
-func gztGeneratedProtoParse(ctx *GenCtx, scanner *IncludeScanner, gztSource VFS, inducedProtos []VFS) []IncludeDirective {
+func gztGeneratedProtoParse(ctx *GenCtx, scanner *IncludeScanner, gztSource VFS) []IncludeDirective {
 	gztLocal := scanner.parsedBucketForInput(gztSource, parsedIncludesLocal, nil)
-	local := ctx.na.dirs.alloc(len(inducedProtos) + len(gztLocal))[:0]
-
-	for _, v := range inducedProtos {
-		local = append(local, IncludeDirective{kind: includeQuoted, target: includeTarget(v.rel().any())})
-	}
+	local := ctx.na.dirs.alloc(len(gztLocal))[:0]
 
 	for _, dir := range gztLocal {
 		t := dir.target.string()
