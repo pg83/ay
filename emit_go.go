@@ -570,14 +570,18 @@ func (e *EmitContext) flushGoSrcs() {
 	na := ctx.na
 	dir := instance.Path.relString()
 	out := build(dir, "/gen.symabis")
-	tail := na.anys.alloc(5 + len(e.goRes.AsmFiles))
+	asm := e.goAsmFlags()
+	tail := na.anys.alloc(4 + len(asm) + len(e.goRes.AsmFiles))
 	nt := 0
 	push := func(x STR) { tail[nt] = x.any(); nt++ }
 
-	push(internStr(instance.Platform.Go.importPath(dir)))
+	// gobuild.py passes FLAGS -p get_import_path(unit) to _GO_COMPILE_SYMABIS: "main" for a
+	// main package, else the import path of the module without a trailing /gotest; the flags of
+	// $GO_ASM_FLAGS_VALUE follow.
+	push(internStr(e.goImportPath()))
 
-	if instance.Platform.PIC {
-		push(strShared)
+	for _, flag := range asm {
+		push(internStr(flag))
 	}
 
 	push(strGensymabis)
@@ -838,11 +842,41 @@ func (e *EmitContext) goToolchainSboms() ([]NodeRef, []VFS) {
 }
 
 func (e *EmitContext) goToolCmdFlagsFor() []ANY {
-	if e.instance.Platform.PIC {
-		return goToolCmdFlagsPic
+	pic := e.instance.Platform.PIC
+	base := goToolCmdFlags
+
+	if pic {
+		base = goToolCmdFlagsPic
 	}
 
-	return goToolCmdFlags
+	asm := e.goAsmFlags()
+
+	if len(asm) == 0 && !pic || pic && len(asm) == 1 && asm[0] == strShared.string() {
+		return base
+	}
+
+	out := append(make([]ANY, 0, len(asm)+3), strAsmFlags.any())
+
+	for _, flag := range asm {
+		out = append(out, internStr(flag).any())
+	}
+
+	out = append(out, strCompileFlags.any())
+
+	if pic {
+		out = append(out, strShared.any())
+	}
+
+	return e.ctx.na.anyList(out...)
+}
+
+// $GO_ASM_FLAGS_VALUE (build/conf/go.conf): the -shared a Go module adds when ($PIC == "yes"
+// || $PIE == "yes") and the flags of GO_ASM_FLAGS, given to the assembler of the module and
+// to its symabis.
+func (e *EmitContext) goAsmFlags() []string {
+	env := Environment{s: &e.frame.ifEnv}
+
+	return strings.Fields(env.expand(env.string(envGO_ASM_FLAGS_VALUE)))
 }
 
 func (e *EmitContext) goIncludedSrcs(goRes *GoSrcsResult) []VFS {

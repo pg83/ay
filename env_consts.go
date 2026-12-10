@@ -164,6 +164,7 @@ var (
 	envGO_PROTO                               = internEnv("GO_PROTO")
 	envCgo2CflagsValue                        = internEnv("CGO2_CFLAGS_VALUE")
 	envCPP_PROTO_SUFFIXES                     = internEnv("CPP_PROTO_SUFFIXES")
+	envGO_ASM_FLAGS_VALUE                     = internEnv("GO_ASM_FLAGS_VALUE")
 	envGoProtoV2                              = internEnv("GO_PROTO_V2")
 	envGoProtoGenPlugins                      = internEnv("GO_PROTO_GEN_PLUGINS")
 	envGO_TEST_IMPORT_PATH                    = internEnv("GO_TEST_IMPORT_PATH")
