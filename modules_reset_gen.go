@@ -92,7 +92,6 @@ func (x *ModuleData) reset() {
 		copyFiles:            scrub(x.copyFiles),
 		resources:            scrub(x.resources),
 		bundles:              scrub(x.bundles),
-		noCheckImports:       x.noCheckImports[:0],
 		pyRegister:           x.pyRegister[:0],
 		ragel6Flags:          x.ragel6Flags[:0],
 		resourceDeclStmts:    scrub(x.resourceDeclStmts),

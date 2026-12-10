@@ -19,6 +19,7 @@ type pythonImportMask struct {
 	original    string
 	hasOriginal bool
 	resource    *ResourceItem
+	raw         string
 }
 
 func initPythonImportMask(env Environment, d *ModuleData) {
@@ -81,21 +82,7 @@ func finishPythonImportMask(env Environment, d *ModuleData) {
 		return
 	}
 
-	base := runProgramSourceEnv(env, &d.sourceEnv)
-
-	base.setANY(envImportMaskVariable, d.importMask.base.any())
-
-	expanded := expandConfigMacroBody(raw, base)
-
-	for _, mask := range strings.Fields(strings.ReplaceAll(expanded, `${"$"}`, "$")) {
-		if mask != `""` && mask != `''` {
-			d.noCheckImports = append(d.noCheckImports, internStr(mask).any())
-		}
-	}
-
-	if len(d.noCheckImports) == 0 {
-		d.noCheckImports = append(d.noCheckImports, str5.any())
-	}
+	d.importMask.raw = raw
 
 	sum := md5.Sum([]byte(raw))
 	id := strings.ToLower(strings.TrimRight(enc32.StdEncoding.EncodeToString(sum[:]), "="))
@@ -104,7 +91,40 @@ func finishPythonImportMask(env Environment, d *ModuleData) {
 	d.importMask.resource = &ResourceItem{Path: "-", Key: kv}
 }
 
-func legacyConfigurationCommand(text string, env Environment, variable, value, base string) CompilerFlagValue {
+// The import test reads the masks with get_values_list(unit, 'NO_CHECK_IMPORTS_FOR_VALUE')
+// of build/plugins/_dart_fields.py, which expands them with unit.get_subst: only the dart
+// of the import test does, so a mask that expansion rejects fails that test alone.
+func pythonImportMasks(env Environment, d *ModuleData) []ANY {
+	if d.importMask.resource == nil {
+		return nil
+	}
+
+	var scratch EnvStore
+
+	base := runProgramSourceEnv(env, &scratch)
+
+	base.setANY(envImportMaskVariable, d.importMask.base.any())
+
+	var masks []ANY
+
+	for _, mask := range strings.Fields(strings.ReplaceAll(expandConfigMacroBody(d.importMask.raw, base), `${"$"}`, "$")) {
+		if mask != `""` && mask != `''` {
+			masks = append(masks, internStr(mask).any())
+		}
+	}
+
+	if len(masks) == 0 {
+		masks = append(masks, str5.any())
+	}
+
+	return masks
+}
+
+// TCommands::TInliner::GetVariableDefinition (devtools/ymake/command_store.cpp) expands a
+// variable met again inside its own definition with the definition it shadows (BaseVal):
+// the value of the configuration for a variable the module sets. A variable that shadows
+// nothing, or a deeper self-reference, is a "self-contradictory variable definition".
+func legacyConfigurationCommand(text string, env, inherited Environment, variable, value, base string) CompilerFlagValue {
 	var resources []STR
 	env.resourceUses = &resources
 
@@ -124,11 +144,18 @@ func legacyConfigurationCommand(text string, env Environment, variable, value, b
 			}
 
 			if depths[name] != 0 {
-				if name != variable || depths[name] != 1 {
+				shadowed, ok := base, name == variable
+
+				if !ok {
+					shadowed, ok = inherited.lookup(name)
+					ok = ok && shadowed != definition
+				}
+
+				if !ok || depths[name] != 1 {
 					throwFmt("self-contradictory variable definition (%s)", name)
 				}
 
-				definition = base
+				definition = shadowed
 			}
 
 			if scalar || term {

@@ -199,7 +199,7 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 		}
 
 		if !isProgramModuleType(e.d.moduleStmt.Name) || e.d.unit.Tag != 0 || len(e.resources) > 0 || e.d.pythonSourceCallback {
-			if len(e.d.noCheckImports) > 0 {
+			if e.d.importMask.resource != nil {
 				positions = append(positions, ProducerPos{kind: prodPyNoCheck})
 			}
 

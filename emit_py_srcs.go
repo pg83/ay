@@ -852,7 +852,7 @@ func (e *EmitContext) emitNoCheckImportsObjcopy() ([]NodeRef, []VFS) {
 	env := Environment{s: &e.frame.ifEnv}
 	raw := env.string(envImportMaskVariable)
 
-	item.ExpandedCmd = legacyConfigurationCommand(item.Key, env, importMaskVariable, raw, d.importMask.base.string())
+	item.ExpandedCmd = legacyConfigurationCommand(item.Key, env, e.instance.Platform.ifEnv, importMaskVariable, raw, d.importMask.base.string())
 
 	return e.packResources(ResourcePack{Tag: d.unit.HashTag, DontCompress: true, Items: []ResourceItem{item}})
 }

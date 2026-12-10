@@ -126,7 +126,7 @@ func (e *EmitContext) importTestSuites(binary VFS, globals []ResourceDecl) []*Te
 		env: d.test.env, supportsTestParameters: true, smoothShutdown: []string{"SIGUSR2"}, importCheckEnv: true, noRetries: true, projectBuildDeps: true,
 		skipped: !env.is(envExternalPyFiles, strEmpty)}
 
-	skips := slices.Clone(d.noCheckImports)
+	skips := pythonImportMasks(env, d)
 
 	s.runCmd = func(work string, _ TestChunk) []ANY {
 		out := work + "/testing_out_stuff"

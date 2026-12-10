@@ -489,7 +489,6 @@ type ModuleData struct {
 	strip                   bool
 	unit                    ModuleUnit
 	importMask              pythonImportMask
-	noCheckImports          []ANY
 	noCheckImportsDisabled  bool
 	pyRegister              []PyRegistration
 	ragel6Flags             []ANY
