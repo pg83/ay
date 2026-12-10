@@ -521,6 +521,9 @@ type ModuleData struct {
 	subscribers             []STR
 	recurseKinds            []TOK
 	discovering             bool
+
+	// A configured macro call in progress, and whether a statement of its body has thrown.
+	inConfMacro, macroAborted bool
 }
 
 type DeclaredToken struct {

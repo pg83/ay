@@ -3696,7 +3696,20 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 		return
 	}
 
+	// A statement of the body that throws (CheckEx of TModuleDef::ProcessSetAppendWithGlobal,
+	// devtools/ymake/module_loader.cpp) ends the whole call: the makefile reader reports it
+	// and goes on with the next statement of the makefile.
+	if !d.inConfMacro {
+		d.inConfMacro = true
+
+		defer func() { d.inConfMacro, d.macroAborted = false, false }()
+	}
+
 	platform.conf.macroCalls(macro, v, env, &d.confMacroDepth, onWarn, modulePath, func(name STR, args []ANY) {
+		if d.macroAborted {
+			return
+		}
+
 		if baseMacro(name) && (handled || d.interpreting) || dirStatement(name) && d.interpreting {
 			return
 		}

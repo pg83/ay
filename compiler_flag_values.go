@@ -277,6 +277,8 @@ func (d *ModuleData) exportsGlobalOperands(ctx *GenCtx, modulePath, name string,
 		onWarn(statementSyntaxErrorIn(ctx.fs, d.statementFile(ctx, modulePath), modulePath, line, macro,
 			"SET_APPEND with GLOBAL for "+name+" is not applied in this kind of module. Skip this options: "+vecDump(operands)))
 
+		d.macroAborted = d.inConfMacro
+
 		return false
 	}
 }
