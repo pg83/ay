@@ -75,6 +75,8 @@ type EmitContext struct {
 	ccWrappers         map[VFS]*renderedFragment
 	cowSibling         *SharedCompileScope
 	cowSiblingLoaded   bool
+	binLibObjects      map[VFS]NodeRef
+	binLibLoaded       bool
 	arPlugin           *renderedFragment
 	arPluginDone       bool
 	linkLibExtra       *renderedFragment

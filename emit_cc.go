@@ -161,6 +161,10 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		reserved, in = ref, shared
 	}
 
+	if ref, ok := e.binLibObject(out); ok {
+		return ref, out, true
+	}
+
 	if e.deferCC {
 		if !e.submitOutput(out) {
 			return 0, out, false

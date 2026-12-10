@@ -161,6 +161,7 @@ type ModuleEmitResult struct {
 	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
 	cowShared                       *SharedCompileScope
+	binLibObjects                   map[VFS]NodeRef
 	cowPartial                      bool
 	ModuleStmtName                  TOK
 	persisted                       bool
@@ -3224,6 +3225,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	if d.cppProtoModule() && instance.Alt == 0 {
 		result.cowShared = e.sharedCompileScope(local, global)
+	}
+
+	if d.unit.Tag == unitTagPy3BinLib {
+		result.binLibObjects = collectedObjectRefs(local, global)
 	}
 
 	result.cowPartial = d.cowPartial

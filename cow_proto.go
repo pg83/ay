@@ -387,3 +387,45 @@ func (e *EmitContext) cowArchiveName(name string) string {
 
 	return strings.TrimSuffix(name, suffix) + env.expand(env.string(envMODULE_SUFFIX))
 }
+
+func collectedObjectRefs(objects ...CollectedObjs) map[VFS]NodeRef {
+	var refs map[VFS]NodeRef
+
+	for _, collected := range objects {
+		for i, out := range collected.outs {
+			if refs == nil {
+				refs = map[VFS]NodeRef{}
+			}
+
+			refs[out] = collected.refs[i]
+		}
+	}
+
+	return refs
+}
+
+// PY3_PROGRAM (build/conf/python.conf) declares PY3_BIN before PY3_BIN_LIB, and both compile
+// the SRCS of the makefile. TModule::AddEntry (devtools/ymake/module_state.cpp) puts an
+// output of a submodule into the shared entries of the makefile, so an object both add is
+// one node, assembled by the submodule that adds it last (TNodeAddCtx::AddOutput,
+// SetReassemble), PY3_BIN_LIB, and the program links that node. PY3_BIN_LIB, a peer of
+// PY3_BIN (.PEERDIRSELF), is configured first here, so PY3_BIN takes its object as it is.
+func (e *EmitContext) binLibObject(out VFS) (NodeRef, bool) {
+	if e.d.unit.Tag != unitTagPy3Bin {
+		return 0, false
+	}
+
+	if !e.binLibLoaded {
+		e.binLibLoaded = true
+
+		sibling := ModuleInstance{Path: e.instance.Path, Kind: KindLib, Language: e.instance.Language, Platform: e.instance.Platform}
+
+		if result := e.ctx.memoGet(sibling); result != nil {
+			e.binLibObjects = result.binLibObjects
+		}
+	}
+
+	ref, ok := e.binLibObjects[out]
+
+	return ref, ok
+}
