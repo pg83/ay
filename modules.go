@@ -1985,6 +1985,17 @@ func (d *ModuleData) flattenConfMacro(ctx *GenCtx, modulePath string, kind Modul
 			return
 		}
 
+		// TModuleDef::ProcessBodyMacroCalls (devtools/ymake/module_loader.h) runs the base
+		// macros of every macro the body reaches as the statement is read. A macro whose body
+		// carries no statement of the module (ENV: two SET_APPENDs) is a statement read at
+		// once, as in the makefile itself (deferStmt), not a part of the body to replay when
+		// the statements are interpreted.
+		if platform.conf.statementKey(platform.conf.moduleAlias(d.confModule, callee)).parse {
+			collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
+
+			return
+		}
+
 		d.deferGuard(platform, callee)
 
 		for _, s := range stmts {
