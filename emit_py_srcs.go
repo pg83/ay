@@ -889,6 +889,7 @@ func (e *EmitContext) emitPyRegistration(registration PyRegistration) {
 	}
 
 	regCppVFS := build(instance.Path.relString(), "/", regCpp)
+	produced := e.codegen.lookup(regCppVFS) != nil
 	env := envVarsVCS
 
 	pyCmdArgs := na.anyList(
@@ -914,10 +915,10 @@ func (e *EmitContext) emitPyRegistration(registration PyRegistration) {
 		ProducerRef: pyRef,
 	})
 
-	e.enqueueSrc(SrcMeta{
+	e.enqueueBodySrc(SrcMeta{
 		Source: regCppVFS.any(), Prio: stmtPrioDefault, Global: true,
 		Compile: spec,
-	})
+	}, produced)
 }
 
 type PyGenResEntry struct {

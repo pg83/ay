@@ -681,6 +681,26 @@ func (e *EmitContext) enqueueSrc(meta SrcMeta) {
 	}
 }
 
+// A source that the body of a macro adds, like SRCS(GLOBAL $Func.reg3.cpp) of _PY3_REGISTER.
+// The module builder processes the body before the call itself
+// (TModuleBuilder::ProcessConfigMacroCalls, devtools/ymake/module_builder.h), so the compile of
+// the source is queued ahead of the command that generates it, and
+// TModuleBuilder::RecursiveAddInputs (devtools/ymake/module_builder.cpp) moves a command whose
+// input is not produced yet to the back of the queue, where enqueueSrc puts it. The compile
+// keeps its place when a module processed before has already produced the source: PY3_BIN_LIB
+// for PY3_BIN.
+func (e *EmitContext) enqueueBodySrc(meta SrcMeta, produced bool) {
+	e.enqueueSrc(meta)
+
+	if produced && e.commandQueueActive && e.deferCC {
+		last := len(e.prodOrder) - 1
+		queued := e.prodOrder[last]
+
+		copy(e.prodOrder[e.commandHead+1:], e.prodOrder[e.commandHead:last])
+		e.prodOrder[e.commandHead] = queued
+	}
+}
+
 func (e *EmitContext) producersOnly() bool {
 	return e.instance.Demand == demandNone && (e.instance.Kind == KindForeignDescent || e.instance.Language == LangFbsJavaNative)
 }
