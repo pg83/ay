@@ -58,10 +58,13 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
 
+	var peerTemplates []VFS
+
 	for _, peer := range peers {
 		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
 			inputs = append(inputs, info.Includes...)
 			inputs = append(inputs, info.Templates...)
+			peerTemplates = append(peerTemplates, info.Templates...)
 		}
 	}
 
@@ -213,14 +216,17 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(command.Args...)), Env: envVarsVCS}),
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(outputs...), KV: &rustKV,
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
-		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...)), text: na.vfsList(textInputs...)},
+		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...), na.vfsList(peerTemplates...)), text: na.vfsList(append(textInputs, peerTemplates...)...)},
 	}, nil)
 
 	if len(textTemplates) > 0 {
 		// The .in rule of the JSON visitor (devtools/ymake/json_visitor.cpp): the included
 		// deps and the included inputs of a template go to the node that builds from it, so
 		// a module that links the archive of the crate sees its templates and a module
-		// behind another peer does not.
+		// behind another peer does not. They are included deps of the crate, which a crate
+		// that peers it takes in (IsDirectPeerdirDep with PassPeers), so such a crate also
+		// sees what the templates include: the .in inputs of their producers, as the
+		// templates are roots of its node.
 		e.codegen.setModuleTemplates(out, na.vfsList(textTemplates...))
 	}
 
