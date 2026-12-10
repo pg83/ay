@@ -162,31 +162,34 @@ type ModuleEmitResult struct {
 	noStartTarget                   bool
 	cowShared                       *SharedCompileScope
 	binLibObjects                   map[VFS]NodeRef
-	cowPartial                      bool
-	ModuleStmtName                  TOK
-	persisted                       bool
-	fixedName                       bool
-	DescClosure                     []DescProtoPeer
-	ResourceGlobalClosure           []ResourceDecl
-	privateResourceGlobals          []ResourceDecl
-	java                            *JavaModule
-	TestSuites                      []*TestSuite
-	testProject                     VFS
-	testPeers                       []*ModuleEmitResult
-	variantOrder                    int
-	license                         STR
-	features                        STR
-	checkProvides                   bool
-	transitiveState                 uint8
-	tools                           []*ModuleEmitResult
-	transitive                      *transitiveInfo
-	provided                        *providedSummary
-	reachEpoch                      uint32
-	blacklistRule                   STR
-	inIsolated                      bool
-	finishSeq                       uint32
-	testWalkEpoch                   uint32
-	discoverEpoch                   uint32
+	// MODULE_TAG of the module, which an explicit PEERDIR from a tagged module checks
+	// against its PEERDIR_TAGS.
+	ModuleTag              STR
+	cowPartial             bool
+	ModuleStmtName         TOK
+	persisted              bool
+	fixedName              bool
+	DescClosure            []DescProtoPeer
+	ResourceGlobalClosure  []ResourceDecl
+	privateResourceGlobals []ResourceDecl
+	java                   *JavaModule
+	TestSuites             []*TestSuite
+	testProject            VFS
+	testPeers              []*ModuleEmitResult
+	variantOrder           int
+	license                STR
+	features               STR
+	checkProvides          bool
+	transitiveState        uint8
+	tools                  []*ModuleEmitResult
+	transitive             *transitiveInfo
+	provided               *providedSummary
+	reachEpoch             uint32
+	blacklistRule          STR
+	inIsolated             bool
+	finishSeq              uint32
+	testWalkEpoch          uint32
+	discoverEpoch          uint32
 }
 
 func protoResultWholeArchiveCmdPaths(res *ProtoSrcsResult) []VFS {
@@ -1727,6 +1730,13 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	moduleName := frame.entry.moduleName()
 	sandboxVariants := frame.entry.sandboxVariants
 	e := newEmitContextIn(frame, ctx, instance, d, nil)
+	moduleTag := internStr(env.string(envMODULE_TAG))
+
+	defer func() {
+		if result != nil && result.ModuleTag == 0 {
+			result.ModuleTag = moduleTag
+		}
+	}()
 
 	if d.confModule != nil {
 		variantOrder = d.confModule.order
@@ -2121,6 +2131,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		if peerResult.missingMakefile {
 			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(instance.Path.relString()), Error: "[[alt1]]PEERDIR[[rst]] to " + ctx.missingDirectory(p) + "[[imp]]$S/" + p.string() + "[[rst]]"})
+
+			continue
+		}
+
+		if explicit && !e.peerTagsAllow(env, peerVFS, peerResult) {
+			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: makeFileWhere(instance.Path.relString()), Error: "[[alt1]]PEERDIR[[rst]] from module tagged [[alt1]]" + env.string(envMODULE_TAG) + "[[rst]] to [[imp]]$S/" + p.string() + "[[rst]] is prohibited by incompatible tags and skipped"})
 
 			continue
 		}

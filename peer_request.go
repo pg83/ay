@@ -264,3 +264,32 @@ func (ctx *GenCtx) peerTagSet(tags STR) []STR {
 
 	return set
 }
+
+// TModule::ImportPeerdirTags (devtools/ymake/module_state.cpp) and the peer search of
+// TUpdIter (devtools/ymake/add_iter.cpp): an explicit PEERDIR from a module with a tag
+// checks the tag of the peer in every directory (TMatchPeerRequest::CheckAll), not only in
+// a multimodule one, whose variant the tags already select. The peer passes when its tag is
+// one of PEERDIR_TAGS, the empty tag being __EMPTY__ there.
+func (e *EmitContext) peerTagsAllow(env Environment, peer VFS, result *ModuleEmitResult) bool {
+	consumerTag := env.string(envMODULE_TAG)
+
+	if consumerTag == "" || multimoduleShapes[multimoduleOwner(e.ctx.dirDeclaration(peer, e.instance.Platform))] != nil {
+		return true
+	}
+
+	tags := consumerPeerTags(e.d, env)
+
+	if tags == 0 || tags.string() == "" {
+		return true
+	}
+
+	peerTag := result.ModuleTag
+
+	for _, tag := range e.ctx.peerTagSet(tags) {
+		if tag == peerTag || peerTag.string() == "" && tag.string() == "__EMPTY__" {
+			return true
+		}
+	}
+
+	return false
+}
