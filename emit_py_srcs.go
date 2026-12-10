@@ -389,7 +389,18 @@ func (e *EmitContext) appendPyResEntries(out []PyGenResEntry, ps PySrc) []PyGenR
 	}
 
 	if !d.pyBuildNoPYC {
-		entry := PyGenResEntry{token: e.resStr2(srcRel, suffix), key: ps.Module, yapyc: true, path: e.pyYapycOf(ps)}
+		dst := srcRel
+
+		// onpy_srcs (build/plugins/pybuild.py) moves the bytecode of a ${ARCADIA_ROOT}/ source
+		// to the build root (to_build_root): the resource reads the generated file from there.
+		// ay keeps the root of such a source written as $(S)/.
+		if rest, ok := strings.CutPrefix(srcRel, "${ARCADIA_ROOT}/"); ok {
+			dst = "${ARCADIA_BUILD_ROOT}/" + rest
+		} else if rest, ok := strings.CutPrefix(srcRel, "$(S)/"); ok {
+			dst = "$(B)/" + rest
+		}
+
+		entry := PyGenResEntry{token: e.resStr2(dst, suffix), key: ps.Module, yapyc: true, path: e.pyYapycOf(ps)}
 
 		if rooted, ok := moduleRootedVFS(e.instance.Path.relString(), entry.token); ok {
 			entry.path = rooted
