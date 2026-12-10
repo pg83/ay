@@ -157,12 +157,8 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		out, _ = composeCCPaths(e.instance, srcRel, srcVFS, in, ccObjectSuffix(e.instance, in))
 	}
 
-	if ref, shared, ok := e.cowSharedObject(out, in); ok && (reserved == 0 || reserved == ref) {
+	if ref, shared, ok := e.sharedObject(out, in); ok && (reserved == 0 || reserved == ref) {
 		reserved, in = ref, shared
-	}
-
-	if ref, ok := e.binLibObject(out); ok {
-		return ref, out, true
 	}
 
 	if e.deferCC {

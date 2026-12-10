@@ -160,8 +160,7 @@ type ModuleEmitResult struct {
 	InducedDeps                     ParsedIncludeSet
 	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
-	cowShared                       *SharedCompileScope
-	binLibObjects                   map[VFS]NodeRef
+	sharedScope                     *SharedCompileScope
 	// MODULE_TAG of the module, which an explicit PEERDIR from a tagged module checks
 	// against its PEERDIR_TAGS.
 	ModuleTag              STR
@@ -3247,12 +3246,8 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result.SbomComponentPath = ownSbomPath
 	result.ResourceGlobalClosure = resourceGlobalsClosure
 
-	if d.cppProtoModule() && instance.Alt == 0 {
-		result.cowShared = e.sharedCompileScope(local, global)
-	}
-
-	if d.unit.Tag == unitTagPy3BinLib {
-		result.binLibObjects = collectedObjectRefs(local, global)
+	if (d.cppProtoModule() && instance.Alt == 0) || d.unit.Tag == unitTagPy3BinLib {
+		result.sharedScope = e.sharedCompileScope(local, global)
 	}
 
 	result.cowPartial = d.cowPartial
@@ -3287,7 +3282,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	ctx.memoPut(instance, result)
 
-	if result.cowShared != nil {
+	if d.cppProtoModule() && instance.Alt == 0 {
 		ctx.genCowProtoSibling(instance)
 	}
 

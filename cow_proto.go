@@ -60,13 +60,16 @@ func (ctx *GenCtx) cowSiblingOnly(path STR, platform *Platform) bool {
 	return ctx.cowSibling.Alt == 1 && ctx.cowSibling.Path.rel() == path && ctx.cowSibling.Platform == platform
 }
 
-// What CPP_PROTO gives the objects that CPP_COW_PROTO adds after it. The command of a node
-// is assembled by the last module that adds its output (TNodeAddCtx::AddOutput with
-// SetReassemble, devtools/ymake/add_node_context_inline.h), so the local variables of the
-// compile -- CFLAGS, CLANG_WARNINGS, the wrapper -- are those of CPP_COW_PROTO; the include
-// directories and the global variables are substituted when the graph is rendered, from the
-// module of the walk (TJSONVisitor::AddAddincls and AddGlobalVars,
-// devtools/ymake/json_visitor.cpp), which is CPP_PROTO, the start target that reaches them.
+// What a submodule gives the objects that a later submodule of the same makefile adds again:
+// CPP_PROTO to CPP_COW_PROTO, PY3_BIN_LIB to PY3_BIN. TModule::AddEntry
+// (devtools/ymake/module_state.cpp) puts such an output into the shared entries of the
+// makefile, so it is one node, and its command is assembled by the last module that adds it
+// (TNodeAddCtx::AddOutput with SetReassemble, devtools/ymake/add_node_context_inline.h): the
+// local variables of the compile -- CFLAGS, CLANG_WARNINGS, the wrapper -- are those of the
+// later submodule. The include directories and the global variables are substituted when the
+// graph is rendered, from the module of the walk (TJSONVisitor::AddAddincls and
+// AddGlobalVars, devtools/ymake/json_visitor.cpp), which is the earlier submodule, the one
+// that reaches them first.
 type SharedCompileScope struct {
 	addIncl, peerAddInclGlobal                                   []VFS
 	pchFlagsGlobal                                               []ANY
@@ -104,24 +107,38 @@ func (e *EmitContext) sharedCompileScope(objects ...CollectedObjs) *SharedCompil
 	return scope
 }
 
-// The object CPP_PROTO has already added under the same output: CPP_COW_PROTO assembles
-// its command in place, in the scope of CPP_PROTO.
-func (e *EmitContext) cowSharedObject(out VFS, in ModuleCCInputs) (NodeRef, ModuleCCInputs, bool) {
-	if !e.d.cowProtoModule() {
-		return 0, in, false
+// The submodule of the same makefile that adds the objects of this one before it:
+// OrderSubModules (devtools/ymake/config/config.cpp) puts the .PEERDIRSELF targets of a
+// submodule before it. CPP_PROTO for CPP_COW_PROTO, which has .PEERDIRSELF=CPP_PROTO
+// (build/internal/conf/project_specific/apphost.conf), and PY3_BIN_LIB for PY3_BIN, which
+// has .PEERDIRSELF=PY3_BIN_LIB (PY3_PROGRAM, build/conf/python.conf).
+func (e *EmitContext) earlierSubmodule() (ModuleInstance, bool) {
+	instance := e.instance
+
+	switch {
+	case e.d.cowProtoModule():
+		return ModuleInstance{Path: instance.Path, Kind: instance.Kind, Language: instance.Language, Platform: instance.Platform}, true
+	case e.d.unit.Tag == unitTagPy3Bin:
+		return ModuleInstance{Path: instance.Path, Kind: KindLib, Language: instance.Language, Platform: instance.Platform}, true
 	}
 
-	if !e.cowSiblingLoaded {
-		e.cowSiblingLoaded = true
+	return ModuleInstance{}, false
+}
 
-		sibling := ModuleInstance{Path: e.instance.Path, Kind: e.instance.Kind, Language: e.instance.Language, Platform: e.instance.Platform}
+// The object the earlier submodule has already added under the same output: this module
+// assembles its command in place, in the scope of the earlier one.
+func (e *EmitContext) sharedObject(out VFS, in ModuleCCInputs) (NodeRef, ModuleCCInputs, bool) {
+	if !e.sharedScopeLoaded {
+		e.sharedScopeLoaded = true
 
-		if result := e.ctx.memoGet(sibling); result != nil {
-			e.cowSibling = result.cowShared
+		if sibling, ok := e.earlierSubmodule(); ok {
+			if result := e.ctx.memoGet(sibling); result != nil {
+				e.sharedScope = result.sharedScope
+			}
 		}
 	}
 
-	scope := e.cowSibling
+	scope := e.sharedScope
 
 	if scope == nil {
 		return 0, in, false
@@ -386,46 +403,4 @@ func (e *EmitContext) cowArchiveName(name string) string {
 	env := Environment{s: &e.frame.ifEnv}
 
 	return strings.TrimSuffix(name, suffix) + env.expand(env.string(envMODULE_SUFFIX))
-}
-
-func collectedObjectRefs(objects ...CollectedObjs) map[VFS]NodeRef {
-	var refs map[VFS]NodeRef
-
-	for _, collected := range objects {
-		for i, out := range collected.outs {
-			if refs == nil {
-				refs = map[VFS]NodeRef{}
-			}
-
-			refs[out] = collected.refs[i]
-		}
-	}
-
-	return refs
-}
-
-// PY3_PROGRAM (build/conf/python.conf) declares PY3_BIN before PY3_BIN_LIB, and both compile
-// the SRCS of the makefile. TModule::AddEntry (devtools/ymake/module_state.cpp) puts an
-// output of a submodule into the shared entries of the makefile, so an object both add is
-// one node, assembled by the submodule that adds it last (TNodeAddCtx::AddOutput,
-// SetReassemble), PY3_BIN_LIB, and the program links that node. PY3_BIN_LIB, a peer of
-// PY3_BIN (.PEERDIRSELF), is configured first here, so PY3_BIN takes its object as it is.
-func (e *EmitContext) binLibObject(out VFS) (NodeRef, bool) {
-	if e.d.unit.Tag != unitTagPy3Bin {
-		return 0, false
-	}
-
-	if !e.binLibLoaded {
-		e.binLibLoaded = true
-
-		sibling := ModuleInstance{Path: e.instance.Path, Kind: KindLib, Language: e.instance.Language, Platform: e.instance.Platform}
-
-		if result := e.ctx.memoGet(sibling); result != nil {
-			e.binLibObjects = result.binLibObjects
-		}
-	}
-
-	ref, ok := e.binLibObjects[out]
-
-	return ref, ok
 }
