@@ -4462,8 +4462,19 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 			d.srcs = append(d.srcs, SrcMeta{Source: source(dir + "/" + name).any(), Prio: stmtPrioDefault, Seq: d.nextDeclSeq()})
 		}
 	case tokStyleCpp:
+		// _ADD_CPP_LINTER_CHECK (build/plugins/ytest.py) returns before it creates the dart
+		// record in CPP_ANALYSIS_MODE and when the module does NO_LINT() (none or
+		// none_internal), so the record of a bad CONFIG_TYPE fails only for a module that lints.
+		linted := !env.is(envCppAnalysisMode, strYes)
+
+		if noLint := env.string(envNoLintValue); noLint == "none" || noLint == "none_internal" {
+			linted = false
+		}
+
 		if len(v.Args) != 0 && v.Args[0] != kwCONFIG_TYPE.any() {
-			onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
+			if linted {
+				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Unexpected error while creating dart record TypeError('sequence item 0: expected str instance, tuple found'), field LINT-CONFIGS"})
+			}
 		} else {
 			d.collectCPPStyle(v, env)
 		}
