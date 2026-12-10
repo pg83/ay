@@ -126,6 +126,8 @@ func main() {
 }
 
 func dispatch(argv []string) {
+	setOwnProcessGroup(argv)
+
 	g, rest := parseGlobalFlags(argv[1:])
 	code := runCommand(rest, g)
 
@@ -158,6 +160,8 @@ func parseGlobalFlags(argv []string) (g GlobalFlags, rest []string) {
 		case k == "verbose" || k == "v":
 			g.Verbose = true
 		case k == "no-report":
+		// Read by setOwnProcessGroup before the flags are parsed.
+		case k == "no-new-pgroup":
 		default:
 			throwFmt("unknown global flag %q", a)
 		}
