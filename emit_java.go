@@ -473,11 +473,11 @@ func (ctx *GenCtx) javaRegisterProducers(jm *JavaModule, frame *ModuleFrame) {
 	for _, stmt := range d.runPrograms {
 		// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp) takes an output whose
 		// extension is an input of the module even when it is noauto, so the .java files a
-		// RUN_PROGRAM writes with OUT_NOAUTO are members of the jar.
+		// RUN_PROGRAM writes with OUT_NOAUTO or STDOUT_NOAUTO are members of the jar.
 		add(stmt.OUTFiles)
 		add(stmt.OUTNoAutoFiles)
 
-		if stmt.StdoutFile != nil && !stmt.StdoutNoAuto {
+		if stmt.StdoutFile != nil {
 			add([]ANY{*stmt.StdoutFile})
 		}
 	}
