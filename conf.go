@@ -1424,6 +1424,89 @@ func (p *confProgram) markDirBodies() {
 	}
 
 	p.markPeerPolicyBodies()
+	p.markFamilyGuards()
+}
+
+// TModuleDef::ProcessBodyMacroCalls (devtools/ymake/module_loader.h) makes a statement of
+// every macro a body reaches, of the member of a family the first argument of the call
+// selects too (PrepareMacroCall), and TModuleBuilder::MacroToVarStatement
+// (devtools/ymake/module_builder.cpp) switches on the conditions of each. A body that
+// reaches a family with a member that calls a macro with conditions is marked: the static
+// walk of deferBodyGuards cannot tell which member the call selects.
+func (p *confProgram) markFamilyGuards() {
+	for _, macro := range p.genericBodies {
+		for i := range macro.calls {
+			macro.calls[i].macro = p.macros[macro.calls[i].name]
+		}
+	}
+
+	bodies := func(yield func(*ConfMacro) bool) {
+		for _, macro := range p.macros {
+			if macro != nil && !yield(macro) {
+				return
+			}
+		}
+
+		for _, macro := range p.genericBodies {
+			if !yield(macro) {
+				return
+			}
+		}
+	}
+
+	guarded, families := map[*ConfMacro]bool{}, map[STR]bool{}
+
+	for grown := true; grown; {
+		grown = false
+
+		for macro := range bodies {
+			if guarded[macro] {
+				continue
+			}
+
+			for _, call := range macro.calls {
+				if nested := call.macro; !baseMacro(call.name) && (nested != nil && (nested.conditions || guarded[nested]) || nested == nil && families[call.name]) {
+					guarded[macro], grown = true, true
+
+					break
+				}
+			}
+		}
+
+		for key, special := range p.specials {
+			if guarded[special] && !families[key.name] {
+				families[key.name], grown = true, true
+			}
+		}
+
+		for name, generic := range p.genericBodies {
+			if guarded[generic] && !families[name] {
+				families[name], grown = true, true
+			}
+		}
+	}
+
+	if len(families) == 0 {
+		return
+	}
+
+	for grown := true; grown; {
+		grown = false
+
+		for macro := range bodies {
+			if macro.familyGuards {
+				continue
+			}
+
+			for _, call := range macro.calls {
+				if nested := call.macro; nested == nil && families[call.name] || nested != nil && nested.familyGuards {
+					macro.familyGuards, grown = true, true
+
+					break
+				}
+			}
+		}
+	}
 }
 
 // The macros whose flattened body calls the base macro _PEERDIR_POLICY, new in the
@@ -3210,6 +3293,10 @@ type ConfMacro struct {
 	value      STR
 	locals     []confMacroLocal
 	expansions *IntMap[*confMacroExpansion]
+
+	// The body reaches a family whose members call macros with conditions, so which of
+	// those it calls depends on the arguments of the call.
+	familyGuards bool
 }
 
 type confMacroLocal struct {
@@ -3730,6 +3817,10 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 	if handled && !macro.dirs {
 		d.deferBodyGuards(platform, macro, 0)
 
+		if macro.familyGuards {
+			d.deferFamilyGuards(platform, macro, v, env, onWarn, modulePath)
+		}
+
 		if confBodyVariableMacros[v.Name] {
 			d.applyBodyVariables(ctx, modulePath, kind, language, v, 0, env, onWarn, platform)
 		} else if macro.peerPolicy {
@@ -3836,6 +3927,40 @@ func (d *ModuleData) deferBodyGuards(platform *Platform, macro *ConfMacro, depth
 			d.deferBodyGuards(platform, call.macro, depth+1)
 		}
 	}
+}
+
+// The body of a statement is flattened with the arguments of its calls
+// (TModuleDef::ProcessBodyMacroCalls, devtools/ymake/module_loader.h), so a call of a family
+// reaches the member its first argument selects and the macros that member calls. The
+// guard of the member itself is not switched on: its conditions test the guard of the
+// generic name (TConfBuilder::EnterMacro, devtools/ymake/lang/confreader.cpp) and the
+// statement bears the mangled name of the member.
+func (d *ModuleData) deferFamilyGuards(platform *Platform, macro *ConfMacro, v UnknownStmt, env Environment, onWarn func(Warn), modulePath string) {
+	platform.conf.macroCalls(macro, v, env, &d.confMacroDepth, onWarn, modulePath, func(name STR, args []ANY) {
+		if baseMacro(name) || dirStatement(name) {
+			return
+		}
+
+		if _, family := platform.conf.program.generics[name]; !family {
+			if nested := platform.conf.alias(name); nested != nil && nested.familyGuards {
+				d.deferFamilyGuards(platform, nested, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, env, onWarn, modulePath)
+			}
+
+			return
+		}
+
+		member := platform.conf.special(name, args)
+
+		if member == nil {
+			return
+		}
+
+		d.deferBodyGuards(platform, member, 0)
+
+		if member.familyGuards {
+			d.deferFamilyGuards(platform, member, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, env, onWarn, modulePath)
+		}
+	})
 }
 
 func undefinedVariableArg(text string, env Environment) bool {
