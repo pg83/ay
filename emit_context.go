@@ -77,6 +77,7 @@ type EmitContext struct {
 	cowSiblingLoaded   bool
 	binLibObjects      map[VFS]NodeRef
 	binLibLoaded       bool
+	directPeerOutputs  []VFS
 	arPlugin           *renderedFragment
 	arPluginDone       bool
 	linkLibExtra       *renderedFragment
@@ -495,6 +496,12 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 				if info != nil && info.onUse() != nil {
 					e.touchFbsNativeInput(info)
 				}
+			}
+
+			// A peer output the node reaches through other peers brings its included deps
+			// (the included build inputs above) and not what its inputs include.
+			if _, transitive := slices.BinarySearch(node.input.transitive, input); transitive {
+				continue
 			}
 
 			if info != nil || input.isSource() && !text {

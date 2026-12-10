@@ -58,9 +58,15 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
 
-	var peerTemplates []VFS
+	var peerTemplates, peerOutputs []VFS
 
 	for _, peer := range peers {
+		// .PEERDIR_POLICY=as_build_from of _RUST_BASE (build/conf/rust.conf): the crate
+		// builds from the outputs of its peers, and takes their included inputs.
+		if out := moduleOutputPath(peer.result); out != 0 {
+			peerOutputs = append(peerOutputs, out)
+		}
+
 		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
 			inputs = append(inputs, info.Includes...)
 			inputs = append(inputs, info.Templates...)
@@ -216,7 +222,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(command.Args...)), Env: envVarsVCS}),
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(outputs...), KV: &rustKV,
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
-		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...), na.vfsList(peerTemplates...)), text: na.vfsList(append(textInputs, peerTemplates...)...)},
+		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...), na.vfsList(peerTemplates...), na.vfsList(peerOutputs...)), text: na.vfsList(append(textInputs, peerTemplates...)...)},
 	}, nil)
 
 	if len(textTemplates) > 0 {

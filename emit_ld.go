@@ -305,7 +305,7 @@ func (e *EmitContext) emitLD(
 		Env:  envFull, Inputs: inputs, Outputs: outputs,
 		KV:        kv,
 		DepRefs:   deps,
-		Resources: instance.Platform.UsesLinkResources}, input: InputSpec{link: true},
+		Resources: instance.Platform.UsesLinkResources}, input: InputSpec{link: true, transitive: e.transitivePeerOutputs(peerLibPaths)},
 	}
 
 	if dyn != nil {
@@ -726,4 +726,20 @@ func composeLDInputs(na *NodeArenas, ccPaths []VFS, peerLibPaths []VFS, pluginPa
 	na.inputs.commit(len(chunks))
 
 	return InputChunks(chunks[:len(chunks):len(chunks)])
+}
+
+// The archives of the link closure that are not outputs of a direct peer, sorted: a module
+// builds from its direct peers only, and reaches the others through them.
+func (e *EmitContext) transitivePeerOutputs(paths []VFS) []VFS {
+	var out []VFS
+
+	for _, p := range paths {
+		if !slices.Contains(e.directPeerOutputs, p) {
+			out = append(out, p)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
 }

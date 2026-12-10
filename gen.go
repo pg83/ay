@@ -2884,6 +2884,14 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	e = newEmitContextIn(frame, ctx, instance, d, &frame.peerCtx)
 
+	// The outputs of the direct peers: the module builds from them and reaches the other
+	// modules of its closure through them.
+	for _, peer := range resolved {
+		if out := moduleOutputPath(peer.result); out != 0 {
+			e.directPeerOutputs = append(e.directPeerOutputs, out)
+		}
+	}
+
 	scanAddIncl := d.cc.AddIncl
 
 	e.sprotoAdjustProtoEnv()
