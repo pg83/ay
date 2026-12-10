@@ -331,7 +331,12 @@ func (e *EmitContext) emitLDPlugins() {
 	for _, name := range e.d.ldPlugins {
 		src := e.moduleSourceVFS(name)
 		dst := build(e.instance.Path.relString(), "/", name.string(), ".pyplugin")
-		ref := e.ctx.emit.reserve()
+		ref := e.siblingOutputRef([]VFS{dst})
+
+		if ref == 0 {
+			ref = e.ctx.emit.reserve()
+		}
+
 		instance := e.instance
 
 		instance.Platform = e.ctx.target

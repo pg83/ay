@@ -216,6 +216,32 @@ func (e *EmitContext) emitNode(node NodeSpec) NodeRef {
 	return e.ctx.emit.emitNodePtr(&node.Node)
 }
 
+// TNodeAddCtx::AddOutput (devtools/ymake/add_node_context_inline.h) keeps one node per
+// output path: an output that a sibling submodule of the same makefile has already added
+// is that node, the module that adds it again assembles its command there (SetReassemble),
+// so the last one wins, and TModule::AddEntry (devtools/ymake/module_state.cpp) records it
+// among the own entries of both, where TActionGraphEncoder::SubmitAction
+// (devtools/ymake/model/action_graph.cpp) finds a second submission of one module. The
+// node of the sibling, or 0; the registry keeps the sibling as the owner, so the outputs
+// are noted as own entries of this module.
+func (e *EmitContext) siblingOutputRef(outputs []VFS) NodeRef {
+	info := e.codegen.lookup(outputs[0])
+
+	if info == nil || info.InputsOnly || info.ProducerRef == 0 || info.OwnerModule != e.instance.Path || info.OwnerSerial == e.frame.serial {
+		return 0
+	}
+
+	if e.commandOutputs == nil {
+		e.commandOutputs = map[VFS]bool{}
+	}
+
+	for _, out := range outputs {
+		e.commandOutputs[out] = true
+	}
+
+	return info.ProducerRef
+}
+
 func (e *EmitContext) emitReservedNode(node NodeSpec, ref NodeRef) {
 	e.resolveNodeCodegenDeps(&node)
 	e.ctx.emit.emitReservedNodePtr(&node.Node, ref)

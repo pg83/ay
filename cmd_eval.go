@@ -177,7 +177,7 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	}
 
 	for _, output := range ev.outputs {
-		if info := e.codegen.lookup(output.path); info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial == e.frame.serial {
+		if info := e.codegen.lookup(output.path); info != nil && info.OwnerModule == e.instance.Path && (info.OwnerSerial == e.frame.serial || e.commandOutputs[output.path]) {
 			e.ctx.onWarn(Warn{Kind: WarnDupSrc, Where: makeFileWhere(e.instance.Path.relString()), Error: ymakeVFS(output.path) + " was already added in this project. Skip command: " + name.string()})
 
 			return
@@ -1899,7 +1899,13 @@ func (ev *CmdEval) renderModuleCommand(e *EmitContext, text STR) {
 
 func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 	node, toolRefs := ev.node(e, target)
-	ref := e.emitNode(node)
+	ref := e.siblingOutputRef(node.Outputs)
+
+	if ref != 0 {
+		e.emitReservedNode(node, ref)
+	} else {
+		ref = e.emitNode(node)
+	}
 
 	if target != 0 {
 		e.register(GeneratedFileSpec{OutputPath: target, ProducerRef: ref, GeneratorRefs: toolRefs})
