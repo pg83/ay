@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 var (
 	docsKV           = KV{P: pkDO, PC: pcLightCyan, ShowOut: true}
@@ -24,9 +28,22 @@ func (e *EmitContext) genDocs() *ModuleEmitResult {
 	for _, p := range d.peerdirs {
 		peer := p.string()
 
+		if !e.docsPeerDirectory(p.str()) {
+			continue
+		}
+
 		switch ctx.moduleName(peer) {
 		case tokDocs, tokDocsLibrary, tokProtoLibrary:
 		case tokResourcesLibrary:
+			// PEERDIR_TAGS of the documentation modules (build/conf/docs.conf) take no
+			// resource library: a PEERDIR of the makefile to one is reported, the resource
+			// peers of the configuration (PEERDIR+=build/platform/yfm) are optional.
+			if slices.Contains(d.explicitPeers, p) {
+				e.incompatiblePeer(peer)
+
+				continue
+			}
+
 			resourcePeers = append(resourcePeers, peer)
 
 			continue
@@ -246,4 +263,47 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 	node.Module = true
 
 	return e.emitLazyModuleNode(node, peers)
+}
+
+// The checks TModuleBuilder makes of the directory a PEERDIR names, before it looks for a
+// variant of the peer: the module's own directory, a file, a missing directory or one without
+// ya.make, a makefile without modules. Reports false when the PEERDIR was rejected.
+func (e *EmitContext) docsPeerDirectory(dir STR) bool {
+	ctx, instance := e.ctx, e.instance
+	where := makeFileWhere(instance.Path.relString())
+
+	if !dir.cleanPath() {
+		dir = internStr(path.Clean(dir.string()))
+	}
+
+	target := dir.source()
+
+	if target == instance.Path {
+		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: where, Error: moduleNodeName(instance, &ModuleEmitResult{}, e.d.moduleStmt) + " has PEERDIR to its own dir"})
+
+		return false
+	}
+
+	if !ctx.fs.listdir(dir).listable() {
+		if present, isDir := ctx.fs.existsID(srcRootRel, dir); present && !isDir {
+			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to non-directory $S/" + dir.string()})
+
+			return false
+		}
+	}
+
+	if !ctx.fs.isFileID(dir, strYaMake) {
+		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "[[alt1]]PEERDIR[[rst]] to " + ctx.missingDirectory(dir) + "[[imp]]$S/" + dir.string() + "[[rst]]"})
+
+		return false
+	}
+
+	if ctx.dirDeclaration(target, ctx.target) == nil {
+		ctx.noModuleRef(target)
+		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "No modules for [[alt1]]PEERDIR[[rst]] in [[imp]]$S/" + dir.string() + "[[rst]]"})
+
+		return false
+	}
+
+	return true
 }

@@ -9,6 +9,12 @@ import (
 func (e *EmitContext) genPeerModule(instance ModuleInstance) *ModuleEmitResult {
 	result := genModule(e.ctx, instance)
 
+	// A peer whose tags the module does not take has no variant for it: the caller reports
+	// it as an incompatible PEERDIR.
+	if result == nil {
+		return nil
+	}
+
 	e.recordPeerModule(result)
 
 	return result
