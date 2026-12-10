@@ -255,8 +255,15 @@ func (e *EmitContext) renderProtoOpts(protoVFS VFS, name STR) *ProtoOpts {
 		}
 	}
 
-	if len(ev.outputs) > 0 || len(ev.includes) > 0 {
-		throwFmt("%s: outputs and output includes in %s are not supported", e.instance.Path.relString(), name.string())
+	if len(ev.outputs) > 0 {
+		throwFmt("%s: outputs in %s are not supported", e.instance.Path.relString(), name.string())
+	}
+
+	// The output includes of a command are its induced dependencies of type "*", which every
+	// output applies whatever its include processor (TAddDepContext::InduceDeps ->
+	// ApplyOutputIncludes, devtools/ymake/add_node_context.cpp).
+	for _, include := range ev.includes {
+		opts.induced = append(opts.induced, TypedInclude{Type: str5, Include: IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(include)}})
 	}
 
 	for _, input := range ev.inputs {
@@ -473,14 +480,8 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			Scoped:         &pending.scoped,
 		})
 
-		if pending.opts != nil && len(pending.opts.induced) > 0 {
-			for _, output := range pending.outputs {
-				e.scanner.inheritInducedIncludes(output, pending.opts.induced, nil)
-			}
-		}
-
 		e.codegen.setMainOut(pbRef, pending.outputs)
-		e.completeProtoFileInputs(protoVFS, pending.outputs)
+		e.completeProtoFileInputs(protoVFS, pending.outputs, pending.opts)
 
 		return e.protoCCOutputs(pending.outputs)
 	}
@@ -659,21 +660,23 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		}
 	}
 
-	if pending.opts != nil && len(pending.opts.induced) > 0 {
-		for _, output := range pending.outputs {
-			e.scanner.inheritInducedIncludes(output, pending.opts.induced, nil)
-		}
-	}
-
 	e.codegen.setMainOut(pbRef, pending.outputs)
-	e.completeProtoFileInputs(protoVFS, pending.outputs)
+	e.completeProtoFileInputs(protoVFS, pending.outputs, pending.opts)
 
 	return e.protoCCOutputs(pending.outputs)
 }
 
-func (e *EmitContext) completeProtoFileInputs(input VFS, outputs []VFS) {
+// The outputs take the induced dependencies of the command: its own and the ones its source
+// passes on.
+func (e *EmitContext) completeProtoFileInputs(input VFS, outputs []VFS, opts *ProtoOpts) {
+	var own []TypedInclude
+
+	if opts != nil {
+		own = opts.induced
+	}
+
 	for _, output := range outputs {
-		e.scanner.inheritInducedIncludes(output, nil, []VFS{input})
+		e.scanner.inheritInducedIncludes(output, own, []VFS{input})
 	}
 
 	e.filePending = append(e.filePending, func() {

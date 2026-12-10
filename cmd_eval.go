@@ -988,7 +988,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		out = out[:mark]
 	case cmdFnOutputInclude:
 		for _, w := range words {
-			if path := cmdTypedPath(w.string()); path != 0 {
+			if path := cmdKnownPath(w.string()); path != 0 {
 				w = path.any()
 			}
 
@@ -1004,7 +1004,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		for _, w := range words {
 			if text := w.string(); w.vfs() == 0 && vfsHasPrefix(text) {
 				w = internClean(text).any()
-			} else if path := cmdTypedPath(text); path != 0 {
+			} else if path := cmdKnownPath(text); path != 0 {
 				w = path.any()
 			}
 
@@ -1267,6 +1267,25 @@ func cmdTypedPath(text string) VFS {
 
 	if rel, ok := strings.CutPrefix(text, "$B/"); ok {
 		return internClean("$(B)/" + rel)
+	}
+
+	return 0
+}
+
+// An include the command names resolves a path under ${ARCADIA_ROOT} or ${ARCADIA_BUILD_ROOT}
+// to the typed path (TPathResolver::ResolveAsKnown, devtools/ymake/resolver/path_resolver.cpp,
+// with NPath::ToYPath, devtools/ymake/common/npath.h): a variable of the root is not
+// substituted in a module (InitModuleVars marks it DontExpand), so it reaches the command
+// as written when a quoted transformation body names the path.
+func cmdKnownPath(text string) VFS {
+	if path := cmdTypedPath(text); path != 0 {
+		return path
+	}
+
+	for _, root := range [...]struct{ variable, typed string }{{"${ARCADIA_ROOT}", "$(S)/"}, {"${ARCADIA_BUILD_ROOT}", "$(B)/"}} {
+		if rest, ok := strings.CutPrefix(text, root.variable); ok {
+			return internClean(root.typed + strings.Trim(rest, "/"))
+		}
 	}
 
 	return 0

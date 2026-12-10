@@ -91,6 +91,11 @@ func protoInducedType(name string) bool {
 }
 
 func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
+	// Every output uses the output includes, the type "*" (TUpdIter::RestoreOutputNodeInducedDeps).
+	if kind == str5 {
+		return true
+	}
+
 	parser, _ := s.parsers.registry.registeredParserFor(file.relString())
 	name := kind.string()
 
