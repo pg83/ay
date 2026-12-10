@@ -321,10 +321,22 @@ func makePlatforms(fs *Tree, mf *MakeFlags, parsers *IncludeParserManager, rootY
 		targetOptFlags["DISABLE_FLAKE8_MIGRATIONS"] = "yes"
 	}
 
-	hOS, hISA := resolvePlatform(mf.hostPlat)
+	// resolve_toolchains and execution_host_platform (devtools/ya/build/configuration.py): the
+	// host is the one asked for, else Linux x86-64 for a distributed build, else this machine;
+	// the target is the one asked for, else this machine for a distributed build and the host
+	// for a local one.
+	hostSpec := mf.hostPlat
+
+	if hostSpec == "" && mf.dist {
+		hostSpec = string(PlatformDefaultLinuxX8664)
+	}
+
+	hOS, hISA := resolvePlatform(hostSpec)
 	targetSpec := mf.targetPlat
 
-	if targetSpec == "" {
+	if targetSpec == "" && mf.dist {
+		targetSpec = string(makePlatformID(hostOS(), hostISA()))
+	} else if targetSpec == "" {
 		targetSpec = string(makePlatformID(hOS, hISA))
 	}
 
