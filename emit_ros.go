@@ -42,7 +42,7 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 
 	defer func() {
 		ev.bindings = arena
-		ev.locals, ev.auto, ev.inline, ev.textWords = nil, false, false, nil
+		ev.locals, ev.auto, ev.inline, ev.textWords, ev.renames = nil, false, false, nil, nil
 
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
@@ -107,6 +107,23 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 	}
 
 	ev.render(command.template().script)
+
+	if renames := ev.mainFirstRenames(); renames != nil {
+		ev.start(e.ctx, e, call.macro)
+
+		if call.main != 0 {
+			ev.setMainInput(call.main)
+		}
+
+		ev.renames = renames
+
+		for _, arg := range known {
+			ev.renderDeepArg(arg, nil)
+		}
+
+		ev.render(command.template().script)
+		ev.renames = nil
+	}
 
 	node, toolRefs := ev.node(e, 0)
 	produced := &ConfProduced{node: node, toolRefs: toolRefs, outputs: append([]CmdOutput(nil), ev.outputs...), includes: append([]ANY(nil), ev.includes...), induced: append([]TypedInclude(nil), ev.induced...)}

@@ -129,6 +129,33 @@ print("int from_stdout;")
         argv = action["cmds"][0]["cmd_args"]
         self.assertEqual(list(map(self.rooted, argv[2:])), [west, "unlisted.cpp.raw", east])
 
+    def test_argument_outputs_follow_the_main_output_first_order(self):
+        # An argument names an output by its coordinate, the place the output took when the
+        # command collected it (TCommands::Preevaluate, devtools/ymake/command_store.cpp),
+        # and the evaluator reads that place in OUTPUT (TCommands::EvalConst), which
+        # TMakeCommand::MineInputsAndOutputs (devtools/ymake/mkcmd.cpp) fills with the node itself
+        # first: the main output FindMainElemOrDefault (devtools/ymake/model/action_graph.cpp)
+        # picks, then the other outputs in the order they were collected.
+        self.configure_command("RUN_PYTHON3", [
+            ("${hide;output:OUT}", "${hide;output:OUT} ${hide;main;output:RECEIPT}"),
+        ])
+        self.library("""\
+SET(RECEIPT receipt.cpp)
+RUN_PYTHON3(generate.py west.cpp east.cpp OUT west.cpp east.cpp)
+""")
+        self.write("generate.py", """\
+import sys
+from pathlib import Path
+for file in (*sys.argv[1:], "receipt.cpp"):
+    Path(file).write_text("static int generated;\\n")
+""")
+
+        graph = self.graph(LINUX)
+        action = self.node(graph, "receipt.cpp")
+        self.assertEqual(action["outputs"], self.paths("receipt.cpp", "west.cpp", "east.cpp"))
+        argv = action["cmds"][0]["cmd_args"]
+        self.assertEqual(list(map(self.rooted, argv[2:])), self.paths("receipt.cpp", "west.cpp"))
+
     def test_configured_secondary_collision_rejects_the_whole_group(self):
         self.configure_command("RUN_PYTHON3", [
             ("${hide;output:OUT}",

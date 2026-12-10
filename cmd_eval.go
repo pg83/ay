@@ -99,6 +99,9 @@ type CmdEval struct {
 	// glob of DECLARE_IN_DIRS): ymake does not parse such an input (an IsGlob input of
 	// TActionInputResolver::Resolve).
 	textWords map[ANY]bool
+	// The paths the outputs the arguments name read as, set while the command is rendered
+	// again because its main output is not the first it collects (mainFirstRenames).
+	renames [][2]VFS
 }
 
 func (ctx *GenCtx) takeCmdEval() *CmdEval {
@@ -151,7 +154,7 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings, ev.renames = arena, nil
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
 
@@ -165,6 +168,13 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 
 	ev.locals = locals
 	ev.render(tpl.script)
+
+	if renames := ev.mainFirstRenames(); renames != nil {
+		ev.start(e.ctx, e, name)
+		ev.renames = renames
+		ev.render(tpl.script)
+		ev.renames = nil
+	}
 
 	for _, output := range ev.outputs {
 		if info := e.codegen.lookup(output.path); info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial == e.frame.serial {
@@ -810,7 +820,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				ev.outputs[slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })].tmp = true
 			}
 
-			words[j] = path.any()
+			words[j] = ev.renamed(path).any()
 		}
 	case cmdFnTool:
 		for j, w := range words {
@@ -824,7 +834,8 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		}
 	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl, cmdFnMain:
 		for j, w := range words {
-			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == w.vfs() })
+			path := ev.unrenamed(w.vfs())
+			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })
 
 			if k < 0 {
 				throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
@@ -850,7 +861,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 			}
 
 			o.path = ev.outputPath(*o)
-			words[j] = o.path.any()
+			words[j] = ev.renamed(o.path).any()
 		}
 	case cmdFnCwd:
 		if w, ok := ev.single(mod.fn, words); ok {
@@ -1306,6 +1317,52 @@ func (ev *CmdEval) outputPath(o CmdOutput) VFS {
 	}
 
 	return buildJoinClean(dir, name)
+}
+
+// An argument names an output by its coordinate, the place the output took when the
+// command collected it (TCommands::Preevaluate, devtools/ymake/command_store.cpp), and
+// TCommands::EvalConst reads that place in OUTPUT, which TMakeCommand::MineInputsAndOutputs
+// (devtools/ymake/mkcmd.cpp) fills with the node itself first: the main output
+// FindMainElemOrDefault (devtools/ymake/model/action_graph.cpp) picks, then the other
+// outputs in the order they were collected. When the main output is not the first, the
+// outputs up to it read as the ones a place before them, and the first as the main one;
+// the command is rendered again with these renames.
+func (ev *CmdEval) mainFirstRenames() [][2]VFS {
+	k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.main })
+
+	if k <= 0 {
+		return nil
+	}
+
+	renames := make([][2]VFS, k+1)
+
+	renames[0] = [2]VFS{ev.outputs[0].path, ev.outputs[k].path}
+
+	for j := 1; j <= k; j++ {
+		renames[j] = [2]VFS{ev.outputs[j].path, ev.outputs[j-1].path}
+	}
+
+	return renames
+}
+
+func (ev *CmdEval) renamed(path VFS) VFS {
+	for _, rename := range ev.renames {
+		if rename[0] == path {
+			return rename[1]
+		}
+	}
+
+	return path
+}
+
+func (ev *CmdEval) unrenamed(path VFS) VFS {
+	for _, rename := range ev.renames {
+		if rename[1] == path {
+			return rename[0]
+		}
+	}
+
+	return path
 }
 
 func (ev *CmdEval) addOutput(name ANY) VFS {
