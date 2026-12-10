@@ -7,12 +7,11 @@ import (
 )
 
 var (
-	protobufRuntimeDirectives                         = quotedDirectives(protobufRuntimeHeaders)
-	pbDescriptorImporterDirectives                    = quotedDirectives(pbDescriptorImporterHeaders)
-	pbRuntimeBaseVFS                                  = source(strings.TrimSuffix(pbRuntimeBase, "/"))
-	pbKV                                              = KV{P: pkPB, PC: pcYellow}
-	cppProtoSpec                                      = &ProtoSpec{kv: &pbKV, modulePlugins: true, opts: strCppProtoOpts}
-	strContribLibsProtobufSrcGoogleProtobufPortDefInc = internV(pbRuntimeBase, "google/protobuf/port_def.inc")
+	protobufRuntimeDirectives      = quotedDirectives(protobufRuntimeHeaders)
+	pbDescriptorImporterDirectives = quotedDirectives(pbDescriptorImporterHeaders)
+	pbRuntimeBaseVFS               = source(strings.TrimSuffix(pbRuntimeBase, "/"))
+	pbKV                           = KV{P: pkPB, PC: pcYellow}
+	cppProtoSpec                   = &ProtoSpec{kv: &pbKV, modulePlugins: true, opts: strCppProtoOpts}
 )
 
 var protobufRuntimeHeaders = []VFS{
@@ -172,7 +171,6 @@ type ProtoPBConfig struct {
 type PbModuleEmission struct {
 	protocLDRef           NodeRef
 	cppStyleguideLDRef    NodeRef
-	grpcCppLDRef          NodeRef
 	protocBinary          VFS
 	cppStyleguideBinary   VFS
 	liteHeaders           bool
@@ -181,7 +179,6 @@ type PbModuleEmission struct {
 	grpcGmock             bool
 	extraPlugins          []ResolvedCPPProtoPlugin
 	pbGenRefs             []NodeRef
-	grpcHRefs             []NodeRef
 	blocks                PbArgBlocks
 	pendingCommon         *protoPBCommon
 }
@@ -332,10 +329,6 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 	pe.protocLDRef, pe.protocBinary = e.tool(argContribToolsProtoc)
 	pe.cppStyleguideLDRef, pe.cppStyleguideBinary = e.tool(argContribToolsProtocPluginsCppStyleguide)
 
-	if cfg.grpc {
-		pe.grpcCppLDRef, _ = e.tool(argContribToolsProtocPluginsGrpcCpp)
-	}
-
 	if spec.modulePlugins || spec.eventPlugins {
 		pe.extraPlugins = make([]ResolvedCPPProtoPlugin, 0, len(d.cppProtoPlugins))
 
@@ -353,50 +346,10 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 	}
 
 	na := ctx.na
-	refs := na.noderefs.alloc(3 + len(pe.extraPlugins))[:0]
 
-	refs = append(refs, pe.protocLDRef, pe.cppStyleguideLDRef)
-
-	if cfg.grpc {
-		refs = append(refs, pe.grpcCppLDRef)
-	}
-
-	for _, p := range pe.extraPlugins {
-		if len(p.Spec.OutputSuffixes) == 0 && p.LDRef != 0 {
-			refs = append(refs, p.LDRef)
-		}
-	}
-
-	for _, p := range pe.extraPlugins {
-		if len(p.Spec.OutputSuffixes) == 0 || p.LDRef == 0 {
-			continue
-		}
-
-		tool, ok := ctx.moduleByRef.get(p.LDRef)
-
-		if ok && len(tool.InducedDeps.bucket(parsedIncludesCpp)) != 0 {
-			refs = append(refs, p.LDRef)
-		}
-	}
-
-	for _, p := range pe.extraPlugins {
-		if len(p.Spec.OutputSuffixes) == 0 || p.LDRef == 0 {
-			continue
-		}
-
-		tool, ok := ctx.moduleByRef.get(p.LDRef)
-
-		if !ok || len(tool.InducedDeps.bucket(parsedIncludesCpp)) == 0 {
-			refs = append(refs, p.LDRef)
-		}
-	}
-
-	na.noderefs.commit(len(refs))
-	pe.pbGenRefs = refs[:len(refs):len(refs)]
-
-	if cfg.grpc {
-		pe.grpcHRefs = na.refList(pe.grpcCppLDRef)
-	}
+	// The tools of _CPP_PROTO_CMDLINE_BASE (build/ymake.core.conf): $PROTOC and the
+	// cpp_styleguide plugin; the ones of $CPP_PROTO_OPTS follow per source.
+	pe.pbGenRefs = na.refList(pe.protocLDRef, pe.cppStyleguideLDRef)
 
 	pe.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, pe.protocBinary, pe.cppStyleguideBinary,
 		cfg.cppOutRoot, pe.liteHeaders, d.protocFlags)
@@ -542,23 +495,29 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		e.dirScratch = grown
 	}
 
-	pbHCompile := na.dirList(append(append([]IncludeDirective{}, pbHImports...), pbDescriptorImporterDirectives...)...)
-	pbCCRefCount := len(pe.pbGenRefs)
-
-	for _, plugin := range pe.extraPlugins {
-		if len(plugin.Spec.OutputSuffixes) == 0 || plugin.LDRef == 0 {
-			continue
-		}
-
-		tool, ok := ctx.moduleByRef.get(plugin.LDRef)
-
-		if !ok || len(tool.InducedDeps.bucket(parsedIncludesCpp)) == 0 {
-			pbCCRefCount--
-		}
-	}
-
+	// Every output of the command takes the induced dependencies of all its tools -- protoc,
+	// cpp_styleguide and the plugins -- and the headers of the imports, which
+	// TProtoIncludeProcessor::ParseProtoIncludes (devtools/ymake/include_processors/
+	// proto_processor.cpp) puts on the source as h+cpp; an output applies the types of its own
+	// include processor (TDGIterAddable::UseProps, TAddDepContext::InduceDeps,
+	// devtools/ymake/add_iter.cpp, add_node_context.cpp), and the outputs of one command share
+	// its properties (TUpdIter::RestoreOutputNodeInducedDeps).
+	pbHCompile := na.dirList(pbHImports...)
 	pbGenRefs := pe.pbGenRefs
-	pbCCRefs := pe.pbGenRefs[:pbCCRefCount:pbCCRefCount]
+
+	if pending.opts != nil && len(pending.opts.refs) > 0 {
+		refs := na.noderefs.alloc(len(pbGenRefs) + len(pending.opts.refs))[:0]
+		refs = append(refs, pbGenRefs...)
+
+		for _, ref := range pending.opts.refs {
+			if ref != 0 {
+				refs = append(refs, ref)
+			}
+		}
+
+		na.noderefs.commit(len(refs))
+		pbGenRefs = refs[:len(refs):len(refs)]
+	}
 
 	e.register(GeneratedFileSpec{
 		OutputPath:    pbH,
@@ -566,22 +525,16 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		ProducerRef:   pbRef,
 		GeneratorRefs: pbGenRefs,
 		ParsedIncludes: ParsedIncludeSet{
-			parsedIncludesHeader: pbHCompile[:len(pbHImports):len(pbHImports)],
+			parsedIncludesHeader: pbHCompile,
 			parsedIncludesCpp:    pbHCompile,
 		},
 		OnUse:  pbPE,
 		Scoped: &pending.scoped,
 	})
 
-	for pluginIdx, plugin := range d.cppProtoPlugins {
+	for _, plugin := range d.cppProtoPlugins {
 		if !plugin.isYaff() || len(plugin.OutputSuffixes) != 2 {
 			continue
-		}
-
-		var pluginRefs []NodeRef
-
-		if ref := pe.extraPlugins[pluginIdx].LDRef; ref != 0 {
-			pluginRefs = na.refList(ref)
 		}
 
 		yaffH := build(protoBase, plugin.OutputSuffixes[0])
@@ -591,7 +544,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		e.register(GeneratedFileSpec{
 			OutputPath:     yaffH,
 			ProducerRef:    pbRef,
-			GeneratorRefs:  pluginRefs,
+			GeneratorRefs:  pbGenRefs,
 			ParsedIncludes: yaffParsed,
 			OnUse:          pbPE,
 			Scoped:         &pending.scoped,
@@ -630,7 +583,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 	e.register(GeneratedFileSpec{
 		OutputPath:     pbCC,
 		ProducerRef:    pbRef,
-		GeneratorRefs:  pbCCRefs,
+		GeneratorRefs:  pbGenRefs,
 		ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: pbCCParsed},
 		OnUse:          pbPE,
 		Scoped:         &pending.scoped,
@@ -641,10 +594,9 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 	if needsGRPCParsed {
 		grpcCCParsed = pbCCParsed
 
-		grpcHParsed = na.dirs.alloc(2 + len(directImports))[:0]
+		grpcHParsed = na.dirs.alloc(1 + len(directImports))[:0]
 		grpcHParsed = append(grpcHParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(pbH.rel().any())})
 		grpcHParsed = append(grpcHParsed, directImports...)
-		grpcHParsed = append(grpcHParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(strContribLibsProtobufSrcGoogleProtobufPortDefInc.any())})
 		na.dirs.commit(len(grpcHParsed))
 		grpcHParsed = grpcHParsed[:len(grpcHParsed):len(grpcHParsed)]
 	}
@@ -654,25 +606,13 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			continue
 		}
 
-		var pluginRefs []NodeRef
-
-		if plugin.LDRef != 0 {
-			pluginRefs = na.refList(plugin.LDRef)
-		}
-
 		for _, suffix := range plugin.Spec.OutputSuffixes {
 			out := build(protoBase, suffix)
 			parsed := protoPluginImportedIncludes(na, out, directImports)
-			outputRefs := pluginRefs
-
-			if protoPluginHeaderOutput(out) {
-				outputRefs = pbGenRefs
-			}
 
 			switch out {
 			case grpcPbCC:
 				parsed = ParsedIncludeSet{parsedIncludesLocal: grpcCCParsed}
-				outputRefs = pbCCRefs
 			case grpcPbH:
 				parsed = ParsedIncludeSet{parsedIncludesLocal: grpcHParsed}
 			}
@@ -680,7 +620,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			e.register(GeneratedFileSpec{
 				OutputPath:     out,
 				ProducerRef:    pbRef,
-				GeneratorRefs:  outputRefs,
+				GeneratorRefs:  pbGenRefs,
 				ParsedIncludes: parsed,
 				OnUse:          pbPE,
 				Scoped:         &pending.scoped,
@@ -692,7 +632,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		e.register(GeneratedFileSpec{
 			OutputPath:     grpcPbCC,
 			ProducerRef:    pbRef,
-			GeneratorRefs:  pbCCRefs,
+			GeneratorRefs:  pbGenRefs,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: grpcCCParsed},
 			OnUse:          pbPE,
 			Scoped:         &pending.scoped,
@@ -701,19 +641,18 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		e.register(GeneratedFileSpec{
 			OutputPath:     grpcPbH,
 			ProducerRef:    pbRef,
-			GeneratorRefs:  pe.grpcHRefs,
+			GeneratorRefs:  pbGenRefs,
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: grpcHParsed},
 			OnUse:          pbPE,
 			Scoped:         &pending.scoped,
 		})
 
-		// The mock header of GRPC_WITH_GMOCK, written by the grpc_cpp plugin, whose
-		// INDUCED_DEPS reach it through the generator.
+		// The mock header of GRPC_WITH_GMOCK, written by the grpc_cpp plugin.
 		if pe.grpcGmock {
 			e.register(GeneratedFileSpec{
 				OutputPath:    grpcMockH(protoBase),
 				ProducerRef:   pbRef,
-				GeneratorRefs: pe.grpcHRefs,
+				GeneratorRefs: pbGenRefs,
 				OnUse:         pbPE,
 				Scoped:        &pending.scoped,
 			})
