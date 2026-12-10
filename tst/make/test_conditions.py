@@ -113,3 +113,22 @@ class ConditionsTest(MakeTest):
                 self.node(graph, chosen + ".cpp.o")
                 outputs = [path for node in graph["graph"] for path in node["outputs"]]
                 self.assertNotIn(f"$(B)/{PROJECT}/{excluded}.cpp.o", outputs)
+
+    def test_conf_condition_operators_need_no_spaces(self):
+        # TFieldCalculatorBase (library/cpp/fieldcalc/field_calc.cpp) compiles the conditions
+        # of the configuration: a field is a run of a-zA-Z0-9_$, the operators need no spaces
+        # around them, and a quoted string keeps the operators it contains.
+        core = "build/ymake.core.conf"
+        self.write_tree(core, (self.root / core).read_text() + """
+E2E_COMPACT=no
+when ($E2E_FLAG=="yes"&&$E2E_TEXT=="a&&b||c") {
+    E2E_COMPACT=yes
+}
+""")
+        self.write("ya.make", "LIBRARY()\nCFLAGS(-DE2E_COMPACT=${E2E_COMPACT})\nSRCS(answer.cpp)\nEND()\n")
+        self.write("answer.cpp", "int answer() { return 42; }\n")
+        for flags, expected in ((("-DE2E_FLAG=yes", "-DE2E_TEXT=a&&b||c"), "yes"), (("-DE2E_FLAG=yes", "-DE2E_TEXT=a"), "no")):
+            with self.subTest(flags=flags):
+                node = self.node(self.graph(*flags), "answer.cpp.o")
+                args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+                self.assertIn(f"-DE2E_COMPACT={expected}", args)

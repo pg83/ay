@@ -606,23 +606,46 @@ func (pm *IncludeParserManager) confFile(rel string) *ConfFile {
 	return f
 }
 
+// TFieldCalculatorBase::Compile (library/cpp/fieldcalc/field_calc.cpp) compiles the
+// conditions of the configuration: a field is a run of a-zA-Z0-9_$, a string runs to the
+// next unescaped quote of its kind, and the operators of get_oper are read with or without
+// spaces around them ($DEBUG_CORE_LIBS=="yes"). The makefile lexer that reads the
+// condition here needs the operators apart from their operands, and its condition parser
+// spells the logical ones as words, so the operators outside strings are spaced out.
 func appendCondOperators(dst []byte, expr string) []byte {
 	for i := 0; i < len(expr); {
+		c := expr[i]
+
 		switch {
+		case c == '"' || c == '\'':
+			end := i + 1
+
+			for end < len(expr) && (expr[end] != c || expr[end-1] == '\\') {
+				end++
+			}
+
+			end = min(end+1, len(expr))
+			dst = append(dst, expr[i:end]...)
+			i = end
 		case strings.HasPrefix(expr[i:], "&&"):
 			dst = append(dst, " AND "...)
 			i += 2
 		case strings.HasPrefix(expr[i:], "||"):
 			dst = append(dst, " OR "...)
 			i += 2
-		case strings.HasPrefix(expr[i:], "!="):
-			dst = append(dst, "!="...)
+		case strings.HasPrefix(expr[i:], "=="), strings.HasPrefix(expr[i:], "!="), strings.HasPrefix(expr[i:], "<="), strings.HasPrefix(expr[i:], ">="):
+			dst = append(dst, ' ')
+			dst = append(dst, expr[i:i+2]...)
+			dst = append(dst, ' ')
 			i += 2
-		case expr[i] == '!':
+		case c == '<' || c == '>':
+			dst = append(dst, ' ', c, ' ')
+			i++
+		case c == '!':
 			dst = append(dst, " NOT "...)
 			i++
 		default:
-			dst = append(dst, expr[i])
+			dst = append(dst, c)
 			i++
 		}
 	}
