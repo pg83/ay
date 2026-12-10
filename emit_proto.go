@@ -11,7 +11,7 @@ var (
 	pbDescriptorImporterDirectives = quotedDirectives(pbDescriptorImporterHeaders)
 	pbRuntimeBaseVFS               = source(strings.TrimSuffix(pbRuntimeBase, "/"))
 	pbKV                           = KV{P: pkPB, PC: pcYellow}
-	cppProtoSpec                   = &ProtoSpec{kv: &pbKV, modulePlugins: true, opts: strCppProtoOpts}
+	cppProtoSpec                   = &ProtoSpec{kv: &pbKV, modulePlugins: true, opts: strCppProtoOpts, outs: strCppProtoOuts}
 )
 
 var protobufRuntimeHeaders = []VFS{
@@ -151,10 +151,12 @@ type ProtoSpec struct {
 	kv            *KV
 	modulePlugins bool
 	eventPlugins  bool
-	ccFirstOuts   bool
 	// The variable the command ends with: $CPP_PROTO_OPTS of _CPP_PROTO_CMD, $CPP_EV_OPTS of
 	// _CPP_EVLOG_CMD (build/conf/proto.conf).
-	opts        STR
+	opts STR
+	// The variable that names the outputs of the command after --outputs: $CPP_PROTO_OUTS of
+	// CPP_PROTO_CMDLINE, $CPP_EV_OUTS of CPP_EV_CMDLINE (_BASE_UNIT, build/ymake.core.conf).
+	outs        STR
 	optsTail    []ANY
 	toolLDRef   NodeRef
 	toolBinary  VFS
@@ -169,18 +171,16 @@ type ProtoPBConfig struct {
 }
 
 type PbModuleEmission struct {
-	protocLDRef           NodeRef
-	cppStyleguideLDRef    NodeRef
-	protocBinary          VFS
-	cppStyleguideBinary   VFS
-	liteHeaders           bool
-	grpcOutputIndex       int
-	grpcOutputsBeforeBase bool
-	grpcGmock             bool
-	extraPlugins          []ResolvedCPPProtoPlugin
-	pbGenRefs             []NodeRef
-	blocks                PbArgBlocks
-	pendingCommon         *protoPBCommon
+	protocLDRef         NodeRef
+	cppStyleguideLDRef  NodeRef
+	protocBinary        VFS
+	cppStyleguideBinary VFS
+	liteHeaders         bool
+	grpcGmock           bool
+	extraPlugins        []ResolvedCPPProtoPlugin
+	pbGenRefs           []NodeRef
+	blocks              PbArgBlocks
+	pendingCommon       *protoPBCommon
 }
 
 type protoPBCommon struct {
@@ -278,6 +278,54 @@ func (e *EmitContext) renderProtoOpts(protoVFS VFS, name STR) *ProtoOpts {
 	return opts
 }
 
+// The outputs of the command, evaluated from the variable that names them: the module
+// starts it with the .pb.cc and the main .pb.h (_BASE_UNIT, build/ymake.core.conf), and the
+// plugin macros append theirs with _ADD_CPP_PROTO_OUT (build/conf/proto.conf) as their
+// statements are read. ${norel;output;...:File} puts an output in the directory of the source
+// (TModuleResolver::FormatBuildPath, devtools/ymake/module_resolver.cpp), and the node lists
+// the main output first and the others in the order the variable names them
+// (TMakeCommand::MineInputsAndOutputs, devtools/ymake/mkcmd.cpp).
+func (e *EmitContext) renderProtoOuts(protoVFS VFS, name STR) []VFS {
+	ctx := e.ctx
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals, ev.auto = nil, false
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, name)
+	ev.setMainInput(protoVFS)
+
+	file := [1]ANY{protoVFS.any()}
+
+	ev.auto = true
+	ev.locals = []confMacroBinding{{name: strFile2, values: file[:], bound: true}}
+
+	ev.render(ctx.cmdFragment(internV("$", name.string())).script)
+
+	na := ctx.na
+	outputs := na.vfs.alloc(len(ev.outputs))[:0]
+	main := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.main })
+
+	if main >= 0 {
+		outputs = append(outputs, ev.outputs[main].path)
+	}
+
+	for i, output := range ev.outputs {
+		if i != main && !slices.Contains(outputs, output.path) {
+			outputs = append(outputs, output.path)
+		}
+	}
+
+	na.vfs.commit(len(outputs))
+
+	return outputs[:len(outputs):len(outputs)]
+}
+
 func (p *protoPBPending) emitPending() {
 	s := *p
 
@@ -324,13 +372,9 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 
 	pe := &e.pbEmission[idx]
 	ctx, d := e.ctx, e.d
-	headerEpilogue := d.moduleStmt.Name == tokProtoLibrary && !d.moduleStmt.Schema && e.instance.Platform.ProtoHeaderEpilogue
-
 	*pe = PbModuleEmission{
-		liteHeaders:           !protoTransitiveHeadersEnabled(d),
-		grpcOutputIndex:       d.grpcOutputIndex,
-		grpcOutputsBeforeBase: d.grpcOutputsBeforeBase || headerEpilogue,
-		grpcGmock:             d.grpcGmock,
+		liteHeaders: !protoTransitiveHeadersEnabled(d),
+		grpcGmock:   d.grpcGmock,
 	}
 
 	pe.protocLDRef, pe.protocBinary = e.tool(argContribToolsProtoc)
@@ -345,8 +389,6 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 			}
 
 			ldRef, _ := e.tool(internArg(plugin.ToolPath))
-
-			plugin.OutputsBeforeBase = plugin.OutputsBeforeBase || headerEpilogue
 
 			pe.extraPlugins = append(pe.extraPlugins, ResolvedCPPProtoPlugin{Spec: plugin, LDRef: ldRef})
 		}
@@ -423,10 +465,10 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		}
 	}
 
-	if spec.ccFirstOuts {
-		pending.outputs = na.vfsList(pbCC, pbH)
+	if spec.outs != 0 {
+		pending.outputs = e.renderProtoOuts(protoVFS, spec.outs)
 	} else {
-		pending.outputs = assembleProtoCmdOutputs(na, protoBase, pbH, pbCC, pbDepsH, grpcPbCC, grpcPbH, pe, cfg.grpc)
+		pending.outputs = na.vfsList(pbCC, pbH)
 	}
 
 	protoParsed := genProtoParsed
@@ -480,6 +522,7 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			Scoped:         &pending.scoped,
 		})
 
+		e.registerProtoOuts(pending, pbPE, genRefs, directImports)
 		e.codegen.setMainOut(pbRef, pending.outputs)
 		e.completeProtoFileInputs(protoVFS, pending.outputs, pending.opts)
 
@@ -660,10 +703,31 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 		}
 	}
 
+	e.registerProtoOuts(pending, pbPE, pbGenRefs, directImports)
 	e.codegen.setMainOut(pbRef, pending.outputs)
 	e.completeProtoFileInputs(protoVFS, pending.outputs, pending.opts)
 
 	return e.protoCCOutputs(pending.outputs)
+}
+
+// An output the variable names past the ones of protoc and of the plugin macros, such as the
+// one of an _ADD_CPP_PROTO_OUT (build/conf/proto.conf) that a macro of the configuration
+// calls itself, takes the headers of the imports as the outputs of a plugin do.
+func (e *EmitContext) registerProtoOuts(pending *protoPBPending, onUse *PendingEmit, refs []NodeRef, imports []IncludeDirective) {
+	for _, out := range pending.outputs {
+		if info := e.codegen.lookup(out); info != nil && info.ProducerRef == pending.pbRef {
+			continue
+		}
+
+		e.register(GeneratedFileSpec{
+			OutputPath:     out,
+			ProducerRef:    pending.pbRef,
+			GeneratorRefs:  refs,
+			ParsedIncludes: protoPluginImportedIncludes(e.ctx.na, out, imports),
+			OnUse:          onUse,
+			Scoped:         &pending.scoped,
+		})
+	}
 }
 
 // The outputs take the induced dependencies of the command: its own and the ones its source
@@ -931,51 +995,6 @@ func (e *EmitContext) emitPB(
 	}
 
 	e.emitReservedNode(node, id)
-}
-
-func assembleProtoCmdOutputs(na *NodeArenas, protoBase string, pbH, pbCC, pbDepsH, grpcPbCC, grpcPbH VFS, pe *PbModuleEmission, grpc bool) []VFS {
-	bound := 6
-
-	for _, plugin := range pe.extraPlugins {
-		bound += len(plugin.Spec.OutputSuffixes)
-	}
-
-	outputs := na.vfs.alloc(bound)[:0]
-
-	outputs = append(outputs, pbH)
-
-	appendPlugins := func(beforeBase bool) {
-		for i := 0; i <= len(pe.extraPlugins); i++ {
-			if grpc && i == pe.grpcOutputIndex && pe.grpcOutputsBeforeBase == beforeBase {
-				outputs = append(outputs, grpcPbCC, grpcPbH)
-
-				if pe.grpcGmock {
-					outputs = append(outputs, grpcMockH(protoBase))
-				}
-			}
-
-			if i == len(pe.extraPlugins) || pe.extraPlugins[i].Spec.OutputsBeforeBase != beforeBase {
-				continue
-			}
-
-			for _, suffix := range pe.extraPlugins[i].Spec.OutputSuffixes {
-				outputs = append(outputs, build(protoBase, suffix))
-			}
-		}
-	}
-
-	appendPlugins(true)
-	outputs = append(outputs, pbCC)
-
-	if pe.liteHeaders {
-		outputs = append(outputs, pbDepsH)
-	}
-
-	appendPlugins(false)
-
-	na.vfs.commit(len(outputs))
-
-	return outputs[:len(outputs):len(outputs)]
 }
 
 func protoCPPOutRootID(d *ModuleData) STR {

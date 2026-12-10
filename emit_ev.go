@@ -68,7 +68,7 @@ func (e *EmitContext) emitLibraryEvSource(meta SrcMeta) {
 	// plugins CPP_EV_PROTO_PLUGIN appends.
 	e.emitCppProtoFamilySource(meta, &ProtoSpec{
 		kv:           &evKV,
-		ccFirstOuts:  true,
+		outs:         strCppEvOuts,
 		eventPlugins: true,
 		opts:         strCppEvOpts,
 		genRefs:      ctx.na.refList(event2cppLDRef),

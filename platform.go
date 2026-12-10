@@ -12,26 +12,18 @@ var (
 )
 
 type PlatformConf struct {
-	GoStdVersion        string
-	Linker              *LinkerConf
-	Parsers             *IncludeParserManager
-	ProtoHeaderEpilogue bool
+	GoStdVersion string
+	Linker       *LinkerConf
+	Parsers      *IncludeParserManager
 }
 
 func readPlatformConf(fs *Tree, parsers *IncludeParserManager) PlatformConf {
-	return PlatformConf{GoStdVersion: confGoStdVersion(fs, parsers), Linker: readLinkerConf(parsers), Parsers: parsers, ProtoHeaderEpilogue: confProtoHeaderEpilogue(fs)}
-}
-
-func confProtoHeaderEpilogue(fs *Tree) bool {
-	const conf = "build/conf/proto.conf"
-
-	return fs.isFile(srcRootRel, conf) && strings.Contains(string(concatChunks(fs.read(conf))), "SET(PROTOC_TRANSITIVE_HEADERS $_CPP_PROTO_HEADERS_TRANSITIVE)")
+	return PlatformConf{GoStdVersion: confGoStdVersion(fs, parsers), Linker: readLinkerConf(parsers), Parsers: parsers}
 }
 
 type Platform struct {
 	cflagsTails           map[STR]*confExpansionList
 	conf                  *Conf
-	ProtoHeaderEpilogue   bool
 	picVariant            *Platform
 	picOnce               sync.Once
 	picMake               func() *Platform
@@ -162,7 +154,6 @@ func newPlatform(os OS, isa ISA, buildType string, tc *Toolchain, flags map[stri
 	}
 
 	p := &Platform{
-		ProtoHeaderEpilogue:   pc.ProtoHeaderEpilogue,
 		OS:                    os,
 		ISA:                   isa,
 		Target:                makePlatformID(os, isa),

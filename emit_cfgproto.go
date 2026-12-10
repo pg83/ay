@@ -27,8 +27,7 @@ func (e *EmitContext) emitLibraryCfgProtoSource(meta SrcMeta) {
 	cfgHParsed = cfgHParsed[:len(cfgHParsed):len(cfgHParsed)]
 
 	e.emitCppProtoFamilySource(meta, &ProtoSpec{
-		kv:          &cfgprotoKV,
-		ccFirstOuts: true,
+		kv: &cfgprotoKV,
 		optsTail: ctx.na.anyList(
 			internV("--plugin=protoc-gen-config=", configPluginBinary.prefix(), configPluginBinary.relString()).any(),
 			argConfigOutB.any(),

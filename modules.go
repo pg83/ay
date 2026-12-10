@@ -145,12 +145,11 @@ func (u *PyResourceUse) resources(env Environment) bool {
 }
 
 type CppProtoPlugin struct {
-	Name              string
-	ToolPath          string
-	OutputSuffixes    []string
-	OutputsBeforeBase bool
-	ApplyToEvents     bool
-	DeclSeq           int
+	Name           string
+	ToolPath       string
+	OutputSuffixes []string
+	ApplyToEvents  bool
+	DeclSeq        int
 }
 
 func (p CppProtoPlugin) isYaff() bool {
@@ -179,26 +178,6 @@ func orderCPPProtoPlugins(d *ModuleData) {
 	slices.SortStableFunc(d.cppProtoPlugins, func(a, b CppProtoPlugin) int {
 		return cmp.Compare(a.DeclSeq, b.DeclSeq)
 	})
-
-	if d.grpc {
-		d.grpcOutputIndex = 0
-
-		for _, plugin := range d.cppProtoPlugins {
-			if plugin.DeclSeq > d.grpcDeclSeq {
-				break
-			}
-
-			d.grpcOutputIndex++
-		}
-	}
-}
-
-func recalcProtoOutputs(d *ModuleData) {
-	d.grpcOutputsBeforeBase = d.grpc
-
-	for i := range d.cppProtoPlugins {
-		d.cppProtoPlugins[i].OutputsBeforeBase = true
-	}
 }
 
 type TestMeta struct {
@@ -412,10 +391,7 @@ type ModuleData struct {
 	needGoogleProtoPeerdirs bool
 	cppProtoPlugins         []CppProtoPlugin
 	pyProtoPlugins          []PyProtoPlugin
-	grpcOutputIndex         int
 	grpcGmock               bool
-	grpcDeclSeq             int
-	grpcOutputsBeforeBase   bool
 	excludeTags             map[STR]bool
 	onlyTags                bool
 	exportsScript           *ANY
@@ -1761,8 +1737,24 @@ func (d *ModuleData) checkLintersStmt(s Stmt, modulePath string, onWarn func(War
 	}
 }
 
+// The CPP_PROTO submodule of a PROTO_LIBRARY ends with its .EPILOGUE, _CPP_PROTO_EPILOGUE
+// (build/conf/proto.conf), which ymake reads as one more statement of the makefile once the
+// module body and its autoinclude are read (TMakefileReader, devtools/ymake/makefile_loader.cpp).
+// Its SET of PROTOC_TRANSITIVE_HEADERS recalculates the variables whose conditions read it
+// (TCondition::RecalcVars, devtools/ymake/lang/config_conditions.cpp): $CPP_PROTO_OUTS starts
+// again from what the makefile appended, the outputs of the plugin macros, and the module
+// appends the .pb.cc and the .pb.h after them.
+func (d *ModuleData) cppProtoEpilogue(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, onWarn func(Warn), platform *Platform) {
+	if d.confModule == nil || d.confModule.epilogue != strCppProtoEpilogue {
+		return
+	}
+
+	collectStmts(ctx, modulePath, kind, language, []Stmt{&UnknownStmt{Name: internTokMaybeSTR(strCppProtoEpilogue), Raw: strCppProtoEpilogue}}, env, d, onWarn, platform)
+}
+
 func endModule(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, env Environment, d *ModuleData, onWarn func(Warn), platform *Platform) {
 	collectModuleAutoinclude(ctx, modulePath, kind, language, env, d, onWarn, platform)
+	d.cppProtoEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	yqlEpilogue(ctx, modulePath, kind, language, env, d, onWarn, platform)
 	d.aiArtifactsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
 	d.notsEpilogue(ctx, modulePath, kind, language, env, onWarn, platform)
@@ -3005,10 +2997,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			if v.NameEnv == envSwigLang {
 				d.unit.SwigLang = valueID
-			}
-
-			if v.NameEnv == envProtocTransitiveHeaders {
-				recalcProtoOutputs(d)
 			}
 
 			if v.NameEnv == envProtoNamespace {
@@ -4620,10 +4608,6 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		d.ragel6Builds = append(d.ragel6Builds, Ragel6BuildStmt{Src: args[0].string(), Options: args[1:], DeclSeq: d.nextDeclSeq()})
 	case tokGrpc, tokGrpcWithGmock:
-		if !d.grpc {
-			d.grpcOutputIndex, d.grpcDeclSeq = len(d.cppProtoPlugins), d.nextDeclSeq()
-		}
-
 		d.grpc = true
 
 		// GRPC_WITH_GMOCK (build/conf/proto.conf) sets _GRPC_GMOCK_OUTFLAG to EXTRA_OUT_FLAG
