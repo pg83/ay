@@ -361,6 +361,9 @@ type UnknownStmt struct {
 	Internal    bool
 	Expanded    bool
 	Private     bool
+	// The makefile the statement is read from, an included one too (its position is the
+	// place of a syntax error the statement raises).
+	File STR
 }
 
 type IfStmt struct {
@@ -404,16 +407,19 @@ type CFlagsStmt struct {
 	Flags  []ANY
 	Line   int
 	Global bool
+	File   STR
 }
 
 type CXXFlagsStmt struct {
 	Flags []ANY
 	Line  int
+	File  STR
 }
 
 type CONLYFlagsStmt struct {
 	Flags []ANY
 	Line  int
+	File  STR
 }
 
 type LDFlagsStmt struct {
@@ -1353,6 +1359,20 @@ func (p *Parser) parseMacroInto(nameTok Token) {
 	p.stmtScratch = appendMacroCallStmts(p.stmtScratch, nameTok.id, args, lexical, nameTok.line, func(format string, a ...any) {
 		p.lex.throwParse(nameTok.line, nameTok.col, format, a...)
 	})
+
+	// The makefile reader of ymake (devtools/ymake/lang/makefile_reader.cpp) reports an
+	// exception of a statement at its place in the file being read, an included one too,
+	// which the statements spliced in from an INCLUDE would otherwise lose.
+	switch st := p.stmtScratch[len(p.stmtScratch)-1].(type) {
+	case *UnknownStmt:
+		st.File = p.nameID
+	case *CFlagsStmt:
+		st.File = p.nameID
+	case *CXXFlagsStmt:
+		st.File = p.nameID
+	case *CONLYFlagsStmt:
+		st.File = p.nameID
+	}
 
 	// A setter of a makefile that names a variable starting with an underscore may only
 	// write it when the configuration lets it (TEvalContext::VarStatement): the statement

@@ -524,6 +524,8 @@ type ModuleData struct {
 
 	// A configured macro call in progress, and whether a statement of its body has thrown.
 	inConfMacro, macroAborted bool
+	// The makefile of the statement whose configured macro is in progress.
+	macroFile STR
 }
 
 type DeclaredToken struct {
@@ -3131,12 +3133,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.checkFlagSyntax("USER_CXXFLAGS", v.Flags)
 
 			d.cxxFlagsGlobal, d.cxxFlags = appendCompilerFlags(v.Flags, env, "USER_CXXFLAGS", false, d.cxxFlagsGlobal, d.cxxFlags, &d.compilerFlagUses[compilerFlagsCxx],
-				d.exportsGlobalOperands(ctx, modulePath, "USER_CXXFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
+				d.exportsGlobalOperands(ctx, modulePath, v.File, "USER_CXXFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 		case *CONLYFlagsStmt:
 			d.checkFlagSyntax("USER_CONLYFLAGS", v.Flags)
 
 			d.cOnlyFlagsGlobal, d.cOnlyFlags = appendCompilerFlags(v.Flags, env, "USER_CONLYFLAGS", false, d.cOnlyFlagsGlobal, d.cOnlyFlags, &d.compilerFlagUses[compilerFlagsCOnly],
-				d.exportsGlobalOperands(ctx, modulePath, "USER_CONLYFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
+				d.exportsGlobalOperands(ctx, modulePath, v.File, "USER_CONLYFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 		case *LDFlagsStmt:
 
 			value := joinAnys(expandStmtTokens(v.Flags, env), " ")
@@ -3636,7 +3638,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				// module gives the statement, so its GLOBAL operands are rejected there as in any
 				// CFLAGS of such a module.
 				if expanded.Name == tokCgoCflags {
-					d.applyCFlags(ctx, modulePath, &CFlagsStmt{Flags: v.Args, Line: v.Line}, env, onWarn, platform)
+					d.applyCFlags(ctx, modulePath, &CFlagsStmt{Flags: v.Args, Line: v.Line, File: v.File}, env, onWarn, platform)
 				}
 
 				if expanded.Name == tokLargeFiles {
@@ -4002,7 +4004,7 @@ func (d *ModuleData) applyCFlags(ctx *GenCtx, modulePath string, v *CFlagsStmt, 
 	d.checkFlagSyntax("USER_CFLAGS", v.Flags)
 
 	d.cFlagsGlobal, d.cFlags = appendCompilerFlags(v.Flags, env, "USER_CFLAGS", v.Global, d.cFlagsGlobal, d.cFlags, &d.compilerFlagUses[compilerFlagsCommon],
-		d.exportsGlobalOperands(ctx, modulePath, "USER_CFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
+		d.exportsGlobalOperands(ctx, modulePath, v.File, "USER_CFLAGS", v.Line, stmtMacroName(v), onWarn, platform))
 }
 
 func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData, env Environment, onWarn func(Warn)) bool {

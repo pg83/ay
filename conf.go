@@ -3700,9 +3700,9 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 	// devtools/ymake/module_loader.cpp) ends the whole call: the makefile reader reports it
 	// and goes on with the next statement of the makefile.
 	if !d.inConfMacro {
-		d.inConfMacro = true
+		d.inConfMacro, d.macroFile = true, v.File
 
-		defer func() { d.inConfMacro, d.macroAborted = false, false }()
+		defer func() { d.inConfMacro, d.macroAborted, d.macroFile = false, false, 0 }()
 	}
 
 	platform.conf.macroCalls(macro, v, env, &d.confMacroDepth, onWarn, modulePath, func(name STR, args []ANY) {

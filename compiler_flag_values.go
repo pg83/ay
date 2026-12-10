@@ -268,13 +268,23 @@ func compilerFlagWordResources(origins []compilerFlagResourceOrigin, span Source
 // TModuleDef::ProcessSetAppendWithGlobal (devtools/ymake/module_loader.cpp) refuses the
 // export otherwise, and the error of that statement is reported as a syntax error by the
 // makefile reader (devtools/ymake/lang/makefile_reader.cpp).
-func (d *ModuleData) exportsGlobalOperands(ctx *GenCtx, modulePath, name string, line int, macro string, onWarn func(Warn), platform *Platform) func([]ANY) bool {
+func (d *ModuleData) exportsGlobalOperands(ctx *GenCtx, modulePath string, file STR, name string, line int, macro string, onWarn func(Warn), platform *Platform) func([]ANY) bool {
 	return func(operands []ANY) bool {
 		if d.confModule == nil || platform.conf.exportsVariable(d.confModule, internStr(name)) {
 			return true
 		}
 
-		onWarn(statementSyntaxErrorIn(ctx.fs, d.statementFile(ctx, modulePath), modulePath, line, macro,
+		if file == 0 && d.inConfMacro {
+			file = d.macroFile
+		}
+
+		where := d.statementFile(ctx, modulePath)
+
+		if file != 0 {
+			where = file.string()
+		}
+
+		onWarn(statementSyntaxErrorIn(ctx.fs, where, modulePath, line, macro,
 			"SET_APPEND with GLOBAL for "+name+" is not applied in this kind of module. Skip this options: "+vecDump(operands)))
 
 		d.macroAborted = d.inConfMacro
@@ -335,7 +345,7 @@ func (d *ModuleData) applySetAppendWithGlobal(ctx *GenCtx, modulePath string, ki
 		d.collectMacroCall(ctx, modulePath, kind, language, strSetAppend, append([]ANY{args[0]}, local...), v.Line, env, onWarn, platform)
 	}
 
-	if len(global) == 0 || !d.exportsGlobalOperands(ctx, modulePath, name.string(), v.Line, v.Raw.string(), onWarn, platform)(global) {
+	if len(global) == 0 || !d.exportsGlobalOperands(ctx, modulePath, v.File, name.string(), v.Line, v.Raw.string(), onWarn, platform)(global) {
 		return
 	}
 
