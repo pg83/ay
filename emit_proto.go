@@ -176,6 +176,7 @@ type PbModuleEmission struct {
 	liteHeaders           bool
 	grpcOutputIndex       int
 	grpcOutputsBeforeBase bool
+	grpcGmock             bool
 	extraPlugins          []ResolvedCPPProtoPlugin
 	pbGenRefs             []NodeRef
 	grpcHRefs             []NodeRef
@@ -329,6 +330,7 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 		grpcCppBinary:         pbGrpcCppVFS,
 		grpcOutputIndex:       d.grpcOutputIndex,
 		grpcOutputsBeforeBase: d.grpcOutputsBeforeBase || headerEpilogue,
+		grpcGmock:             d.grpcGmock,
 	}
 
 	pe.protocLDRef, pe.protocBinary = e.tool(argContribToolsProtoc)
@@ -405,7 +407,7 @@ func (e *EmitContext) pbModuleEmission(cfg ProtoPBConfig, spec *ProtoSpec) *PbMo
 	}
 
 	pe.blocks = composePBArgBlocks(ctx.emit.nodeArenas(), d.tc, pe.protocBinary, pe.cppStyleguideBinary, pe.grpcCppBinary,
-		cfg.grpc, cfg.cppOutRoot, pe.liteHeaders,
+		cfg.grpc, pe.grpcOutputIndex, pe.grpcGmock, cfg.cppOutRoot, pe.liteHeaders,
 		d.protocFlags, pe.extraPlugins)
 
 	e.commandScope()
@@ -714,6 +716,18 @@ func (e *EmitContext) emitProtoPB(protoVFS VFS, cfg ProtoPBConfig, pe *PbModuleE
 			OnUse:          pbPE,
 			Scoped:         &pending.scoped,
 		})
+
+		// The mock header of GRPC_WITH_GMOCK, written by the grpc_cpp plugin, whose
+		// INDUCED_DEPS reach it through the generator.
+		if pe.grpcGmock {
+			e.register(GeneratedFileSpec{
+				OutputPath:    grpcMockH(protoBase),
+				ProducerRef:   pbRef,
+				GeneratorRefs: pe.grpcHRefs,
+				OnUse:         pbPE,
+				Scoped:        &pending.scoped,
+			})
+		}
 	}
 
 	if pending.opts != nil && len(pending.opts.induced) > 0 {
@@ -1013,7 +1027,7 @@ func (e *EmitContext) emitPB(
 }
 
 func assembleProtoCmdOutputs(na *NodeArenas, protoBase string, pbH, pbCC, pbDepsH, grpcPbCC, grpcPbH VFS, pe *PbModuleEmission, grpc bool) []VFS {
-	bound := 5
+	bound := 6
 
 	for _, plugin := range pe.extraPlugins {
 		bound += len(plugin.Spec.OutputSuffixes)
@@ -1027,6 +1041,10 @@ func assembleProtoCmdOutputs(na *NodeArenas, protoBase string, pbH, pbCC, pbDeps
 		for i := 0; i <= len(pe.extraPlugins); i++ {
 			if grpc && i == pe.grpcOutputIndex && pe.grpcOutputsBeforeBase == beforeBase {
 				outputs = append(outputs, grpcPbCC, grpcPbH)
+
+				if pe.grpcGmock {
+					outputs = append(outputs, grpcMockH(protoBase))
+				}
 			}
 
 			if i == len(pe.extraPlugins) || pe.extraPlugins[i].Spec.OutputsBeforeBase != beforeBase {
@@ -1162,7 +1180,7 @@ type PbArgBlocks struct {
 }
 
 func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppStyleguideBinary, grpcCppBinary VFS,
-	grpc bool, cppOutRoot string, liteHeaders bool,
+	grpc bool, grpcIndex int, grpcGmock bool, cppOutRoot string, liteHeaders bool,
 	extraProtocFlags []ANY, extraPlugins []ResolvedCPPProtoPlugin) PbArgBlocks {
 	head := na.anyList(
 		tc.Python3,
@@ -1212,7 +1230,7 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 
 	mid = mid[:len(mid):len(mid)]
 
-	tailBound := 2
+	tailBound := 3
 
 	for _, plugin := range extraPlugins {
 		tailBound += 2 + strings.Count(plugin.Spec.ExtraOutFlag, ",") + 1
@@ -1220,14 +1238,24 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 
 	tail := na.anys.alloc(tailBound)[:0]
 
-	if grpc {
+	// CPP_PROTO_PLUGIN2(grpc_cpp ...) of GRPC() appends to CPP_PROTO_OPTS where the makefile
+	// calls it, among the other plugins, with the EXTRA_OUT_FLAG of GRPC_WITH_GMOCK.
+	appendGrpc := func() {
 		tail = append(tail,
 			internV("--plugin=protoc-gen-grpc_cpp=", grpcCppBinary.prefix(), grpcCppBinary.relString()).any(),
 			internV("--grpc_cpp_out=$(B)/", cppOutRoot).any(),
 		)
+
+		if grpcGmock {
+			tail = append(tail, strGrpcCppOptMock.any())
+		}
 	}
 
-	for _, plugin := range extraPlugins {
+	for i, plugin := range extraPlugins {
+		if grpc && i == grpcIndex {
+			appendGrpc()
+		}
+
 		tail = append(tail,
 			internV("--plugin=protoc-gen-", plugin.Spec.Name, "=", plugin.Binary.prefix(), plugin.Binary.relString()).any(),
 			internV("--", plugin.Spec.Name, "_out=$(B)/", cppOutRoot).any(),
@@ -1242,7 +1270,16 @@ func composePBArgBlocks(na *NodeArenas, tc ModuleToolchain, protocBinary, cppSty
 		}
 	}
 
+	if grpc && grpcIndex >= len(extraPlugins) {
+		appendGrpc()
+	}
+
 	na.anys.commit(len(tail))
 
 	return PbArgBlocks{head: head, midHead: midHead, midTail: mid, tail: tail[:len(tail):len(tail)]}
+}
+
+// _ADD_CPP_PROTO_OUT(_mock$_GRPC_SUF_H) of GRPC_WITH_GMOCK (build/conf/proto.conf).
+func grpcMockH(protoBase string) VFS {
+	return build(protoBase, "_mock.grpc.pb.h")
 }

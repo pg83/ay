@@ -237,6 +237,7 @@ var tokName = [...]STR{
 	tokGlobalCflags:                             strGlobalCflags,
 	tokGoProtoPlugin:                            internStr("GO_PROTO_PLUGIN"),
 	tokGrpc:                                     internStr("GRPC"),
+	tokGrpcWithGmock:                            internStr("GRPC_WITH_GMOCK"),
 	tokHeaders:                                  internStr("HEADERS"),
 	tokIdeFolder:                                internStr("IDE_FOLDER"),
 	tokIncludeTags:                              kwINCLUDE_TAGS,
@@ -646,6 +647,7 @@ const (
 	tokGlobalCflags
 	tokGoProtoPlugin
 	tokGrpc
+	tokGrpcWithGmock
 	tokHeaders
 	tokIdeFolder
 	tokIncludeTags

@@ -112,6 +112,7 @@ var handledMacroTokens = map[TOK]bool{
 	tokGolaunchSrcdir:                     true,
 	tokGolaunchSrcs:                       true,
 	tokGrpc:                               true,
+	tokGrpcWithGmock:                      true,
 	tokHeaders:                            true,
 	tokIncludeTags:                        true,
 	tokInducedDeps:                        true,

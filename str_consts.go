@@ -588,6 +588,7 @@ var (
 	strGpuCodegenGenerate                                                                    = internStr("_GPU_CODEGEN_GENERATE")
 	strGpuCodegenPublish                                                                     = internStr("_GPU_CODEGEN_PUBLISH")
 	strGtest                                                                                 = internStr("gtest")
+	strGrpcCppOptMock                                                                        = internStr("--grpc_cpp_opt=generate_mock_code=true")
 	strH                                                                                     = internStr("h")
 	strHasZeroCopyPeer                                                                       = internStr("--has-zero-copy-peer")
 	strHost                                                                                  = internStr("host")

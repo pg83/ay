@@ -439,6 +439,7 @@ type ModuleData struct {
 	cppProtoPlugins         []CppProtoPlugin
 	pyProtoPlugins          []PyProtoPlugin
 	grpcOutputIndex         int
+	grpcGmock               bool
 	grpcDeclSeq             int
 	grpcOutputsBeforeBase   bool
 	excludeTags             map[STR]bool
@@ -4593,12 +4594,19 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		}
 
 		d.ragel6Builds = append(d.ragel6Builds, Ragel6BuildStmt{Src: args[0].string(), Options: args[1:], DeclSeq: d.nextDeclSeq()})
-	case tokGrpc:
+	case tokGrpc, tokGrpcWithGmock:
 		if !d.grpc {
 			d.grpcOutputIndex, d.grpcDeclSeq = len(d.cppProtoPlugins), d.nextDeclSeq()
 		}
 
 		d.grpc = true
+
+		// GRPC_WITH_GMOCK (build/conf/proto.conf) sets _GRPC_GMOCK_OUTFLAG to EXTRA_OUT_FLAG
+		// generate_mock_code=true for the grpc_cpp plugin of GRPC() and adds the output
+		// _mock$_GRPC_SUF_H after it.
+		if v.Name == tokGrpcWithGmock {
+			d.grpcGmock = true
+		}
 
 		// The GO_PROTO module renames GRPC to _GO_GRPC (.ALIASES of build/conf/go.conf),
 		// which sets GO_PROTO_GEN_PLUGINS for the generator options of the proto command.
