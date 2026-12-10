@@ -49,6 +49,7 @@ var procKindStr = [...]string{
 	pkFS: "FS", pkIJ: "IJ", pkJP: "JP", pkJT: "JT", pkRJ: "RJ", pkTM: "TM", pkTA: "TA", pkTL: "TL",
 	pkNOTS: "NOTS",
 	pkCOW:  "COW",
+	pkER:   "ER",
 }
 
 var pColorStr = [...]string{
@@ -172,6 +173,7 @@ const (
 	pkPO
 	pkP2
 	pkNOTS
+	pkER
 )
 
 const (

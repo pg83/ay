@@ -256,7 +256,7 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 
 	ev.peers = peers
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}, {name: strPeers, values: peerArgs, bound: true}}
-	ev.render(ctx.cmdFragment(internStr(text)).script)
+	ev.renderModuleCommand(e, internStr(text))
 
 	node, _ := ev.node(e, out)
 

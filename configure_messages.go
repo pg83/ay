@@ -66,12 +66,19 @@ func vecDump(args []ANY) string {
 	return b.String()
 }
 
+// The name ymake gives a path: the roots are $S and $B themselves.
 func ymakeVFS(v VFS) string {
-	if rel := v.relString(); v.isSource() {
-		return "$S/" + rel
-	} else {
-		return "$B/" + rel
+	root := "$B"
+
+	if v.isSource() {
+		root = "$S"
 	}
+
+	if rel := v.relString(); rel != "" {
+		return root + "/" + rel
+	}
+
+	return root
 }
 
 func pluginArgLiteral(arg ANY) string {

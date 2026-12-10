@@ -216,7 +216,7 @@ func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []Re
 	targets := [1]ANY{target.any()}
 
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
-	ev.render(ctx.cmdFragment(internStr(text)).script)
+	ev.renderModuleCommand(e, internStr(text))
 
 	ref := ev.emitNode(e, target)
 
@@ -643,7 +643,7 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 		{name: strPeers, values: peerArgs, bound: true},
 	}
 
-	ev.render(ctx.cmdFragment(internStr(text)).script)
+	ev.renderModuleCommand(e, internStr(text))
 
 	node, toolRefs := ev.node(e, target)
 

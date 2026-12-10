@@ -218,7 +218,7 @@ func (e *EmitContext) genModuleCommand() *ModuleEmitResult {
 
 	ev.peers = concat(closure.archivePaths, closure.sbomPaths)
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
-	ev.render(ctx.cmdFragment(internStr(text)).script)
+	ev.renderModuleCommand(e, internStr(text))
 
 	ref := ev.emitNode(e, target)
 
@@ -1778,6 +1778,47 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 	}
 
 	return node, toolRefs
+}
+
+var strFailModuleCmd = internStr("$FAIL_MODULE_CMD")
+
+// The command of a module is compiled by TModuleBuilder::AddLinkDep
+// (devtools/ymake/module_builder.cpp), and when its inputs do not resolve the module gets
+// $FAIL_MODULE_CMD in its place. An input that names a directory does not resolve:
+// CheckForDirectory of TActionInputResolver::Resolve
+// (devtools/ymake/model_producer/action_path_resolver.cpp) reports the first one with the
+// macro the command comes from, and the command of a module comes from none. No command
+// ay renders allows a directory (dirallowed).
+func (ev *CmdEval) renderModuleCommand(e *EmitContext, text STR) {
+	ev.render(ev.ctx.cmdFragment(text).script)
+
+	for _, input := range ev.inputs {
+		v := input.path
+
+		if !v.isSource() || e.ctx.fs.isFileVFSAny(v) {
+			continue
+		}
+
+		if present, isDir := e.ctx.fs.existsID(srcRootRel, v.rel()); !present || !isDir {
+			continue
+		}
+
+		link := ""
+
+		if input.text {
+			link = "$L/TEXT/"
+		}
+
+		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "input dependency in [unspecified macro] " + link + ymakeVFS(v) + " points to a directory and cannot be processed. Please provide a file path instead."})
+
+		locals, peers := ev.locals, ev.peers
+
+		ev.start(ev.ctx, ev.host, ev.name)
+		ev.locals, ev.peers = locals, peers
+		ev.render(ev.ctx.cmdFragment(strFailModuleCmd).script)
+
+		return
+	}
 }
 
 func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {

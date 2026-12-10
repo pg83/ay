@@ -1980,7 +1980,7 @@ func (e *EmitContext) emitNotsModule() *ModuleEmitResult {
 		ev.locals = append(ev.locals, confMacroBinding{name: strProtoInclude, values: values, bound: true})
 	}
 
-	ev.render(ctx.cmdFragment(internStr(text)).script)
+	ev.renderModuleCommand(e, internStr(text))
 
 	ref := ev.emitNode(e, target)
 
