@@ -89,6 +89,8 @@ type GoVet struct {
 	args    []ANY
 	inputs  []VFS
 	outputs []VFS
+	builds  []VFS
+	tools   []NodeRef
 	check   bool
 }
 
@@ -129,10 +131,21 @@ func (e *EmitContext) goVet() *GoVet {
 
 	for _, input := range ev.inputs {
 		vet.inputs = append(vet.inputs, input.path)
+
+		if input.path.isBuild() {
+			vet.builds = append(vet.builds, input.path)
+		}
 	}
 
 	for _, output := range ev.outputs {
 		vet.outputs = append(vet.outputs, output.path)
+	}
+
+	// A ${tool:...} of $GO_VET_OUTPUT, such as a GO_VET_TOOL the configuration sets, is a
+	// tool of the command like any other: its binary is an input and its node a dependency.
+	for _, tool := range ev.tools {
+		vet.tools = append(vet.tools, tool.ref)
+		vet.inputs = append(vet.inputs, tool.binary)
 	}
 
 	e.goVetted = vet
@@ -1199,7 +1212,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	peerIncluded, peerIncludedRefs := e.peerIncludedDeps(peerArchivePaths)
 	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds, peerIncluded)
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
-	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged + len(peerIncludedRefs))
+	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged + len(peerIncludedRefs) + len(vet.tools))
 	ndep := 0
 
 	if goRes.SymabisRef != 0 {
@@ -1212,6 +1225,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	ndep += copy(depBlock[ndep:], peerGlobalRefs)
 	ndep += copy(depBlock[ndep:], mergedSbomRefs[:merged])
 	ndep += copy(depBlock[ndep:], peerIncludedRefs)
+	ndep += copy(depBlock[ndep:], vet.tools)
 
 	na.noderefs.commit(ndep)
 
@@ -1237,7 +1251,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	}
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSourceInputs)}})
-	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuildInputs, embedInputs))
+	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuildInputs, embedInputs, vet.builds))
 
 	ref := e.emitModuleNode(node, false)
 
@@ -1419,7 +1433,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 	inputs = appendInputChunks(na, inputs, na.rootInputList(testInputs))
 
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
-	deps := na.noderefs.alloc(len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + len(peerSbomRefs) + 3)
+	deps := na.noderefs.alloc(len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + len(peerSbomRefs) + len(vet.tools) + 3)
 	k := 0
 
 	if goRes.SymabisRef != 0 {
@@ -1444,6 +1458,8 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 		deps[k] = minerRef
 		k++
 	}
+
+	k += copy(deps[k:], vet.tools)
 
 	na.noderefs.commit(k)
 
@@ -1536,7 +1552,7 @@ func (e *EmitContext) emitGoExe(resolved []ResolvedPeer, objRefs []NodeRef, objO
 	node.Cmds = cmds[:kc:kc]
 
 	e.checkDeclaredInputs(&NodeSpec{Node: Node{Inputs: na.inputList(ownSources)}})
-	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuilds, embedInputs))
+	e.resolveGoBuildFromDeps(&node, na.inputList(ownBuilds, embedInputs, vet.builds))
 
 	return e.emitModuleNode(node, true), outPath
 }
