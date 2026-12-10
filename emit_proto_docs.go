@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 var protoDocsKV = KV{P: pkPD, PC: pcYellow}
 
@@ -46,6 +49,17 @@ func (e *EmitContext) emitDocsProtoSubmodule() *ModuleEmitResult {
 		}
 
 		res := e.genPeerModule(ModuleInstance{Path: source(peer), Language: LangDocsProto, Kind: KindLib, Platform: instance.Platform})
+
+		// DOCS_PROTO of PROTO_LIBRARY (build/conf/proto.conf) has .INCLUDE_TAG=no: a peer that
+		// does not INCLUDE_TAGS it has no such variant, and a PEERDIR of the makefile to it is
+		// prohibited by the PEERDIR_TAGS of the module.
+		if res == nil || res.excluded {
+			if slices.Contains(d.explicitPeers, internStr(peer).any()) {
+				e.incompatiblePeer(peer)
+			}
+
+			continue
+		}
 
 		includes = append(includes, res.ProtoInclude...)
 		peers = append(peers, res.DocsClosure...)
