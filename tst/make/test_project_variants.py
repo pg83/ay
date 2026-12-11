@@ -45,6 +45,28 @@ class ProjectVariantsTest(MakeTest):
         self.assertNotIn(f"$(B)/{PROJECT}/install/install.pkg.fake", outputs)
         self.assertNotIn(f"$(B)/{PROJECT}/tool/tool", outputs)
 
+    def test_sdc_union_depends_starts_every_install_variant(self):
+        self.write("install/ya.make", f"SDC_UNION(install)\nSDC_INSTALL(LIB TARGET {PROJECT}/tool SHARE value.txt)\nEND()\n")
+        self.write("install/value.txt", "42\n")
+        self.write("tool/ya.make", "PROGRAM(tool)\nSRCS(main.cpp)\nEND()\n")
+        self.write("tool/main.cpp", "int main() { return 0; }\n")
+        self.write("ya.make", f"EXECTEST()\nDEPENDS({PROJECT}/install)\nRUN(echo answer)\nEND()\n")
+        variants = ("install.launch.pkg.fake", "install.bin.pkg.fake", "install.share.pkg.fake")
+        graph = self.graph("-t", env={"YA_STRIP_IDLE_BUILD_RESULTS": "0"})
+        results = set(graph["result"])
+        final = self.node(graph, "install/install.pkg.fake")
+        test = self.node(graph, "test-results/exectest/meta.json")
+        self.assertIn(final["uid"], results)
+        self.assertIn(final["uid"], test["deps"])
+        for name in variants:
+            node = self.node(graph, f"install/{name}")
+            self.assertIn(node["uid"], results, name)
+            self.assertNotIn(node["uid"], test["deps"], name)
+        graph = self.graph("-t", env={"YA_STRIP_IDLE_BUILD_RESULTS": "0", "YA_STRIP_PACKAGES_FROM_RESULTS": "1"})
+        outputs = {output for node in graph["graph"] for output in node["outputs"]}
+        self.assertFalse({f"$(B)/{PROJECT}/install/{name}" for name in variants} & outputs)
+        self.assertIn(self.node(graph, "install/install.pkg.fake")["uid"], self.node(graph, "test-results/exectest/meta.json")["deps"])
+
     def test_sdc_union_global_meta(self):
         self.write("install/ya.make", "SDC_UNION(install)\nSDC_RESOURCE_INFO(perception answer https://example.com/answer.tar.gz UNPACK)\nEND()\n")
         meta, global_meta = f"$(B)/{PROJECT}/install/answer.sdcmeta", f"$(B)/{PROJECT}/install/answer.global.sdcmeta"

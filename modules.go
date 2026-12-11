@@ -2732,10 +2732,6 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				env.setStringID(envDontResolveIncludes, strYes)
 			}
 
-			if isUnionModule(d.unit.Type) {
-				env.setString(envMODULE_SUFFIX, ".pkg.fake")
-			}
-
 			if v.Name == tokPy23Test {
 				subPath := "py3test"
 
@@ -2764,7 +2760,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			setupRosModule(v, modulePath, language, env, d)
 			setupMlaunchModule(v, modulePath, language, env, d, platform)
 			setupPackageModule(v, d)
-			setupSdcUnionModule(v, language, env, d)
+			setupSdcUnionModule(v, d)
 			setupSdcDiagsModule(v, language, env, d)
 			setupAiArtifactsModule(v, d)
 			setupRustModule(v.Name, language, env, d)

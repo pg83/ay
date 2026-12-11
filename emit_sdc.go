@@ -185,17 +185,18 @@ func sdcInstallLocation(packageName, kind, file string) string {
 	return path.Join("$(B)/sdc_install", dir, path.Base(file))
 }
 
-func setupSdcUnionModule(stmt *ModuleStmt, language Language, env Environment, d *ModuleData) {
+// The submodules of SDC_UNION (build/internal/conf/project_specific/sdc/sdc.conf) set their
+// MODULE_SUFFIX and SDC_INSTALL_KINDS in their bodies, which TModuleConf::Inherit
+// (devtools/ymake/config/config.cpp) applies on top of the body of UNION (Conf.initModule).
+// Every one of them is a module of the directory (TDirParser, devtools/ymake/makefile_loader.cpp),
+// so a start directory and a DEPENDS start all (TYMake::AddModulesToStartTargets).
+func setupSdcUnionModule(stmt *ModuleStmt, d *ModuleData) {
 	if stmt.Name != tokSdcUnion {
 		return
 	}
 
 	d.multimodule = tokSdcUnion
-
-	if language == LangPackage {
-		env.setString(envMODULE_SUFFIX, ".share.pkg.fake")
-		env.setString(envSdcInstallKinds, "SHARE")
-	}
+	d.moduleVariants = 1<<LangCPP | 1<<LangPackage
 }
 
 func applySdcInstall(module string, tokens []ANY, d *ModuleData, env Environment, onWarn func(Warn)) {

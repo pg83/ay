@@ -34,7 +34,9 @@ func (e *EmitContext) recordTestDependencyModule(result *ModuleEmitResult, decla
 		final = false
 	}
 
-	if name == tokPackageFinal || name == tokCiGroup || d.nots != nil && e.instance.Language != LangTSPrepare || declaration == tokSdcUnion && e.instance.Language == LangCPP {
+	// SDC_INSTALL_ALL is the final target of SDC_UNION by its .FINAL_TARGET=yes (sdc.conf); the
+	// other submodules inherit .FINAL_TARGET=no of UNION (TModule::IsFinalTarget).
+	if name == tokPackageFinal || name == tokCiGroup || d.nots != nil && e.instance.Language != LangTSPrepare || declaration == tokSdcUnion && d.conf.moduleFinalTarget(d.confModule) {
 		final = true
 	}
 
