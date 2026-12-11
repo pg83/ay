@@ -999,6 +999,16 @@ func (e *EmitContext) pyGenResourceItems(entries []PyGenResEntry) []ResourceItem
 		items = make([]ResourceItem, 0, need)
 	}
 
+	// RESOURCE_FILES (build/plugins/res.py) skips a file whose resfs/file/ key the call
+	// already has, with a warning.
+	var seen *DeDuper
+
+	if len(entries) > 1 {
+		seen = dedupers.get()
+
+		defer dedupers.put(seen)
+	}
+
 	for _, en := range entries {
 		keyStart := len(buf)
 
@@ -1012,6 +1022,13 @@ func (e *EmitContext) pyGenResourceItems(entries []PyGenResEntry) []ResourceItem
 
 		if en.rewrite {
 			buf = append(buf, ".yapyc3ar"...)
+		}
+
+		if seen != nil && !seen.add(internBytes(buf[keyStart:]).strID()) {
+			e.ctx.onWarn(Warn{Kind: WarnPlugin, Message: "Duplicated resource file " + en.token + " in RESOURCE_FILES() macro. Skipped it."})
+			buf = buf[:keyStart]
+
+			continue
 		}
 
 		key := bytesString(buf[keyStart:])
