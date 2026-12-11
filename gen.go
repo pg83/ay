@@ -1605,6 +1605,12 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 }
 
 func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {
+	if fake := ctx.emit.fakeOwn; fake {
+		ctx.emit.fakeOwn = false
+
+		defer func() { ctx.emit.fakeOwn = fake }()
+	}
+
 	if existing := ctx.memoGet(instance); existing != nil && (!existing.cowPartial || ctx.cowSiblingOnly(instance.Path.rel(), instance.Platform)) {
 		return existing
 	}
@@ -2919,6 +2925,12 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	d.scanCtx.flatcInclude = moduleFlatcInclude
 	d.scanCtx.scInclude = moduleScInclude
 	d.scanCtx.cythonPeerIncl = frame.peerCtx.CythonInclude
+	if d.fakeModuleSet() {
+		ctx.emit.fakeOwn = true
+
+		defer func() { ctx.emit.fakeOwn = false }()
+	}
+
 	e.emitMlaunch(resolved, peerArchivePaths, effectiveMlaunchDeps)
 	e.emit()
 	ownIncludedDeps = e.publishOwnModuleIncludedDeps()

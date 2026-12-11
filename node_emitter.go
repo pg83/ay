@@ -34,12 +34,17 @@ type StreamingEmitter struct {
 	resolved                 BitSet
 	results                  []NodeRef
 	deferPublication         int
-	publicationRoots         []NodeRef
-	exportEligible           BitSet
-	onNode                   func(*Node, InputChunks, *DenseMap[STR, NodeRef])
-	na                       *NodeArenas
-	fetchRefs                *DenseMap[STR, NodeRef]
-	moduleMain               BitSet
+	// The module being emitted is fake (_FAKE_MODULE): TJSONVisitor::Enter
+	// (devtools/ymake/json_visitor.cpp) marks fake what the walk first reaches through a
+	// BuildFrom edge of a fake module, and Leave renders no fake node, so a command of the
+	// module is in the graph only when another node uses its output.
+	fakeOwn          bool
+	publicationRoots []NodeRef
+	exportEligible   BitSet
+	onNode           func(*Node, InputChunks, *DenseMap[STR, NodeRef])
+	na               *NodeArenas
+	fetchRefs        *DenseMap[STR, NodeRef]
+	moduleMain       BitSet
 	// The module tag (MODULE_TAG in lower case) of the node of a TS module, which the
 	// dependencies of a frontend test follow.
 	tsModuleTags map[NodeRef]string
@@ -117,7 +122,7 @@ func (e *StreamingEmitter) resolveOrPend(n *Node, id NodeRef) {
 	assert(len(n.Outputs) > 0, "emitter: node without outputs")
 	e.commandResources(n)
 
-	if e.deferPublication == 0 {
+	if e.deferPublication == 0 && !e.fakeOwn {
 		e.publicationRoots = append(e.publicationRoots, id)
 	}
 }
