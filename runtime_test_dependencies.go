@@ -198,6 +198,27 @@ func (ctx *GenCtx) runtimeTestOutputDirs(dependency TestBuildDependency, dirs []
 		return append(dirs, path.Dir(output.string()))
 	}
 
+	// BuildPlan.get_target_outputs_by_type (devtools/ya/build/build_plan/build_plan.pyx)
+	// unrolls a bundle through the deps of its node. The jar of a Java module is compiled
+	// against the classpath its own dependency management selects, so every Java module on
+	// the way leads to its own closure: a library the root excludes is still reached through
+	// the peer that compiles against it.
+	if jm := result.java; jm != nil && unrollBundle {
+		for peer := range ctx.javaManagedPeersClosure(jm) {
+			if peer.java != nil {
+				dirs = ctx.runtimeTestOutputDirs(TestBuildDependency{peer.java.instance, peer.java.result}, dirs)
+			} else if peer.foreign != nil {
+				dirs = ctx.runtimeTestOutputDirs(TestBuildDependency{peer.foreign.testDependencyModule.instance, peer.foreign}, dirs)
+			}
+		}
+
+		for _, peer := range jm.unmanageable {
+			dirs = ctx.runtimeTestOutputDirs(TestBuildDependency{peer.res.testDependencyModule.instance, peer.res}, dirs)
+		}
+
+		return dirs
+	}
+
 	if unrollBundle {
 		for _, peer := range module.peers {
 			dirs = ctx.runtimeTestOutputDirs(peer, dirs)

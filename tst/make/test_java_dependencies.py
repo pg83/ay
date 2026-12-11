@@ -241,6 +241,31 @@ class JavaDependenciesTest(MakeTest):
         self.assertFalse(any(output.startswith(f"$(B)/{COMMONS}/") and output.endswith(".jar")
                              for node in graph["graph"] for output in node["outputs"]))
 
+    def test_python_test_dependency_roots_follow_the_classpath_of_each_jar(self):
+        # PyTestSuite.setup_dependencies (devtools/ya/test/test_types/py_test.py) passes the
+        # directories of the shared objects BuildPlan.get_target_outputs_by_type finds through the
+        # deps of bundle nodes: a jar is compiled against its own classpath, so the program that
+        # excludes the native library still reaches it through the peer that compiles against it.
+        self.write("ya.make", f"PY3TEST()\nTEST_SRCS(test_answer.py)\nDEPENDS({PROJECT}/app)\nEND()\n")
+        self.write("test_answer.py", "def test_answer(): assert True\n")
+        self.write("app/ya.make", f"JAVA_PROGRAM(app)\nJDK_VERSION(17)\nJAVA_SRCS(App.java)\n"
+                   f"PEERDIR({PROJECT}/middle)\nEXCLUDE({PROJECT}/bridge)\nEND()\n")
+        self.write("app/App.java", "public class App {}\n")
+        self.write("middle/ya.make", f"JAVA_LIBRARY(middle)\nJDK_VERSION(17)\nJAVA_SRCS(Middle.java)\nPEERDIR({PROJECT}/bridge)\nEND()\n")
+        self.write("middle/Middle.java", "public class Middle {}\n")
+        self.write("bridge/ya.make", f"JAVA_LIBRARY(bridge)\nJDK_VERSION(17)\nADD_DLLS_TO_JAR()\nJAVA_SRCS(Bridge.java)\n"
+                   f"PEERDIR({PROJECT}/native)\nEND()\n")
+        self.write("bridge/Bridge.java", "public class Bridge {}\n")
+        self.write("native/ya.make", "DLL(native)\nSRCS(value.cpp)\nEND()\n")
+        self.write("native/value.cpp", 'extern "C" int value() { return 42; }\n')
+
+        graph = self.graph("-t", "-k", "--dist", "--cache-tests", "--output-only-tests", "--add-modules-to-results",
+                           "--target-platform=default-linux-x86_64")
+        test = self.node(graph, "test-results/py3test/meta.json")
+        args = [arg for command in test["cmds"] for arg in command["cmd_args"]]
+        roots = [args[index + 1] for index, arg in enumerate(args) if arg == "--dep-root"]
+        self.assertTrue(any(root.startswith("$(") and root.endswith(f"/{PROJECT}/native") for root in roots), roots)
+
     def test_managed_version_replaces_transitive_version(self):
         self.write("ya.make", f"JAVA_PROGRAM(answer)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nPEERDIR({PROJECT}/lib)\nDEPENDENCY_MANAGEMENT({COMMONS}/3.12.0)\nEND()\n")
         self.write("Main.java", "public class Main { public static void main(String[] args) {} }\n")
