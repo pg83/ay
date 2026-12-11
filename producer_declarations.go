@@ -267,6 +267,10 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 }
 
 func (e *EmitContext) producerPriority(pos ProducerPos) int {
+	if pos.member {
+		return stmtPrioMember
+	}
+
 	if pos.kind == prodSrc {
 		return e.prodSrcs[pos.index].Prio
 	}
@@ -300,4 +304,26 @@ func pySrcGroupOrder(groups []PySrcGroup) []int {
 	}
 
 	return order
+}
+
+// A source of SRCS whose extension the module takes as input is added to the module when
+// its statement is processed: TModuleBuilder::AddByExt resolves it at once
+// (ResolveSourcePath, Default) and TModuleBuilder::AddSource hands an input of the module
+// to AddDep, which resolves it as the last try (devtools/ymake/module_builder.cpp). The
+// commands of the module, a compile of another source of SRCS among them, only go to
+// CmdAddQueue and add their outputs to the module after all the statements
+// (RecursiveAddInputs), so such a member precedes their outputs in the module and does
+// not resolve to one of them.
+func (e *EmitContext) statementMember(meta SrcMeta) bool {
+	if meta.PyMeta != 0 {
+		return false
+	}
+
+	// The sources emitOneSource gives no command of their own (its default branch).
+	switch srcExtClassOf(meta.Source) {
+	case srcExtRegular, srcExtObject, srcExtJar, srcExtSo, srcExtDll, srcExtDylib, srcExtJava, srcExtPkgFake, srcExtPy, srcExtPyx:
+		return e.moduleInput(meta.Source.relOrSelf().string())
+	}
+
+	return false
 }

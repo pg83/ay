@@ -69,6 +69,9 @@ type ProducerPos struct {
 	ins   []VFS
 	done  bool
 	end   int
+	// A source of SRCS the module takes as input: it is added when its statement is
+	// processed, before the commands of the module (statementMember).
+	member bool
 }
 
 func (e *EmitContext) submitOutput(output VFS) bool {
@@ -751,7 +754,12 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 
 		var outs, ins []VFS
 
-		if isCodegenProducingSrcID(m.Source) {
+		member := e.statementMember(m)
+
+		if member {
+			// Resolved when its statement is processed: it does not wait for the outputs of
+			// the commands of the module.
+		} else if isCodegenProducingSrcID(m.Source) {
 			outs, ins = e.srcPosition(m)
 		} else {
 			mark := len(e.prodVFS)
@@ -767,10 +775,11 @@ func (e *EmitContext) producerPositions(cythonPlans []CythonStmtPlan) ([]Produce
 		}
 
 		positions = append(positions, ProducerPos{
-			kind:  prodSrc,
-			index: i,
-			outs:  outs,
-			ins:   ins,
+			kind:   prodSrc,
+			index:  i,
+			outs:   outs,
+			ins:    ins,
+			member: member,
 		})
 	}
 

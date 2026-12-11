@@ -36,6 +36,7 @@ var cythonSourceMacros = [...]STR{
 }
 
 const (
+	stmtPrioMember        = 0
 	stmtPrioDefault       = 2
 	stmtPrioSrcs          = 4
 	prioAddIncl           = 0

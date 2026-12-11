@@ -234,10 +234,16 @@ func (e *EmitContext) collectObjectSource(meta SrcMeta) bool {
 	info := e.codegen.lookup(input)
 
 	if input.isBuild() && info == nil {
-		return false
+		if from, later := e.producerOutputs[input]; !later || from < 0 {
+			return false
+		}
 	}
 
-	if input.isBuild() && e.noAutoOutput(input) {
+	// A member named by its build path that only a command of the module produces is a
+	// missing file when its statement adds it (statementMember); TIncFixer::Enter
+	// (devtools/ymake/incl_fixer.cpp) resolves it again once the module is done, to the
+	// output, which TIncFixer::ProcessNewNode does not take, and reports it.
+	if input.isBuild() && (info == nil || e.noAutoOutput(input)) {
 		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "resolved to non-configured include file : $U/" + input.relString() + " included from here: " + ymakeVFS(e.moduleMainOutput())})
 
 		return true
