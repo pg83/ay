@@ -3564,6 +3564,9 @@ type confMacroBinding struct {
 	name   STR
 	values []ANY
 	bound  bool
+	// The resources the variables of the values use, for values ay expands before it binds
+	// them: the command records them where it substitutes the binding.
+	resources []STR
 }
 
 type confMacroCallExpansion struct {

@@ -87,6 +87,7 @@ type CmdEval struct {
 	buildDir  string
 	resources []STR
 	uris      []STR
+	lateOuts  []VFS
 	includes  []ANY
 	induced   []TypedInclude
 	peers     []VFS
@@ -355,7 +356,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
-	ev.induced = ev.induced[:0]
+	ev.induced, ev.lateOuts = ev.induced[:0], ev.lateOuts[:0]
 	ev.kv = KV{}
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
@@ -410,6 +411,20 @@ func relativePath(path, root string) string {
 
 func (ev *CmdEval) unsupported(what string) {
 	throwFmt("%s: %s in the command template is not supported yet", ev.name.string(), what)
+}
+
+func (ev *CmdEval) useLocalResources(name STR) {
+	for i := range ev.locals {
+		if ev.locals[i].name == name {
+			for _, key := range ev.locals[i].resources {
+				if !slices.Contains(ev.resources, key) {
+					ev.resources = append(ev.resources, key)
+				}
+			}
+
+			return
+		}
+	}
 }
 
 func (ev *CmdEval) local(name STR) ([]ANY, bool) {
@@ -584,6 +599,7 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 	if values, ok := ev.local(t.name); ok {
 		ev.syntactic++
+		ev.useLocalResources(t.name)
 
 		if !ev.inline || len(values) == 0 {
 			return append(out, values...)
@@ -978,6 +994,38 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 	case cmdFnHide:
 		out = out[:mark]
 	case cmdFnQuo, cmdFnQuoteEach:
+	case cmdFnTagsCut:
+		// The modifier drops the tags of the peers and keeps their paths (TTagsCut,
+		// devtools/ymake/commands/mods/tagged_strings.cpp); the peers ay binds carry no tags.
+	case cmdFnLateOut:
+		// The values are outputs of the node that follow its other outputs (TLateOut,
+		// devtools/ymake/commands/mods/io.cpp; LATE_OUTS of TSubst2Json::OnCmdFinished,
+		// devtools/ymake/json_subst.cpp).
+		for _, w := range words {
+			path := w.vfs()
+
+			if path == 0 {
+				path = cmdKnownPath(w.string())
+			}
+
+			if path == 0 {
+				ev.unsupported("late_out of a value that is not a path")
+			}
+
+			ev.lateOuts = append(ev.lateOuts, path)
+		}
+
+		out = out[:mark]
+	case cmdFnToUpper, cmdFnToLower:
+		// TToUpper and TToLower (devtools/ymake/commands/mods/strings.cpp) change the case of
+		// every value.
+		for j, w := range words {
+			if mod.fn == cmdFnToUpper {
+				words[j] = internStr(strings.ToUpper(w.string())).any()
+			} else {
+				words[j] = internStr(strings.ToLower(w.string())).any()
+			}
+		}
 	case cmdFnResourceURI:
 		if w, ok := ev.single(mod.fn, words); ok {
 			if uri := internStr(ev.writerText(w)); !slices.Contains(ev.uris, uri) {
@@ -1425,6 +1473,8 @@ func (ev *CmdEval) setKV(words []ANY) {
 		ev.kv.PC = pColorByName(value)
 	case "show_out":
 		ev.kv.ShowOut = value == "yes"
+	case "ld_test_node":
+		ev.kv.LDTestNode = value == "1"
 	default:
 		for i := range ev.kvExts {
 			if ev.kvExts[i].Key == key {
