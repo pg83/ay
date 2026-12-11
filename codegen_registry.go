@@ -173,7 +173,6 @@ func (d *ModuleIncludedDeps) settled() *ModuleIncludedDeps {
 
 type ModuleInputInfo struct {
 	Includes             []VFS
-	Templates            []VFS
 	Globals              []VFS
 	GlobalInputs         []VFS
 	CythonGlobalIncludes []VFS
@@ -607,29 +606,6 @@ func (r *CodegenRegistry) moduleInputs(path VFS) *ModuleInputInfo {
 	return info.moduleInputs()
 }
 
-func (r *CodegenRegistry) setModuleTemplates(output VFS, inputs []VFS) {
-	if len(inputs) == 0 {
-		return
-	}
-
-	info, ok := r.byRel.get(output.rel())
-
-	if !ok {
-		info = r.na.geninfos.one()
-		r.store(info, GeneratedFileSpec{OutputPath: output, InputsOnly: true})
-		r.putRel(info)
-	}
-
-	moduleInputs := info.moduleInputs()
-
-	if moduleInputs == nil {
-		moduleInputs = r.na.moduleInputs.one()
-		info.attributes.moduleInputs.put(info.id, moduleInputs)
-	}
-
-	moduleInputs.Templates = r.na.dedupClosure(moduleInputs.Templates, [][]VFS{inputs})
-}
-
 func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, includes, globals, globalInputs, cythonIncludes []VFS, passPeers bool) {
 	info, ok := r.byRel.get(output.rel())
 
@@ -646,7 +622,7 @@ func (r *CodegenRegistry) setModuleInputs(output VFS, moduleType TOK, includes, 
 		info.attributes.moduleInputs.put(info.id, inputs)
 	}
 
-	*inputs = ModuleInputInfo{Includes: includes, Templates: inputs.Templates, Globals: globals, GlobalInputs: globalInputs, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
+	*inputs = ModuleInputInfo{Includes: includes, Globals: globals, GlobalInputs: globalInputs, CythonGlobalIncludes: cythonIncludes, PassPeers: passPeers}
 }
 
 func (r *CodegenRegistry) lookupSTR(id STR) *GeneratedFileInfo {

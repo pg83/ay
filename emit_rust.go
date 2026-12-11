@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -63,19 +64,18 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 
 	inputs := append([]VFS{}, result.PeerArchiveClosurePaths...)
 
-	var peerTemplates, peerOutputs []VFS
+	var peerOutputs []VFS
 
 	for _, peer := range peers {
 		// .PEERDIR_POLICY=as_build_from of _RUST_BASE (build/conf/rust.conf): the crate
-		// builds from the outputs of its peers, and takes their included inputs.
+		// builds from the outputs of its peers, and takes their included inputs (the
+		// closure of a peer output, includeNodeInputs).
 		if out := moduleOutputPath(peer.result); out != 0 {
 			peerOutputs = append(peerOutputs, out)
 		}
 
 		if info := e.codegen.moduleInputs(moduleOutputPath(peer.result)); info != nil {
 			inputs = append(inputs, info.Includes...)
-			inputs = append(inputs, info.Templates...)
-			peerTemplates = append(peerTemplates, info.Templates...)
 		}
 	}
 
@@ -94,7 +94,7 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	script := buildScriptsRustPy
 
 	inputs = append(inputs, script)
-	var textInputs, textTemplates []VFS
+	var textInputs, textTemplates, sourceTemplates []VFS
 
 	input := func(file string) VFS {
 		p := e.moduleSourceVFS(internAny(file))
@@ -110,7 +110,9 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		inputs = append(inputs, p)
 		textInputs = append(textInputs, p)
 
-		if srcIsTemplate(p) {
+		if srcIsTemplate(p) && p.isSource() {
+			sourceTemplates = append(sourceTemplates, p)
+		} else if srcIsTemplate(p) {
 			textTemplates = append(textTemplates, p)
 		}
 
@@ -235,19 +237,10 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 		Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(command.Args...)), Env: envVarsVCS}),
 		Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(dedup(inputs)...)), Outputs: na.vfsList(outputs...), KV: &rustKV,
 		DepRefs: na.uniqueRefs(refs), ForeignDepRefs: na.uniqueRefs(toolRefs),
-		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...), na.vfsList(peerTemplates...), na.vfsList(peerOutputs...)), text: na.vfsList(append(textInputs, peerTemplates...)...)},
+		Resources: na.strs.list(dedup(append(command.Resources, strYMakePython3Name))...), ResourceGlobals: globals}, input: InputSpec{roots: na.inputList(na.vfsList(script), na.vfsList(textInputs...), na.vfsList(peerOutputs...)), text: na.vfsList(textInputs...)},
 	}, nil)
 
-	if len(textTemplates) > 0 {
-		// The .in rule of the JSON visitor (devtools/ymake/json_visitor.cpp): the included
-		// deps and the included inputs of a template go to the node that builds from it, so
-		// a module that links the archive of the crate sees its templates and a module
-		// behind another peer does not. They are included deps of the crate, which a crate
-		// that peers it takes in (IsDirectPeerdirDep with PassPeers), so such a crate also
-		// sees what the templates include: the .in inputs of their producers, as the
-		// templates are roots of its node.
-		e.codegen.setModuleTemplates(out, na.vfsList(textTemplates...))
-	}
+	e.publishCrateIncludedDeps(out, na.vfsList(textTemplates...), na.vfsList(sourceTemplates...), peerOutputs, result, d.moduleStmt.Name != tokRustRuntime && kind != "bin" && kind != "proc-macro")
 
 	result.ARRef, result.LDRef = ref, ref
 	result.ARPath, result.LDPath = ptr(out), ptr(out)
@@ -260,4 +253,69 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	}
 
 	return result
+}
+
+// TJSONVisitor::PrepareLeaving (devtools/ymake/json_visitor.cpp) with --add-inputs: a .in
+// file the module node builds from gives the module its included inputs and its included
+// deps (the FIXME(YMAKE-2169) branch), a node that builds from the module output takes the
+// included inputs of the output as its inputs and its included deps as its deps, and a
+// module that passes its peers (TModule::PassPeers, devtools/ymake/module_state.cpp: a
+// Bundle such as _RUST_BASE of build/conf/rust.conf, unless PASS_PEERS is set as in
+// RUST_RUNTIME) adds the included deps of its direct peers to its own. The templates of
+// the crate are the closure of its output for a node that builds from it directly; the
+// included deps ride with the output (ModuleIncludedDeps), so they also reach a node that
+// builds from a crate which peers this one, while the included inputs do not.
+func (e *EmitContext) publishCrateIncludedDeps(out VFS, templates, sourceTemplates, peerOutputs []VFS, result *ModuleEmitResult, passPeers bool) {
+	reg, scanner, na := e.codegen, e.scanner, e.ctx.na
+
+	if len(templates)+len(sourceTemplates) > 0 {
+		reg.forwardTemplateInputs(out, templates, sourceTemplates)
+	}
+
+	var archives []VFS
+	var archiveRefs []NodeRef
+
+	if passPeers {
+		archives, archiveRefs = result.PeerArchiveClosurePaths, result.PeerArchiveClosureRefs
+	} else {
+		peerOutputs = nil
+	}
+
+	if len(templates)+len(archives)+len(peerOutputs) == 0 {
+		return
+	}
+
+	reg.forwardModuleIncludedDeps(out, &ModuleIncludedDeps{settle: func(deps *ModuleIncludedDeps) {
+		inputs := slices.Clone(archives)
+		refs := slices.Clone(archiveRefs)
+
+		add := func(path VFS) {
+			if !slices.Contains(inputs, path) {
+				inputs = append(inputs, path)
+			}
+		}
+
+		for _, template := range templates {
+			cl, _ := scanner.closure(template)
+
+			cl.each(func(path VFS) {
+				if info := reg.lookup(path); info != nil && path.isBuild() {
+					add(path)
+					refs = append(refs, info.ProducerRef)
+				}
+			})
+		}
+
+		for _, peer := range peerOutputs {
+			if peerDeps := reg.moduleIncludedDeps(peer); peerDeps != nil {
+				for _, path := range peerDeps.Inputs {
+					add(path)
+				}
+
+				refs = append(refs, peerDeps.Refs...)
+			}
+		}
+
+		deps.Inputs, deps.Refs = na.vfsList(inputs...), na.refList(dedupRefs(refs)...)
+	}})
 }
