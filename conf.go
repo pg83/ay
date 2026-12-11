@@ -2861,7 +2861,7 @@ func (c *Conf) derivedModuleType(name STR) TOK {
 
 // The module properties TModuleConf::Inherit (devtools/ymake/config/config.cpp) takes from
 // the parent when the module leaves them unset.
-var inheritedModuleProperties = []string{".FINAL_TARGET=", ".NODE_TYPE=", ".SYMLINK_POLICY=", ".TRANSITION="}
+var inheritedModuleProperties = []string{".FINAL_TARGET=", ".NODE_TYPE=", ".PEERDIR_POLICY=", ".PROXY=", ".SYMLINK_POLICY=", ".TRANSITION="}
 
 func cutInheritedModuleProperty(line string) (string, string, bool) {
 	for _, prefix := range inheritedModuleProperties {
@@ -2898,6 +2898,30 @@ func (c *Conf) moduleFinalTarget(module *confModule) bool {
 func (c *Conf) moduleTakenAsPIC(module *confModule) bool {
 	return c.moduleProperty(module, "TRANSITION") == "pic" && c.moduleProperty(module, "NODE_TYPE") == "Library" &&
 		c.moduleProperty(module, "SYMLINK_POLICY") == "SO"
+}
+
+// TModule::ImportPeerdirPolicy (devtools/ymake/module_state.cpp): a module that is neither a
+// Bundle nor a proxy library takes as a peer only a static library or a proxy library.
+func (c *Conf) moduleFiltersPeers(module *confModule) bool {
+	return c.moduleProperty(module, "NODE_TYPE") != "Bundle" && !utilIsTrue(c.moduleProperty(module, "PROXY"))
+}
+
+// A peer such a module takes: TModule::IsStaticLib (devtools/ymake/module_state.h), a Library
+// node that does not build from its peers -- .PEERDIR_POLICY is as_build_from unless the
+// configuration says otherwise (TModuleConf finalisation, devtools/ymake/config/config.cpp) --
+// or a proxy library (.PROXY).
+func (c *Conf) modulePeerable(module *confModule) bool {
+	if utilIsTrue(c.moduleProperty(module, "PROXY")) {
+		return true
+	}
+
+	return c.moduleProperty(module, "NODE_TYPE") == "Library" && !c.moduleUsesPeers(module)
+}
+
+// TModule::IsCompleteTarget, Attrs.UsePeers: .PEERDIR_POLICY=as_build_from, which is what
+// the configuration finalisation leaves for a module that does not set it.
+func (c *Conf) moduleUsesPeers(module *confModule) bool {
+	return c.moduleProperty(module, "PEERDIR_POLICY") != "as_include"
 }
 
 func (c *Conf) moduleCommand(module *confModule) string {

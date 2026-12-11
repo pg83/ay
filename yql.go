@@ -591,11 +591,23 @@ func registerYqlPythonUdf(fs *Tree, modulePath string, stmt UnknownStmt, d *Modu
 // and the archives of its peers ($PEERS) into ${output;suf=_internalized.a:REALPRJNAME},
 // with $TARGET as an alias, keeping the C ABI symbols YQL_EXPORT_SYMBOLS names in
 // $_YQL_INTERNALIZED_EXPORTS. The command is rendered from the configuration.
+//
+// A module that does not build from its peers (.PEERDIR_POLICY=as_include) gets neither
+// $PEERS nor $SRCS_GLOBAL (TModuleRestorer::UpdateLocalVarsFromModule,
+// devtools/ymake/module_restorer.cpp, fills them only for a module that uses its peers) and
+// is a static library its consumers link with its peers.
 func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedObjs,
 	peerArchiveRefs []NodeRef, peerArchivePaths []VFS, peerGlobalRefs []NodeRef, peerGlobalPaths []VFS,
-	globalRefs []NodeRef, globalOutputs []VFS, globals []ResourceDecl) *ModuleEmitResult {
+	globalRefs []NodeRef, globalOutputs []VFS, globals []ResourceDecl, library *ModuleEmitResult) *ModuleEmitResult {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	text := instance.Platform.conf.moduleCommand(d.confModule)
+	usesPeers := d.conf.moduleUsesPeers(d.confModule)
+	ownGlobalRefs, ownGlobalOutputs, closureGlobals := globalRefs, globalOutputs, e.moduleGlobals
+
+	if !usesPeers {
+		peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths = nil, nil, nil, nil
+		globalRefs, globalOutputs, closureGlobals = nil, nil, nil
+	}
 
 	if text == "" {
 		throwFmt("gen: %s: module %s has no .CMD", instance.Path.relString(), d.moduleStmt.Name.string())
@@ -621,9 +633,9 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 		auto = append(auto, out.any())
 	}
 
-	srcsGlobal := make([]ANY, 0, len(globalOutputs)+len(peerGlobalPaths)+len(e.moduleGlobals))
+	srcsGlobal := make([]ANY, 0, len(globalOutputs)+len(peerGlobalPaths)+len(closureGlobals))
 
-	for _, out := range concat(globalOutputs, peerGlobalPaths, e.moduleGlobals) {
+	for _, out := range concat(globalOutputs, peerGlobalPaths, closureGlobals) {
 		srcsGlobal = append(srcsGlobal, out.any())
 	}
 
@@ -635,7 +647,7 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 
 	// The objects, the global archives and the peer archives the command names are its
 	// inputs, as the module structure makes them in ymake.
-	ev.peers = concat(local.outs, globalOutputs, peerGlobalPaths, peerArchivePaths, e.moduleGlobals)
+	ev.peers = concat(local.outs, globalOutputs, peerGlobalPaths, peerArchivePaths, closureGlobals)
 	ev.locals = []confMacroBinding{
 		{name: strTARGET, values: targets[:], bound: true},
 		{name: strAutoInput, values: auto, bound: true},
@@ -666,12 +678,18 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 	}
 
 	// TModule::ImportPeerdirPolicy (devtools/ymake/module_state.cpp) lets a module take only
-	// a static library or a proxy library as a peer, so a final target like this one is not
-	// a library anyone can PEERDIR.
+	// a static library or a proxy library as a peer, so a module that builds from its peers is
+	// not a library anyone can PEERDIR, and it does not pass its peers.
 	result := &ModuleEmitResult{
-		ModuleStmtName: d.moduleStmt.Name, ARRef: ref, ARPath: ptr(target), LDRef: ref, LDPath: ptr(target),
-		ArchiveFile: target, ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals), isPROGRAM: true,
+		ModuleStmtName: d.moduleStmt.Name, ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals), isPROGRAM: usesPeers,
 	}
+
+	if !usesPeers {
+		result = library
+		result.GlobalObjectRefs, result.GlobalObjectPaths = ownGlobalRefs, ownGlobalOutputs
+	}
+
+	result.ARRef, result.ARPath, result.LDRef, result.LDPath, result.ArchiveFile = ref, ptr(target), ref, ptr(target), target
 
 	ctx.memoPut(instance, result)
 

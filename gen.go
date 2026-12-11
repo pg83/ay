@@ -167,7 +167,10 @@ type ModuleEmitResult struct {
 	ModuleTag STR
 	// .FINAL_TARGET of the module configuration (TModule::IsFinalTarget): a TOOL or a BUNDLE
 	// takes a final target of the directory only (NPeers::GetPeerNode, FindAnyFinalTarget).
-	FinalTarget            bool
+	FinalTarget bool
+	// The configuration of the module makes it neither a static library nor a proxy one
+	// (Conf.modulePeerable), so a module that filters its peers does not take it.
+	unpeerable             bool
 	cowPartial             bool
 	ModuleStmtName         TOK
 	persisted              bool
@@ -1585,6 +1588,34 @@ func genModuleRecover(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 	return r
 }
 
+// ya configures the target platform without and with PIC, and MergeGraphs
+// (devtools/ya/cpp/graph/graph.cpp) replaces only the node of a dynamic library in the no-PIC
+// graph by its PIC one: whatever a consumer takes through such a module besides that node --
+// the peers a static library passes, PassPeers of devtools/ymake/module_state.cpp -- comes
+// from the no-PIC configuration of the module, the walk ay makes as its foreign descent.
+func (ctx *GenCtx) noPICClosure(instance ModuleInstance, pic *ModuleEmitResult) *ModuleEmitResult {
+	descent := instance
+
+	descent.Kind, descent.Demand = KindForeignDescent, demandNone
+
+	own := ctx.memoGet(descent)
+
+	if own == nil {
+		return pic
+	}
+
+	merged := *pic
+
+	merged.PeerArchiveClosureRefs, merged.PeerArchiveClosurePaths = own.PeerArchiveClosureRefs, own.PeerArchiveClosurePaths
+	merged.PeerGlobalClosureRefs, merged.PeerGlobalClosurePaths = own.PeerGlobalClosureRefs, own.PeerGlobalClosurePaths
+	merged.PeerWholeArchiveClosureRefs, merged.PeerWholeArchiveClosurePaths = own.PeerWholeArchiveClosureRefs, own.PeerWholeArchiveClosurePaths
+	merged.PeerWholeArchiveCmdClosurePaths = own.PeerWholeArchiveCmdClosurePaths
+	merged.PeerDynamicClosureRefs, merged.PeerDynamicClosurePaths = own.PeerDynamicClosureRefs, own.PeerDynamicClosurePaths
+	merged.PeerSbomClosureRefs, merged.PeerSbomClosurePaths = own.PeerSbomClosureRefs, own.PeerSbomClosurePaths
+
+	return &merged
+}
+
 func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 	parent := ctx.warningSink
 
@@ -1735,6 +1766,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	case moduleReentered:
 		r := genModule(ctx, frame.entry.target)
 
+		if frame.entry.target.Platform != instance.Platform && !r.unpeerable {
+			r = ctx.noPICClosure(instance, r)
+		}
+
 		ctx.memoPut(instance, r)
 
 		return r
@@ -1752,6 +1787,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 		if result != nil && d.confModule != nil {
 			result.FinalTarget = d.conf.moduleFinalTarget(d.confModule)
+			result.unpeerable = !d.conf.modulePeerable(d.confModule)
 		}
 	}()
 
@@ -2168,7 +2204,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			continue
 		}
 
-		if parent := d.moduleStmt.Name; kind == peerKindUserPeer && isDllModuleType(peerResult.ModuleStmtName) && (isLinkingModuleType(parent) || parent == tokLibrary || isPyLibraryType(parent)) {
+		// TModule::ImportPeerdirPolicy (devtools/ymake/module_state.cpp) restricts the peers of
+		// the module, and add_iter.cpp skips a peer the restriction rejects with "module types
+		// are incompatible".
+		if kind == peerKindUserPeer && peerResult.unpeerable && d.confModule != nil && d.conf.moduleFiltersPeers(d.confModule) {
 			ctx.onWarn(incompatiblePeerWarn(instance, p))
 
 			continue
@@ -3050,7 +3089,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	if d.moduleStmt.Name == tokYqlInternalizedLibraryFat {
-		return e.genYqlInternalizedFat(archiveName, local, peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths, globalRefs, globalOutputs, resourceGlobalsClosure)
+		return e.genYqlInternalizedFat(archiveName, local, peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths, globalRefs, globalOutputs, resourceGlobalsClosure, newResult())
 	}
 
 	if d.yqlPrebuiltResource != "" {
@@ -3642,6 +3681,14 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 		descent.Demand = demandNone
 
 		genModule(ctx, descent)
+
+		// The consumers of a library that passes its peers take them from the no-PIC
+		// configuration (noPICClosure), so nothing of the PIC one is published but what they
+		// reach: the merged graph of ya keeps only the nodes its results reach (Graph::strip,
+		// devtools/ya/build/graph.py).
+		if instance.Platform.conf.modulePeerable(declaredConfModule(instance, declaration)) {
+			target.Demand = demandNone
+		}
 	}
 
 	entry.redirect, entry.target = moduleReentered, target
