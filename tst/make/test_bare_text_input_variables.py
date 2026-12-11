@@ -52,3 +52,18 @@ END()
         root = f"$(S)/{self.project_name}/res/contracts/"
         declared = sorted(path.removeprefix(root) for path in node["inputs"] if path.startswith(root))
         self.assertEqual(declared, ["api/fields.md", "instructions/write.md", "skills/one/SKILL.md"])
+
+    def test_escaped_declared_files_expand_to_their_full_names(self):
+        # The variable of a late glob holds the matched files themselves
+        # (TModuleBuilder::LateGlobStatement): an escaped reference in the arguments of a
+        # command expands to their names from the source root, SRCDIR or not.
+        self.write("data/a.sql", "SELECT 1;\n")
+        self.write("data/sub/b.sql", "SELECT 2;\n")
+        self.write("generate.py", 'print("int answer() { return 42; }")\n')
+        self.write("ya.make", "LIBRARY()\nDECLARE_IN_DIRS(DATA *.sql RECURSIVE DIRS data)\n"
+                   "RUN_PYTHON3(generate.py --files \\${DATA_FILES} IN ${DATA_FILES} STDOUT generated.cpp)\nEND()\n")
+        node = self.node(self.graph(), "generated.cpp")
+        args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+        files = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in args[args.index("--files") + 1:]]
+        root = f"$(S)/{self.project_name}/data"
+        self.assertEqual(sorted(files), [f"{root}/a.sql", f"{root}/sub/b.sql"])

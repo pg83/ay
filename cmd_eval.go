@@ -654,7 +654,18 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 		ev.syntactic++
 		ev.vars.recordResourceUse(id)
 
-		return append(out, VFS(uint32(value)).any())
+		path := VFS(uint32(value)).any()
+
+		// A variable that holds one declared file keeps it a glob match.
+		if len(ev.vars.s.textInputs[id]) > 0 {
+			if ev.textWords == nil {
+				ev.textWords = map[ANY]bool{}
+			}
+
+			ev.textWords[path] = true
+		}
+
+		return append(out, path)
 	}
 
 	ev.vars.recordResourceUse(id)

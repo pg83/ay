@@ -7061,14 +7061,6 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 		}
 	}
 
-	filePrefix := func(dirRel string) string {
-		if sourceRoot {
-			return srcRootDirVFS.string() + "/" + dirRel + "/"
-		}
-
-		return strings.TrimPrefix(dirRel+"/", modulePath+"/")
-	}
-
 	// _DECL_IN_DIR_GLOB (build/ymake.core.conf) excludes ya.make and a.yaml and puts
 	// ${ARCADIA_ROOT}/**/ before every exclude of a call with SRCDIR; _LATE_GLOB takes
 	// them as TExcludeMatcher::AddExcludePattern (devtools/ymake/symbols/globs.cpp) does:
@@ -7107,12 +7099,9 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 
 			dirRel, name := splitDirName(rel)
 
+			// The matches are files of the graph (ELT_Text links), named from the source root.
 			if matcher.match(name) && !globExcluded(matchers, rel, false) {
-				if prefix := filePrefix(dirRel); prefix != "" {
-					files = append(files, prefix+name)
-				} else {
-					files = append(files, strings.Clone(name))
-				}
+				files = append(files, srcRootDirVFS.string()+"/"+dirRel+"/"+name)
 			}
 
 			return false
