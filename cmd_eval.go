@@ -1012,8 +1012,10 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		for _, w := range words {
 			path := w.vfs()
 
-			if path == 0 {
-				path = cmdKnownPath(w.string())
+			if text := w.string(); path == 0 && vfsHasPrefix(text) {
+				path = internClean(text)
+			} else if path == 0 {
+				path = cmdKnownPath(text)
 			}
 
 			if path == 0 {
