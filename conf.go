@@ -107,6 +107,9 @@ type ConfFile struct {
 	namers    map[STR]string
 	aliases   map[STR]map[STR]STR
 	limits    map[STR]*confMacroLimits
+	// The properties of a module TModuleConf::Inherit takes from its parent when the module
+	// does not set them (.FINAL_TARGET ...).
+	props map[STR]map[string]string
 
 	callNames  []string
 	callsGuard string
@@ -360,6 +363,23 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				}
 
 				conf.globals[internStr(top.guard)] = append(conf.globals[internStr(top.guard)], strings.Fields(property)...)
+
+				continue
+			}
+
+			if name, property, ok := cutInheritedModuleProperty(line); ok && top.block == "module" && !top.skipped {
+				if conf.props == nil {
+					conf.props = map[STR]map[string]string{}
+				}
+
+				own := conf.props[internStr(top.guard)]
+
+				if own == nil {
+					own = map[string]string{}
+					conf.props[internStr(top.guard)] = own
+				}
+
+				own[name] = strings.TrimSpace(property)
 
 				continue
 			}
@@ -1073,6 +1093,7 @@ type confModule struct {
 	epilogue      STR
 	argsParser    string
 	nameGenerator string
+	props         map[string]string
 	stmts         []ConfMacroCall
 	stmtsDone     bool
 	aliases       map[STR]STR
@@ -1570,6 +1591,7 @@ func (t *confTables) build() {
 	namers := map[STR]string{}
 	aliases := map[STR]map[STR]STR{}
 	limits := map[STR]*confMacroLimits{}
+	props := map[STR]map[string]string{}
 
 	var owners []string
 
@@ -1670,6 +1692,10 @@ func (t *confTables) build() {
 
 		for guard, own := range f.limits {
 			limits[guard] = own
+		}
+
+		for guard, own := range f.props {
+			props[guard] = own
 		}
 	}
 
@@ -1810,6 +1836,7 @@ func (t *confTables) build() {
 			module.body = body[module.variable.str()]
 			module.aliases = aliases[module.variable.str()]
 			module.own = limits[module.variable.str()]
+			module.props = props[module.variable.str()]
 			module.globals = internStrs(globals[module.variable.str()])
 			module.exts = [2][]string{exts[0][module.variable.str()], exts[1][module.variable.str()]}
 		}
@@ -2815,6 +2842,37 @@ func (c *Conf) derivedModuleType(name STR) TOK {
 	}
 
 	return 0
+}
+
+// The module properties TModuleConf::Inherit (devtools/ymake/config/config.cpp) takes from
+// the parent when the module leaves them unset.
+var inheritedModuleProperties = []string{".FINAL_TARGET="}
+
+func cutInheritedModuleProperty(line string) (string, string, bool) {
+	for _, prefix := range inheritedModuleProperties {
+		if value, ok := strings.CutPrefix(line, prefix); ok {
+			return prefix[1 : len(prefix)-1], value, true
+		}
+	}
+
+	return "", "", false
+}
+
+// The value of an inherited property of a module, "" when no module of the chain sets it.
+func (c *Conf) moduleProperty(module *confModule, name string) string {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if value, ok := module.props[name]; ok {
+			return value
+		}
+	}
+
+	return ""
+}
+
+// TModule::IsFinalTarget (devtools/ymake/module_state.h): .FINAL_TARGET of the module
+// configuration, a yes/no flag (TModuleConf::SetOption, devtools/ymake/config/config.cpp).
+func (c *Conf) moduleFinalTarget(module *confModule) bool {
+	return utilIsTrue(c.moduleProperty(module, "FINAL_TARGET"))
 }
 
 func (c *Conf) moduleCommand(module *confModule) string {

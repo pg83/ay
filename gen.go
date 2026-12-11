@@ -164,7 +164,10 @@ type ModuleEmitResult struct {
 	sharedScope                     *SharedCompileScope
 	// MODULE_TAG of the module, which an explicit PEERDIR from a tagged module checks
 	// against its PEERDIR_TAGS.
-	ModuleTag              STR
+	ModuleTag STR
+	// .FINAL_TARGET of the module configuration (TModule::IsFinalTarget): a TOOL or a BUNDLE
+	// takes a final target of the directory only (NPeers::GetPeerNode, FindAnyFinalTarget).
+	FinalTarget            bool
 	cowPartial             bool
 	ModuleStmtName         TOK
 	persisted              bool
@@ -1753,6 +1756,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		if result != nil && result.ModuleTag == 0 {
 			result.ModuleTag = moduleTag
 		}
+
+		if result != nil && d.confModule != nil {
+			result.FinalTarget = d.conf.moduleFinalTarget(d.confModule)
+		}
 	}()
 
 	if d.confModule != nil {
@@ -3327,7 +3334,7 @@ func (ctx *GenCtx) reportToolResult(modulePath ARG, dirError string, res *Module
 	switch {
 	case dirError == "" && res.ModuleStmtName == 0:
 		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: ctx.toolWithoutModules(modulePath.str())})
-	case res.LDRef == NodeRef(0) && res.ARPath != nil || libraries && libraryModuleTypes[res.ModuleStmtName]:
+	case res.LDRef == NodeRef(0) && res.ARPath != nil || libraries && !res.FinalTarget:
 		ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: "No suitable [[alt1]]TOOL[[rst]] module found in $S/" + modulePath.string()})
 	}
 }

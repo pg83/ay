@@ -59,7 +59,7 @@ func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
 
 	if where := makeFileWhere(ctx.whereModule.relString()); dirError == "" {
 		switch {
-		case res.LDPath != nil && !libraryModuleTypes[res.ModuleStmtName]:
+		case res.LDPath != nil && res.FinalTarget:
 		case res.LDPath == nil && res.ModuleStmtName == 0:
 			ctx.onWarn(Warn{Kind: WarnModuleFailed, Where: where, Error: ctx.toolWithoutModules(internStr(target))})
 		default:
