@@ -153,7 +153,12 @@ func (e *EmitContext) orderedProducerPositions(positions []ProducerPos, cythonPl
 	}
 
 	if e.deferCC && !e.producersOnly() {
-		for lo := 0; e.d.unit.Tag != unitTagPy3Bin && lo < len(e.resources); {
+		// The module drops the RESOURCE and RESOURCE_FILES statements it ignores when it
+		// collects them (.IGNORED of PY3_BIN, build/conf/python.conf); a plugin call of the
+		// macro is not a statement and is not dropped: TModuleBuilder::CallMacro
+		// (devtools/ymake/module_builder.cpp) checks the ignored macros only for the calls
+		// in the body of the macro and processes the statement itself.
+		for lo := 0; lo < len(e.resources); {
 			hi := lo + 1
 
 			for hi < len(e.resources) && !e.resources[hi-1].EndsBatch {
