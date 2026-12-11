@@ -366,7 +366,7 @@ func (ex *Executor) execute(f *NodeFuture) {
 		bldMount = filepath.Join(tmp, "b")
 		throw(os.MkdirAll(srcMount, 0o755))
 		throw(os.MkdirAll(bldMount, 0o755))
-		ex.linkSourceInputs(f.inputs, srcMount)
+		ex.stageSourceInputs(f.inputs, srcMount)
 	}
 
 	f.inputs = nil
@@ -590,7 +590,16 @@ func (ex *Executor) runNode(n *Node, srcMount, bldMount string) CommandResult {
 	return result
 }
 
-func (ex *Executor) linkSourceInputs(inputs InputChunks, srcMount string) {
+// The sandbox shows a command its declared sources only. ya mounts them through a file
+// system that passes the attributes of a source on (TFuseOperations::GetAttr,
+// devtools/ya/yalibrary/runner/sandboxing/fusefs/fuseoperations.cpp): a declared file is a
+// regular file there, with the mode and the modification time of the source, and a declared
+// directory shows what the source directory holds (TFsViewer::FillEntries, fsviewer.cpp).
+// ay copies a declared file and links a declared directory. The links come after the copies
+// and the deepest first, so nothing is made through a link.
+func (ex *Executor) stageSourceInputs(inputs InputChunks, srcMount string) {
+	var links []string
+
 	for _, chunk := range inputs {
 		for _, in := range chunk {
 			if !in.isSource() {
@@ -598,13 +607,43 @@ func (ex *Executor) linkSourceInputs(inputs InputChunks, srcMount string) {
 			}
 
 			rel := in.sharedRel()
-			target := filepath.Join(srcMount, rel)
+			src := filepath.Join(ex.srcRoot, rel)
 
-			throw(os.MkdirAll(filepath.Dir(target), 0o755))
-			_ = os.Remove(target)
-			throw(os.Symlink(filepath.Join(ex.srcRoot, rel), target))
+			if info, err := os.Lstat(src); err == nil && info.Mode().IsRegular() {
+				copySourceInput(src, filepath.Join(srcMount, rel), info)
+			} else {
+				links = append(links, rel)
+			}
 		}
 	}
+
+	slices.SortFunc(links, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	for _, rel := range links {
+		target := filepath.Join(srcMount, rel)
+
+		throw(os.MkdirAll(filepath.Dir(target), 0o755))
+		throw(os.RemoveAll(target))
+		throw(os.Symlink(filepath.Join(ex.srcRoot, rel), target))
+	}
+}
+
+func copySourceInput(src, dst string, info os.FileInfo) {
+	throw(os.MkdirAll(filepath.Dir(dst), 0o755))
+	_ = os.Remove(dst)
+
+	in := throw2(os.Open(src))
+
+	defer in.Close()
+
+	out := throw2(os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600))
+
+	defer out.Close()
+
+	throw2(io.Copy(out, in))
+	throw(out.Chmod(info.Mode()))
+	throw(out.Close())
+	throw(os.Chtimes(dst, time.Time{}, info.ModTime()))
 }
 
 type OutputEntry struct {

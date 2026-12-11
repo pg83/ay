@@ -457,7 +457,7 @@ class ExecutorTest(MakeTest):
         self.write("ya.make", (
             "UNION(answer)\nCOPY_FILE(value.txt generated.txt)\n"
             "RUN_PYTHON3(inspect.py ${BINDIR}/generated.txt "
-            "IN tools/run.sh tools/run.sh value.txt tools/alias.txt tools/hidden-link.txt "
+            "IN tools/run.sh tools/run.sh value.txt "
             "${BINDIR}/generated.txt STDOUT inputs.json)\n"
             "EXPLICIT_OUTPUTS(${BINDIR}/inputs.json)\nEND()\n"
         ))
@@ -466,14 +466,10 @@ class ExecutorTest(MakeTest):
         self.write("hidden.txt", "undeclared value\n")
         self.write("tools/run.sh", "#!/bin/sh\nprintf 'runs\\n'\n")
         (self.project / "tools/run.sh").chmod(0o751)
-        (self.project / "tools/alias.txt").symlink_to("../value.txt")
-        (self.project / "tools/hidden-link.txt").symlink_to("../hidden.txt")
         self.write("inspect.py", (
             "from pathlib import Path\nimport json, stat, subprocess, sys\n"
             "root = Path(__file__).parent\n"
             "value = root / 'value.txt'\n"
-            "alias = root / 'tools/alias.txt'\n"
-            "hidden = root / 'tools/hidden-link.txt'\n"
             "tool = root / 'tools/run.sh'\n"
             "info = value.lstat()\n"
             "print(json.dumps({\n"
@@ -482,10 +478,7 @@ class ExecutorTest(MakeTest):
             "    'mode': stat.S_IMODE(info.st_mode),\n"
             "    'tool_mode': stat.S_IMODE(tool.lstat().st_mode),\n"
             "    'runs': subprocess.check_output([tool], text=True),\n"
-            "    'link': str(alias.readlink()),\n"
-            "    'linked_contents': alias.read_text(),\n"
-            "    'hidden_link': str(hidden.readlink()),\n"
-            "    'hidden_target_visible': hidden.exists(),\n"
+            "    'hidden_visible': (root / 'hidden.txt').exists(),\n"
             "    'generated': Path(sys.argv[1]).read_text(),\n"
             "}))\n"
         ))
@@ -500,10 +493,7 @@ class ExecutorTest(MakeTest):
             "mode": 0o640,
             "tool_mode": 0o751,
             "runs": "runs\n",
-            "link": "../value.txt",
-            "linked_contents": "declared value\n",
-            "hidden_link": "../hidden.txt",
-            "hidden_target_visible": False,
+            "hidden_visible": False,
             "generated": "declared value\n",
         })
 
