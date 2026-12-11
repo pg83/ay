@@ -1234,7 +1234,7 @@ func genDumpGraphWithResources(fs *Tree, parsers *IncludeParserManager, targets 
 		makeFiles = ctx.makeFiles()
 	}
 
-	g := finalize(emitter)
+	g := finalize(emitter, ctx.platformRank)
 
 	g.makeFiles = makeFiles
 
@@ -3425,6 +3425,19 @@ func (ctx *GenCtx) memoPut(in ModuleInstance, result *ModuleEmitResult) {
 
 func (ctx *GenCtx) memoPutResolved(in ModuleInstance, result *ModuleEmitResult, resolved uint16) {
 	ctx.memo.add(in.Path.rel(), moduleMemoEntry{result: result, variant: ctx.instanceVariant(in), peer: in.Peer, tags: in.PeerTags, resolved: resolved})
+}
+
+// The order ya merges the graphs of a target platform in: no-PIC, PIC, then the host tools
+// (devtools/ya/cpp/graph/graph.cpp MergeGraphs).
+func (ctx *GenCtx) platformRank(p *Platform) int {
+	switch {
+	case p != nil && (p == ctx.host || p == ctx.host.picVariant):
+		return 2
+	case p != nil && p.PIC:
+		return 1
+	}
+
+	return 0
 }
 
 func (ctx *GenCtx) scannerForPlatform(p *Platform) *IncludeScanner {
