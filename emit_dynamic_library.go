@@ -92,3 +92,20 @@ func dllOutputName(instance ModuleInstance, stmt *ModuleStmt) string {
 func dllModuleVersion(stmt *ModuleStmt) string {
 	return parseDllModuleArgs(stmt.Args).version
 }
+
+// ParseDllModuleArgs (devtools/ymake/module_confs.cpp): the module takes MODULE_PREFIX from
+// PREFIX and MODULE_VERSION from the argument after its name, and the conditions that read
+// them are calculated again.
+func (d *ModuleData) setDllModuleVars(stmt *ModuleStmt, env Environment, platform *Platform) {
+	args := parseDllModuleArgs(stmt.Args)
+
+	if args.prefix != nil {
+		env.setFromSTR(envMODULE_PREFIX, internStr(expandStmtTokenAny(*args.prefix, env).string()))
+		platform.conf.set(env, envMODULE_PREFIX, &d.setVars)
+	}
+
+	if args.version != "" {
+		env.setString(envModuleVersion, args.version)
+		platform.conf.set(env, envModuleVersion, &d.setVars)
+	}
+}

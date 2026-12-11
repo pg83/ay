@@ -25,6 +25,10 @@ var confBodyVariableMacros = map[TOK]bool{
 	tokYaffSchema:       true,
 	tokTasklet:          true,
 	tokApphost:          true,
+	tokUseSdcMeta:       true,
+	tokExportsScript:    true,
+	tokSplitDwarf:       true,
+	tokNoSplitDwarf:     true,
 }
 
 var handledMacroTokens = map[TOK]bool{

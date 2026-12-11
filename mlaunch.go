@@ -62,7 +62,7 @@ func mlaunchModuleUnit(name TOK, language Language) ModuleUnit {
 	return unit
 }
 
-func setupMlaunchModule(stmt *ModuleStmt, module string, language Language, env Environment, d *ModuleData) {
+func setupMlaunchModule(stmt *ModuleStmt, module string, language Language, env Environment, d *ModuleData, platform *Platform) {
 	switch stmt.Name {
 	case tokMlaunchLibrary, tokMlaunchComponent, tokMlaunchPipeline, tokGolaunchProgram, tokGolaunchComposite:
 	default:
@@ -97,7 +97,7 @@ func setupMlaunchModule(stmt *ModuleStmt, module string, language Language, env 
 		peer(std+"/fmt", std+"/sort", "sdg/sdc/ros/configuration/golaunch")
 	case tokMlaunchPipeline:
 		d.moduleVariants = 1<<LangCPP | 1<<LangGo | 1<<LangPackage
-		applyUnknownStmt(nil, module, UnknownStmt{Name: tokUseSdcMeta}, d, env, nil)
+		d.setConfVar(env, platform, envUseSdcMeta, strYes)
 
 		switch language {
 		case LangGo:
@@ -118,7 +118,7 @@ func setupMlaunchModule(stmt *ModuleStmt, module string, language Language, env 
 			peer("sdg/sdc/launcher/myriapodalaunch/yamakes/myriapodalaunch_main")
 
 			d.ldFlags = append(d.ldFlags, strWlRpathOrigin.any())
-			env.setBool(envUseDynamicCuda, true)
+			d.setConfVar(env, platform, envUseDynamicCuda, strYes)
 		}
 	}
 }

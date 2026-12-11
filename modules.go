@@ -1223,8 +1223,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.peerdirs = append(d.peerdirs, clangSAPeer.any())
 	}
 
+	// _MLAUNCH_PIPELINE_HELPER (build/internal/plugins/sdc.py) calls STRIP(), ENABLE(STRIP).
 	if d.multimodule == tokMlaunchPipeline && d.unit.Type == tokProgram && env.is(envSdcPlatform, strEmpty) {
-		env.setBool(envSTRIP, true)
+		d.setConfVar(env, instance.Platform, envSTRIP, strYes)
 	}
 
 	d.strip = env.is(envSTRIP, strYes)
@@ -2661,6 +2662,17 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				bindDllModulePrefix(v, env)
 			}
 
+			if platform.conf.argsParser(d.confModule) == "DLL" {
+				d.setDllModuleVars(v, env, platform)
+			}
+
+			// UNITTEST, GTEST and the python tests call _MARK_MODULE_AS_TEST_LD() in their
+			// bodies (build/ymake.core.conf, build/conf/python.conf), ENABLE(_LD_MARK_AS_TEST_NODE)
+			// of build/conf/linkers/ld.conf.
+			if d.unit.TestLD {
+				d.setConfVar(env, platform, envLdMarkAsTestNode, strYes)
+			}
+
 			// TModuleDef::InitModule (devtools/ymake/module_loader.cpp) sets MODULE_KIND to the name
 			// of the statement, the derived module of the configuration too.
 			if v.Conf != 0 {
@@ -2685,11 +2697,13 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			setupPythonImportMask(env, d)
 			setupSandboxPythonTask(v.Name, modulePath, kind, language, env, d)
 
+			// The python programs call STRIP() and set NO_STRIP in their bodies
+			// (build/conf/python.conf).
 			if isPyProgramType(d.unit.Type) {
-				env.setBool(envSTRIP, true)
+				d.setConfVar(env, platform, envSTRIP, strYes)
 
 				if pythonNoStrip(env) {
-					env.setBool(envNO_STRIP, true)
+					d.setConfVar(env, platform, envNO_STRIP, strYes)
 				}
 			}
 
@@ -2727,7 +2741,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			setupRosModule(v, modulePath, language, env, d)
-			setupMlaunchModule(v, modulePath, language, env, d)
+			setupMlaunchModule(v, modulePath, language, env, d, platform)
 			setupPackageModule(v, d)
 			setupSdcUnionModule(v, language, env, d)
 			setupSdcDiagsModule(v, language, env, d)
@@ -3699,6 +3713,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 		}
 	}
+}
+
+// A variable the configuration body of a macro sets is set in the module, and the
+// conditions that read it are calculated again (TEvalContext::VarStatement,
+// devtools/ymake/lang/eval_context.cpp), also for a macro ay handles itself.
+func (d *ModuleData) setConfVar(env Environment, platform *Platform, name ENV, value STR) {
+	env.setFromSTR(name, value)
+	d.setVars.set(name.str(), value)
+	platform.conf.set(env, name, &d.setVars)
 }
 
 type ModuleUnit struct {
