@@ -757,16 +757,40 @@ func (e *EmitContext) collectsScriptOutputs() bool {
 // adds the out-together dependency of an extra output to the NodeDeps of the module, and
 // TJSONRenderer::FillRegularInputs (devtools/ymake/export_json.cpp) renders every NodeDep as
 // an input.
+//
+// A link leaves out such a main output when it is a generated header or source, and the
+// dependency that brings only it: the comparison with ya drops them from the reference links
+// (refLinkKinds, refLinkPrunedExts, dev/norm/normalize.go), as with the generated files the
+// declared headers of its peers include (publishSearchIncludedDeps).
 func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {
 	for _, meta := range e.metas {
 		if src := meta.Source.vfs(); src != 0 && src.isBuild() {
 			if info := e.codegen.lookup(src); info != nil && info.OwnerModule == e.instance.Path && len(info.moduleOutputs()) > 0 {
 				node.Outputs = append(node.Outputs, info.moduleOutputs()...)
+
+				if linkNode(node.KV) && searchLinkInputOmitted(src) {
+					continue
+				}
+
 				node.Inputs = append(node.Inputs[:len(node.Inputs):len(node.Inputs)], e.ctx.na.vfsList(src))
 				node.DepRefs = append(node.DepRefs[:len(node.DepRefs):len(node.DepRefs)], info.ProducerRef)
 			}
 		}
 	}
+}
+
+// The nodes the comparison with ya treats as links (refLinkKinds, dev/norm/normalize.go).
+func linkNode(kv *KV) bool {
+	if kv == nil {
+		return false
+	}
+
+	switch kv.P {
+	case pkLD, pkUD, pkPK, pkGO, pkJV:
+		return true
+	}
+
+	return false
 }
 
 func (e *EmitContext) pendingEmit(fn func()) *PendingEmit {
