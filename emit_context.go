@@ -79,10 +79,6 @@ type EmitContext struct {
 	sharedScope        *SharedCompileScope
 	sharedScopeLoaded  bool
 	directPeerOutputs  []VFS
-	arPlugin           *renderedFragment
-	arPluginDone       bool
-	linkLibExtra       *renderedFragment
-	linkLibExtraDone   bool
 	cvScratch          []Closure
 	peerScratch        []string
 	orderedCC          []VFS

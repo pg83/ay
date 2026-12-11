@@ -863,7 +863,7 @@ func (e *EmitContext) emitPyProtoLibraryResult(resources *ObjcopyEmitResult) *Pr
 	}
 
 	globalBaseName := globalArchiveNameWithPrefixOrName(instance.Platform, instance.Path.relString(), d.unit.ARPrefix, protoLibName)
-	gRef := e.emitARGlobalNamedTagged(instance, globalBaseName, d.unit.GlobalARTag, genRefs, genOuts, e.arPluginRecipe(true), d.tc, ctx.host, ctx.emit)
+	gRef := e.emitARGlobalNamedTagged(instance, globalBaseName, genRefs, genOuts, d.tc, ctx.emit)
 	globalPath := buildJoined(instance.Path.relString(), globalBaseName)
 	result := &ProtoSrcsResult{GlobalRef: &gRef, GlobalPath: &globalPath}
 

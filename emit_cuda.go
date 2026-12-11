@@ -239,12 +239,17 @@ func (e *EmitContext) emitSplitCudaSource(src ANY, arches []string, embedPTX boo
 	e.emitOneSource(SrcMeta{Source: hostOuts[1].any(), Prio: stmtPrioDefault, Compile: CompileSpec{CFlags: cudaHostFlags, FlatOutput: true}})
 }
 
-func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs, plugin *renderedFragment) NodeRef {
+// CUDA_DEVICE_LINK_LIBRARY (build/conf/cuda.conf) runs $CUDA_DEVICE_LINK_LIBRARY_CMD: the nvcc
+// device link of the NVCC_DEVICE_LINK objects into devlink, then $LINK_LIB, which is rendered
+// from the configuration. The module adds devlink to the archive through
+// $_LD_LINK_LIB_EXTRA_INPUT, a SET of its body that ay does not apply (a quoted argument), so
+// it is added here.
+func (e *EmitContext) emitCudaDeviceLink(archiveName string, local CollectedObjs) NodeRef {
 	na, d := e.ctx.na, e.d
 	c := e.cudaSettings()
 	archive := build(e.instance.Path.relString(), "/", archiveName)
 	devlink := build(e.instance.Path.relString(), "/devlink", d.cc.objSufDot(), c.ObjectSuffix)
-	node := composeARNode(e.instance, archive, local.refs, local.outs, plugin, e.linkLibExtraFor(false), d.tc, e.ctx.host, na)
+	node, _ := e.composeArchive(e.instance, archive, strLinkLibCmd, strTARGET, local.refs, local.outs, d.tc)
 	args := []ANY{internV(c.Root, "/bin/nvcc").any()}
 
 	args = append(args, e.nvccFlags()...)

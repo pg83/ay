@@ -3,15 +3,9 @@ package main
 import "strings"
 
 var (
-	arKV               = KV{P: pkAR, PC: pcLightRed, ShowOut: true}
 	archiveNameScratch []byte
-	strArTypeLLVM      = internStr(arTypeLLVM)
-	strArFormatGNU     = internStr(arFormatGNU)
-)
-
-const (
-	arTypeLLVM  = "LLVM_AR"
-	arFormatGNU = "gnu"
+	strGlobalTarget    = internStr("GLOBAL_TARGET")
+	strLinkLibCmd      = "$LINK_LIB"
 )
 
 func (e *EmitContext) emitARNamed(
@@ -19,15 +13,12 @@ func (e *EmitContext) emitARNamed(
 	archiveBaseName string,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPlugin *renderedFragment,
 	tc ModuleToolchain,
-	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
-	extra := e.linkLibExtraFor(false)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, extra, tc, hostP, emit.nodeArenas())
-	buildDeps := e.archiveBuildDeps(node.DepRefs, extra)
+	text := instance.Platform.conf.moduleCommand(e.d.confModule)
+	node, buildDeps := e.composeArchive(instance, archivePath, text, strTARGET, objRefs, objPaths, tc)
 
 	e.includeNodeInputs(&node)
 	e.appendModuleOutputs(&node)
@@ -40,36 +31,28 @@ func (e *EmitContext) emitARNamed(
 	return ref
 }
 
-func (e *EmitContext) emitARNamedTagged(
-	instance ModuleInstance,
-	archiveBaseName string,
-	tag STR,
-	objRefs []NodeRef,
-	objPaths []VFS,
-	arPlugin *renderedFragment,
-	tc ModuleToolchain,
-	hostP *Platform,
-	emit *StreamingEmitter,
-) NodeRef {
-	return e.emitARNamed(instance, archiveBaseName, objRefs, objPaths, arPlugin, tc, hostP, emit)
-}
-
 func (e *EmitContext) emitARGlobalNamedTagged(
 	instance ModuleInstance,
 	archiveBaseName string,
-	tag STR,
 	objRefs []NodeRef,
 	objPaths []VFS,
-	arPlugin *renderedFragment,
 	tc ModuleToolchain,
-	hostP *Platform,
 	emit *StreamingEmitter,
 ) NodeRef {
 	assert(len(objRefs) == len(objPaths), "emitARGlobalNamedTagged: objRefs/objPaths length mismatch")
 
 	archivePath := buildJoined(instance.Path.relString(), archiveBaseName)
+	text := instance.Platform.conf.moduleGlobalCommand(e.d.confModule)
+	node, buildDeps := e.composeArchive(instance, archivePath, text, strGlobalTarget, objRefs, objPaths, tc)
 
-	return e.emitARNode(instance, archivePath, tag, objRefs, objPaths, arPlugin, tc, hostP, emit)
+	e.includeNodeInputs(&node)
+	e.resolveNodeCodegenRefs(&node)
+
+	ref := emit.emitNode(node)
+
+	e.codegen.moduleBuildDeps.put(ref, buildDeps)
+
+	return ref
 }
 
 func archiveTailFor(moduleDir string) string {
@@ -172,130 +155,78 @@ func globalArchiveNameWithPrefixOrName(p *Platform, moduleDir, prefix, name stri
 	return base[:len(base)-len(suffix)] + ".global" + suffix
 }
 
-func (e *EmitContext) emitARNode(
-	instance ModuleInstance,
-	archivePath VFS,
-	tag STR,
-	objRefs []NodeRef,
-	objPaths []VFS,
-	arPlugin *renderedFragment,
-	tc ModuleToolchain,
-	hostP *Platform,
-	emit *StreamingEmitter,
-) NodeRef {
-	extra := e.linkLibExtraFor(true)
-	node := composeARNode(instance, archivePath, objRefs, objPaths, arPlugin, extra, tc, hostP, emit.nodeArenas())
-	buildDeps := e.archiveBuildDeps(node.DepRefs, extra)
+// The archive of a module is the command of the module: TModuleBuilder::AddLinkDep
+// (devtools/ymake/module_builder.cpp) compiles .CMD of the module ($LINK_LIB of _LIBRARY,
+// build/ymake.core.conf) for its node, and TModuleBuilder::AddGlobalDep compiles .GLOBAL_CMD
+// ($GLOBAL_LINK_LIB) for its global archive. The archive is $TARGET ($GLOBAL_TARGET) and the
+// members are $AUTO_INPUT. TActionGraphEncoder::SubmitAction (devtools/ymake/model/action_graph.cpp)
+// makes the inputs the command names build inputs of the node, like the members, so their
+// producers are build dependencies of the archive.
+func (e *EmitContext) composeArchive(instance ModuleInstance, archivePath VFS, text string, target STR, objRefs []NodeRef, objPaths []VFS, tc ModuleToolchain) (NodeSpec, []NodeRef) {
+	ctx, d := e.ctx, e.d
+	na := ctx.na
 
-	e.includeNodeInputs(&node)
-	e.resolveNodeCodegenRefs(&node)
-
-	ref := emit.emitNode(node)
-
-	e.codegen.moduleBuildDeps.put(ref, buildDeps)
-
-	return ref
-}
-
-func composeARNode(instance ModuleInstance, archivePath VFS, objRefs []NodeRef, objPaths []VFS, arPlugin, extraInput *renderedFragment, tc ModuleToolchain, hostP *Platform, na *NodeArenas) NodeSpec {
 	if instance.Platform.MSVC {
-		return composeMSVCLibNode(instance, archivePath, objRefs, objPaths, tc, na)
+		node := composeMSVCLibNode(instance, archivePath, objRefs, objPaths, tc, na)
+
+		return node, na.refList(node.DepRefs...)
 	}
 
-	cmdEnv := hostP.toolEnv()
-	plugin := 0
-
-	if arPlugin != nil {
-		plugin = len(arPlugin.args)
+	if text == "" {
+		throwFmt("gen: %s: module %s has no command for its archive", instance.Path.relString(), d.moduleStmt.Name.string())
 	}
 
-	if extraInput != nil {
-		plugin += len(extraInput.args)
-	}
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
 
-	tail := na.anys.alloc(2 + plugin + len(objPaths))[:0]
+	defer func() {
+		ev.bindings = arena
+		ev.locals, ev.auto = nil, false
 
-	if arPlugin != nil {
-		tail = append(tail, arPlugin.args...)
-	}
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
 
-	tail = append(tail, arg2.any(), archivePath.any())
+	ev.start(ctx, e, d.moduleStmt.Name.str())
+
+	targets := [1]ANY{archivePath.any()}
+	members := na.anys.alloc(len(objPaths))[:0]
 
 	for _, p := range objPaths {
-		tail = append(tail, p.any())
+		members = append(members, p.any())
 	}
 
-	if extraInput != nil {
-		tail = append(tail, extraInput.args...)
+	na.anys.commit(len(members))
+
+	ev.auto = true
+	ev.locals = []confMacroBinding{
+		{name: target, values: targets[:], bound: true},
+		{name: strAutoInput, values: members[:len(members):len(members)], bound: true},
 	}
 
-	na.anys.commit(len(tail))
+	ev.renderModuleCommand(e, internStr(text))
 
-	cmdArgs := na.chunkList(tc.ARCmdHead, tail[:len(tail):len(tail)])
-	inputs := 1
+	node, _ := ev.node(e, archivePath)
 
-	if arPlugin != nil {
-		inputs += len(arPlugin.inputs)
-	}
-
-	if extraInput != nil {
-		inputs += len(extraInput.inputs)
-	}
-
-	inputTail := na.vfs.alloc(inputs)[:0]
-
-	inputTail = append(inputTail, buildScriptsLinkLibPy)
-
-	if arPlugin != nil {
-		inputTail = append(inputTail, arPlugin.inputs...)
-	}
-
-	if extraInput != nil {
-		inputTail = append(inputTail, extraInput.inputs...)
-	}
-
-	na.vfs.commit(len(inputTail))
-
-	inputTail = inputTail[:len(inputTail):len(inputTail)]
-
-	// The members run in the order of the module, sources among outputs: an input chunk
-	// keeps one root.
+	// The members run in the order of the module after the inputs of the command, sources among
+	// outputs: an input chunk keeps one root.
 	objInputs := appendRootInputRuns(InputChunks(inputChunkScratches.get()), na.vfsList(objPaths...))
-	topEnv := hostP.toolEnv()
-	// A producer of several members is one dependency of the archive.
-	deps := na.refList(dedup(na.objectBuildRefs(objRefs, objPaths))...)
 
-	n := NodeSpec{Node: Node{Platform: instance.Platform,
-		Cmds: na.cmdList(Cmd{CmdArgs: cmdArgs,
-			Env: cmdEnv}),
-		Env: topEnv, Inputs: na.rootInputList(inputTail, objInputs...), KV: &arKV,
-		Outputs:   na.vfsList(archivePath),
-		DepRefs:   deps,
-		Resources: instance.Platform.UsesPython3Clang},
-	}
-
+	node.Inputs = appendInputChunks(na, node.Inputs, objInputs)
 	inputChunkScratches.put(objInputs)
 
-	return n
-}
-
-// The build dependencies of an archive: its objects and the producers of the inputs
-// $_LD_LINK_LIB_EXTRA_INPUT gives its command (the ${hide;input:_SDC_PCH_INPUTS} of
-// GEN_PCH_FILE, build/internal/conf/project_specific/sdc/sdc.conf), which ymake makes
-// EDT_BuildFrom inputs of the module command like the objects, so the tools behind them
-// are configured for the host graph.
-func (e *EmitContext) archiveBuildDeps(objects []NodeRef, extra *renderedFragment) []NodeRef {
-	if extra == nil || len(extra.inputs) == 0 {
-		return e.ctx.na.refList(objects...)
-	}
-
+	// A producer of several members is one dependency of the archive.
+	objects := dedup(na.objectBuildRefs(objRefs, objPaths))
 	refs := append([]NodeRef(nil), objects...)
 
-	for _, input := range extra.inputs {
-		if info := e.codegen.lookup(input); info != nil {
-			refs = append(refs, info.ProducerRef)
+	for _, input := range ev.inputs {
+		if input.path.isBuild() {
+			if info := e.codegen.lookup(input.path); info != nil {
+				refs = append(refs, info.ProducerRef)
+			}
 		}
 	}
 
-	return e.ctx.na.refList(dedupRefs(refs)...)
+	node.DepRefs = na.refList(objects...)
+
+	return node, na.refList(dedupRefs(refs)...)
 }

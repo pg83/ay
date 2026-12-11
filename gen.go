@@ -3035,7 +3035,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			result.GlobalObjectRefs, result.GlobalObjectPaths = globalRefs, globalOutputs
 		} else if len(globalRefs) > 0 {
 			globalBaseName := globalArNameFn(instance.Path.relString())
-			globalRef := e.emitARGlobalNamedTagged(instance, globalBaseName, d.unit.GlobalARTag, globalRefs, globalOutputs, e.arPluginRecipe(true), d.tc, ctx.host, ctx.emit)
+			globalRef := e.emitARGlobalNamedTagged(instance, globalBaseName, globalRefs, globalOutputs, d.tc, ctx.emit)
 
 			result.GlobalRef = &globalRef
 			result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))
@@ -3200,7 +3200,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	var arRef NodeRef
 
-	arBaseName, arInstance, arPluginVFS := arNameFn(instance.Path.relString()), instance, e.arPluginRecipe(false)
+	arBaseName, arInstance := arNameFn(instance.Path.relString()), instance
 
 	var arPath *VFS
 
@@ -3220,11 +3220,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		arPath = ptr(goPath)
 	} else if (len(local.refs) > 0 || d.fakeSourceDisabled()) && !d.fakeModuleSet() || d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
 		if d.moduleStmt.Name == tokCudaDeviceLinkLibrary {
-			arRef = e.emitCudaDeviceLink(arBaseName, local, arPluginVFS)
-		} else if perModuleCCTag != 0 {
-			arRef = e.emitARNamedTagged(arInstance, arBaseName, perModuleCCTag, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitCudaDeviceLink(arBaseName, local)
 		} else {
-			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, arPluginVFS, d.tc, ctx.host, ctx.emit)
+			arRef = e.emitARNamed(arInstance, arBaseName, local.refs, local.outs, d.tc, ctx.emit)
 		}
 
 		p := ctx.emit.nodeArenas().vfs.one()
@@ -3264,8 +3262,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		result.GlobalObjectRefs, result.GlobalObjectPaths = globalRefs, globalOutputs
 	} else if len(globalRefs) > 0 {
 		globalBaseName := globalArNameFn(instance.Path.relString())
-		globalTag := d.unit.GlobalARTag
-		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalTag, globalRefs, globalOutputs, e.arPluginRecipe(true), d.tc, ctx.host, ctx.emit)
+		globalRef := e.emitARGlobalNamedTagged(arInstance, globalBaseName, globalRefs, globalOutputs, d.tc, ctx.emit)
 
 		result.GlobalRef = &globalRef
 		result.GlobalPath = ptr(buildJoined(instance.Path.relString(), globalBaseName))

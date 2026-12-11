@@ -434,11 +434,9 @@ type ModuleToolchain struct {
 	ClangRoot     VFS
 	CC            VFS
 	CXX           VFS
-	AR            VFS
 	Objcopy       VFS
 	Strip         VFS
 	LLDRoot       VFS
-	ARCmdHead     []ANY
 	LLD           VFS
 	Python3       ANY
 }
@@ -482,7 +480,6 @@ func resolveModuleToolchain(ctx *GenCtx, globals []ResourceDecl, p *Platform) Mo
 			tc.ClangRoot = build(pfx, clangRes)
 			tc.CC = build(pfx, clangRes, "/bin/clang")
 			tc.CXX = build(pfx, clangRes, "/bin/clang++")
-			tc.AR = build(pfx, clangRes, "/bin/llvm-ar")
 			tc.Objcopy = build(pfx, clangRes, "/bin/llvm-objcopy")
 			tc.Strip = build(pfx, clangRes, "/bin/llvm-strip")
 		case strLLDRootName:
@@ -497,22 +494,7 @@ func resolveModuleToolchain(ctx *GenCtx, globals []ResourceDecl, p *Platform) Mo
 		tc.Python3 = key.python3.any()
 	}
 
-	tc.ARCmdHead = []ANY{
-		tc.Python3,
-		buildScriptsLinkLibPy.any(),
-		tc.AR.any(),
-		strArTypeLLVM.any(),
-		strArFormatGNU.any(),
-		argB.any(),
-		argNone.any(),
-		arg2.any(),
-	}
-
 	ctx.tcMemo[key] = tc
-
-	if ownershipOn {
-		registerOwnedSlice(tc.ARCmdHead)
-	}
 
 	return tc
 }

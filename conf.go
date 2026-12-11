@@ -100,11 +100,13 @@ type ConfFile struct {
 	exts     [2]map[STR][]string
 	tagOff   map[STR]bool
 	cmd      map[STR]string
-	epilogue map[STR]string
-	parsers  map[STR]string
-	namers   map[STR]string
-	aliases  map[STR]map[STR]STR
-	limits   map[STR]*confMacroLimits
+	// The .GLOBAL_CMD of a module: the command of its global archive.
+	globalCmd map[STR]string
+	epilogue  map[STR]string
+	parsers   map[STR]string
+	namers    map[STR]string
+	aliases   map[STR]map[STR]STR
+	limits    map[STR]*confMacroLimits
 
 	callNames  []string
 	callsGuard string
@@ -288,6 +290,16 @@ func (s *ConfState) readFile(rel, text string) *ConfFile {
 				}
 
 				conf.cmd[internStr(top.guard)] = strings.TrimSpace(property)
+
+				continue
+			}
+
+			if property, ok := strings.CutPrefix(line, ".GLOBAL_CMD="); ok && top.block == "module" && !top.skipped {
+				if conf.globalCmd == nil {
+					conf.globalCmd = map[STR]string{}
+				}
+
+				conf.globalCmd[internStr(top.guard)] = strings.TrimSpace(property)
 
 				continue
 			}
@@ -1057,6 +1069,7 @@ type confModule struct {
 	exts          [2][]string
 	tagOff        bool
 	cmd           string
+	globalCmd     string
 	epilogue      STR
 	argsParser    string
 	nameGenerator string
@@ -1552,6 +1565,7 @@ func (t *confTables) build() {
 	tagOff := map[STR]bool{}
 	commands := map[STR]string{}
 	epilogues := map[STR]string{}
+	globalCommands := map[STR]string{}
 	parsers := map[STR]string{}
 	namers := map[STR]string{}
 	aliases := map[STR]map[STR]STR{}
@@ -1632,6 +1646,10 @@ func (t *confTables) build() {
 
 		for guard, cmd := range f.cmd {
 			commands[guard] = cmd
+		}
+
+		for guard, cmd := range f.globalCmd {
+			globalCommands[guard] = cmd
 		}
 
 		for guard, epilogue := range f.epilogue {
@@ -1781,6 +1799,7 @@ func (t *confTables) build() {
 		if module != nil {
 			module.calls = calls[module.variable.str()]
 			module.cmd = commands[module.variable.str()]
+			module.globalCmd = globalCommands[module.variable.str()]
 
 			if epilogue := epilogues[module.variable.str()]; epilogue != "" {
 				module.epilogue = internStr(epilogue)
@@ -2802,6 +2821,18 @@ func (c *Conf) moduleCommand(module *confModule) string {
 	for ; module != nil; module = c.tables.module(module.parent, "") {
 		if module.cmd != "" {
 			return module.cmd
+		}
+	}
+
+	return ""
+}
+
+// The .GLOBAL_CMD of a module (TModuleConf::GlobalCmd, devtools/ymake/config/config.h): the
+// command of its global archive, inherited like .CMD.
+func (c *Conf) moduleGlobalCommand(module *confModule) string {
+	for ; module != nil; module = c.tables.module(module.parent, "") {
+		if module.globalCmd != "" {
+			return module.globalCmd
 		}
 	}
 
