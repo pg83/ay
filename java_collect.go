@@ -527,6 +527,12 @@ func collectJavaStmts(ctx *GenCtx, jm *JavaModule, d *JavaData, stmts []Stmt, en
 			d.recurses = appendConfigurationRecurses(d.recurses, jm.dir, stmt, jm.instance.Platform)
 
 			switch v.Name {
+			case tokDeclareInDirs:
+				// The late glob of DECLARE_IN_DIRS (build/ymake.core.conf) is the same in
+				// every module.
+				applyDeclareInDirs(ctx.fs, jm.dir, stmt, env, ctx.onWarn)
+
+				continue
 			case tokStyleCpp, tokStyleCppMaps, tokStyleCppUserSessions, tokStyleCppYt:
 				d.collectCPPStyle(ctx.fs, jm.instance.Platform.conf, jm.dir, stmt, env)
 

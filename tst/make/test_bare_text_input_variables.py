@@ -67,3 +67,19 @@ END()
         files = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in args[args.index("--files") + 1:]]
         root = f"$(S)/{self.project_name}/data"
         self.assertEqual(sorted(files), [f"{root}/a.sql", f"{root}/sub/b.sql"])
+
+    def test_java_library_command_takes_declared_files(self):
+        # DECLARE_IN_DIRS fills its variable in any module: a command of a Java library takes
+        # the declared files as inputs and, through an escaped reference, as arguments.
+        self.write("res/api/a.md", "a\n")
+        self.write("res/api/b.md", "b\n")
+        self.write("generate.py", "open('out.txt', 'w').write('42')\n")
+        self.write("ya.make", "JAVA_LIBRARY()\nDECLARE_IN_DIRS(DOCS * SRCDIR res RECURSIVE DIRS api)\n"
+                   "RUN_PYTHON3(generate.py --files \\${DOCS_FILES} IN ${DOCS_FILES} OUT generated/out.gentar)\n"
+                   "JAVA_SRCS(SRCDIR ${BINDIR}/generated **/*)\nEND()\n")
+        node = self.node(self.graph(), "generated/out.gentar")
+        root = f"$(S)/{self.project_name}/res/api"
+        self.assertEqual(sorted(path for path in node["inputs"] if path.startswith(root)), [f"{root}/a.md", f"{root}/b.md"])
+        args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+        files = [arg.replace("$(SOURCE_ROOT)", "$(S)") for arg in args[args.index("--files") + 1:]]
+        self.assertEqual(sorted(files), [f"{root}/a.md", f"{root}/b.md"])
