@@ -59,6 +59,7 @@ const (
 	prodUsrvFile
 	prodGpuCodegen
 	prodCowProto
+	prodResourceFiles
 	prodKindCount
 )
 
@@ -1227,6 +1228,8 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 			e.emitGpuCodegen(&e.d.gpuCodegen[pos.index])
 		case prodCowProto:
 			e.emitCowProto(e.d.cowProtos[pos.index])
+		case prodResourceFiles:
+			e.packResourceFiles(e.resourceCalls[pos.index])
 		case prodResource:
 			e.emitResourceFile(e.resources[pos.index:pos.end], e.d.unit.HashTag)
 		case prodPyGroup:

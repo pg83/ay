@@ -528,12 +528,50 @@ func (e *EmitContext) emitPyAssertRewrite(group int) {
 		e.emitConfCommand(strPy3AssertRewrite, args)
 	}
 
+	// _add_py3_assert_rewrite (build/plugins/pybuild.py) hands the outputs to RESOURCE_FILES
+	// by the names it gave them, 1024 files a call.
 	for len(entries) > 0 {
 		n := min(len(entries), 1024)
 
-		e.packResources(ResourcePack{DontCompress: true, Tag: e.d.unit.HashTag, Items: e.pyGenResourceItems(entries[:n])})
+		e.resourceFiles(entries[:n:n])
 		entries = entries[n:]
 	}
+}
+
+// A RESOURCE_FILES call of a plugin queues the command of the resource packer, whose
+// inputs are the files of the call: RecursiveAddInputs (devtools/ymake/module_builder.cpp)
+// moves a command with an input that is not there yet to the back of the queue, so the
+// command waits for a later command of the module that produces it.
+func (e *EmitContext) resourceFiles(entries []PyGenResEntry) {
+	if e.commandQueueActive {
+		var pending []VFS
+
+		for _, en := range entries {
+			if _, _, candidate := e.lookupResourceInput(en.token); candidate != 0 {
+				if from, declared := e.producerOutputs[candidate]; declared && from >= 0 && !e.prodPos[from].done {
+					pending = append(pending, candidate)
+				}
+			}
+		}
+
+		if len(pending) > 0 {
+			e.resourceCalls = append(e.resourceCalls, entries)
+			e.prodOrder = append(e.prodOrder, len(e.prodPos))
+			e.prodPos = append(e.prodPos, ProducerPos{kind: prodResourceFiles, index: len(e.resourceCalls) - 1, ins: pending})
+
+			return
+		}
+	}
+
+	e.packResourceFiles(entries)
+}
+
+func (e *EmitContext) packResourceFiles(entries []PyGenResEntry) {
+	for i := range entries {
+		entries[i].path = e.resourceInputPath(entries[i].token)
+	}
+
+	e.packResources(ResourcePack{DontCompress: true, Tag: e.d.unit.HashTag, Items: e.pyGenResourceItems(entries)})
 }
 
 // The variables of the module in a source argument, the roots and the directories of the
@@ -576,4 +614,76 @@ func (e *EmitContext) pyExpandVariables(arg string) string {
 
 		arg = arg[start+end+1:]
 	}
+}
+
+// A file RESOURCE_FILES (build/plugins/res.py) passes on is an input of the command of the
+// resource packer (${input:__PATHS} of TObjCopyResourcePacker::Finalize,
+// devtools/ymake/plugins/resource_handler/objcopy.h). TModuleResolver::ResolvePath
+// (devtools/ymake/module_resolver.cpp) looks a relative name up in the source directories
+// of the module and the source root, then among the outputs of the build directories, and
+// a rooted name under its root; a name it does not find is reported ("cannot find source
+// file") and stays unset, which the graph puts under the source directory of the module
+// (TRootsOptions::RealPathRoot, devtools/ymake/options/roots_options.cpp).
+func (e *EmitContext) resourceInputPath(name string) VFS {
+	path, unresolved, _ := e.lookupResourceInput(name)
+
+	if path != 0 {
+		return path
+	}
+
+	module := e.instance.Path.relString()
+
+	e.ctx.onWarn(Warn{Kind: WarnMissingSource, Where: makeFileWhere(module), Error: "cannot find source file: " + unresolved})
+	e.ctx.onWarn(Warn{Kind: WarnUnknownLocation, Message: "File location still unknown: $U/" + unresolved})
+
+	path = source(module, "/", unresolved)
+	e.unknownSources = append(e.unknownSources, path)
+
+	return path
+}
+
+// The file a resource name resolves to now, or the name as the resolver reports it and the
+// output of the build tree it would take once produced.
+func (e *EmitContext) lookupResourceInput(name string) (path VFS, unresolved string, candidate VFS) {
+	module := e.instance.Path.relString()
+	unresolved = name
+
+	for _, root := range [...]struct{ variable, typed string }{
+		{"${CURDIR}/", "$S/" + module + "/"}, {"${BINDIR}/", "$B/" + module + "/"},
+		{"${ARCADIA_ROOT}/", "$S/"}, {"${ARCADIA_BUILD_ROOT}/", "$B/"}, {"$(S)/", "$S/"}, {"$(B)/", "$B/"},
+	} {
+		if rest, ok := strings.CutPrefix(name, root.variable); ok {
+			unresolved = root.typed + rest
+		}
+	}
+
+	if rest, ok := strings.CutPrefix(unresolved, "$S/"); ok {
+		if e.ctx.fs.isFile(srcRootRel, rest) {
+			return source(rest), unresolved, 0
+		}
+
+		return 0, unresolved, 0
+	}
+
+	if rest, ok := strings.CutPrefix(unresolved, "$B/"); ok {
+		candidate = build(rest)
+
+		if e.codegen.lookup(candidate) != nil {
+			return candidate, unresolved, 0
+		}
+
+		return 0, unresolved, candidate
+	}
+
+	resolved := resolveSource(e.ctx, e.instance, name, e.d.srcDirs)
+
+	if resolved.Existing {
+		return resolved.Path, unresolved, 0
+	}
+
+	if generated := resolved.withGenerated(e.codegen, name, e.d.srcDirs); generated.isBuild() {
+		return generated, unresolved, 0
+	}
+
+	return 0, unresolved, build(module, "/", name)
 }

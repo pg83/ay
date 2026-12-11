@@ -38,6 +38,7 @@ type EmitContext struct {
 	srcs               []SrcMeta
 	commandHead        int
 	commandQueueActive bool
+	resourceCalls      [][]PyGenResEntry
 	producerOutputs    map[VFS]int
 	pendingProducers   int
 	rosRendered        map[int]*ConfProduced
