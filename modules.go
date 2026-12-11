@@ -1885,7 +1885,7 @@ func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, 
 func (d *ModuleData) bindBody(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, s Stmt, env Environment, onWarn func(Warn), platform *Platform) Stmt {
 	switch v := s.(type) {
 	case *UnknownStmt:
-		if policyDrops(d, v.macroName()) {
+		if !v.Member && policyDrops(d, v.macroName()) {
 			return s
 		}
 
@@ -1937,6 +1937,12 @@ func (d *ModuleData) flattenConfMacro(ctx *GenCtx, modulePath string, kind Modul
 			return
 		}
 
+		if d.ignoresCall(platform, callee, args) {
+			return
+		}
+
+		markMemberCall(platform, callee, args, stmts)
+
 		// TModuleDef::ProcessBodyMacroCalls (devtools/ymake/module_loader.h) runs the base
 		// macros of every macro the body reaches as the statement is read. A macro whose body
 		// carries no statement of the module (ENV: two SET_APPENDs) is a statement read at
@@ -1977,6 +1983,27 @@ func (d *ModuleData) moduleBodyDirs(ctx *GenCtx, modulePath string, kind ModuleK
 		}
 
 		d.bodyDirCall(ctx, modulePath, kind, language, call.name, call.macro, platform.conf.state.macroArgs(text), env, onWarn, platform)
+	}
+}
+
+// The SRCS of the body of the module and the macros that reach one (confTables.bodySources)
+// are statements of the module before those of the makefile, as TModuleDef::ProcessModuleCall
+// (devtools/ymake/module_loader.h) adds them to the map of statements.
+func (d *ModuleData) moduleBodySources(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, line int, env Environment, onWarn func(Warn), platform *Platform) {
+	if d.confModule == nil {
+		return
+	}
+
+	for _, call := range d.confModule.sources {
+		args := platform.conf.expandArgs(env, call.args)
+
+		var scratch [1]Stmt
+
+		stmts := appendMacroCallStmts(scratch[:0], call.name, args, args, line, func(format string, a ...any) {
+			throwFmt("%s: %s: "+format, append([]any{modulePath, call.name.string()}, a...)...)
+		})
+
+		collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 	}
 }
 
@@ -2853,8 +2880,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			if d.moduleStmt.Name == tokYqlInternalizedLibraryFat {
 				env.setBool(envNeedAddFakeSrc, false)
 				d.setVars.set(strNeedAddFakeSrc, strNo)
-				collectStmts(ctx, modulePath, kind, language, []Stmt{astOne(astSrcs, SrcsStmt{Sources: []ANY{strFakeSrcCpp.any()}, Line: v.Line})}, env, d, onWarn, platform)
 			}
+
+			d.moduleBodySources(ctx, modulePath, kind, language, v.Line, env, onWarn, platform)
 
 		case *SrcsStmt:
 			if d.moduleStmt != nil && isRustModule(d.moduleStmt.Name) {
@@ -4104,7 +4132,7 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 		return true
 	}
 
-	if dropsMacro(d, modulePath, v.macroName(), onWarn) {
+	if !v.Member && dropsMacro(d, modulePath, v.macroName(), onWarn) {
 		return true
 	}
 

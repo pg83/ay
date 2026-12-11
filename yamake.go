@@ -364,6 +364,9 @@ type UnknownStmt struct {
 	Internal    bool
 	Expanded    bool
 	Private     bool
+	// A call of a flattened body that selects a member of a family: it bears the name of the
+	// member (Conf.member), and the module does not ignore it by the generic one.
+	Member bool
 	// The makefile the statement is read from, an included one too (its position is the
 	// place of a syntax error the statement raises).
 	File STR

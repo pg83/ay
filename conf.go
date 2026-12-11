@@ -1082,6 +1082,7 @@ type confModule struct {
 	calls         []string
 	body          []ConfMacroCall
 	dirs          []ConfMacroCall
+	sources       []ConfMacroCall
 	owner         STR
 	sub           STR
 	selfPeers     []STR
@@ -1416,19 +1417,29 @@ func (p *confProgram) markDirBodies() {
 		}
 
 		macro.dirs = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return dirStatement(call.name) })
+		macro.sources = slices.ContainsFunc(macro.calls, func(call ConfMacroCall) bool { return call.name == kwSRCS })
 
 		for i := range macro.calls {
 			macro.calls[i].macro = p.macros[macro.calls[i].name]
 		}
 	}
 
+	p.spreadReach(func(macro *ConfMacro) *bool { return &macro.dirs })
+	p.spreadReach(func(macro *ConfMacro) *bool { return &macro.sources })
+	p.markPeerPolicyBodies()
+	p.markFamilyGuards()
+}
+
+// Marks every macro whose body reaches one that has the mark, through a family when any of
+// its members has it.
+func (p *confProgram) spreadReach(mark func(*ConfMacro) *bool) {
 	for grown := true; grown; {
 		grown = false
 
 		var families map[STR]bool
 
 		for key, special := range p.specials {
-			if special.dirs {
+			if *mark(special) {
 				if families == nil {
 					families = map[STR]bool{}
 				}
@@ -1438,22 +1449,19 @@ func (p *confProgram) markDirBodies() {
 		}
 
 		for _, macro := range p.macros {
-			if macro == nil || macro.dirs {
+			if macro == nil || *mark(macro) {
 				continue
 			}
 
 			for _, call := range macro.calls {
-				if nested := call.macro; nested != nil && nested.dirs || nested == nil && families[call.name] {
-					macro.dirs, grown = true, true
+				if nested := call.macro; nested != nil && *mark(nested) || nested == nil && families[call.name] {
+					*mark(macro), grown = true, true
 
 					break
 				}
 			}
 		}
 	}
-
-	p.markPeerPolicyBodies()
-	p.markFamilyGuards()
 }
 
 // TModuleDef::ProcessBodyMacroCalls (devtools/ymake/module_loader.h) makes a statement of
@@ -1863,6 +1871,7 @@ func (t *confTables) build() {
 	for _, module := range t.modules.vals.s {
 		if module != nil {
 			module.dirs = t.bodyDirs(module)
+			module.sources = t.bodySources(module)
 		}
 	}
 
@@ -1977,6 +1986,33 @@ func (t *confTables) bodyDirs(module *confModule) []ConfMacroCall {
 	}
 
 	return dirs
+}
+
+// The calls of the body of the module, its parents first, that are SRCS or reach one:
+// TModuleDef::ProcessModuleCall (devtools/ymake/module_loader.h) adds them to the statements
+// of the module before those of the makefile, and a name of .IGNORED does not get there.
+func (t *confTables) bodySources(module *confModule) []ConfMacroCall {
+	var chain []*confModule
+
+	for base := module; base != nil; base = t.module(base.parent, "") {
+		chain = append(chain, base)
+	}
+
+	var sources []ConfMacroCall
+
+	for i := len(chain) - 1; i >= 0; i-- {
+		for _, call := range chain[i].body {
+			if module.limits.ignored.has(call.name) {
+				continue
+			}
+
+			if macro := t.macros[call.name]; call.name == kwSRCS || macro != nil && macro.sources {
+				sources = append(sources, call)
+			}
+		}
+	}
+
+	return sources
 }
 
 type confMacroLimits struct {
@@ -3381,6 +3417,7 @@ type ConfMacro struct {
 	calls      []ConfMacroCall
 	conditions bool
 	dirs       bool
+	sources    bool
 	peerPolicy bool
 	command    bool
 	foreach    bool
@@ -3878,6 +3915,16 @@ func (c *Conf) special(name STR, args []ANY) *ConfMacro {
 	return c.program.genericBodies[name]
 }
 
+// The member of a family the first argument of a call selects, nil when it selects none and
+// the call keeps the generic name.
+func (c *Conf) member(name STR, args []ANY) *ConfMacro {
+	if c == nil || len(args) == 0 {
+		return nil
+	}
+
+	return c.program.specials[specialKey{name, args[0].str()}]
+}
+
 type specialKey struct {
 	name, value STR
 }
@@ -3949,6 +3996,10 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 			return
 		}
 
+		if !baseMacro(name) && d.ignoresCall(platform, name, args) {
+			return
+		}
+
 		if handled && !baseMacro(name) && !dirStatement(name) {
 			d.deferGuard(platform, name)
 			expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: v.Line}, true, env, d, onWarn, platform)
@@ -3962,6 +4013,7 @@ func expandConfMacro(ctx *GenCtx, modulePath string, kind ModuleKind, language L
 			throwFmt("%s: %s: "+format, append([]any{macro.file, name.string()}, a...)...)
 		})
 
+		markMemberCall(platform, name, args, stmts)
 		markImplicitPeers(stmts)
 		collectStmts(ctx, modulePath, kind, language, stmts, env, d, onWarn, platform)
 	})
