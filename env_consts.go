@@ -395,7 +395,6 @@ var (
 	envSdcPlatform                            = internEnv("SDC_PLATFORM")
 	envSdcUseSupernode                        = internEnv("SDC_USE_SUPERNODE")
 	envSetTsInputsBaseExcludes                = internEnv("_SET_TS_INPUTS_BASE_EXCLUDES")
-	envSoOutputs                              = internEnv("SO_OUTPUTS")
 	envSourcesJar                             = internEnv("SOURCES_JAR")
 	envSrcCuPeerdir                           = internEnv("_SRC_CU_PEERDIR")
 	envSrcResourceID                          = internEnv("SRC_RESOURCE_ID")

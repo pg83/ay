@@ -3162,8 +3162,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 				exportsScript,
 				linkerScripts,
 				programModuleTag,
-				ctx.host,
-				ctx.scripts,
 				ctx.emit,
 				ctx.vcsRef,
 				dyn,

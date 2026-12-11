@@ -95,8 +95,6 @@ var (
 	goProtoWrapperVFS                        = source("build/scripts/go_proto_wrapper.py")
 	googleapisCommonProtosAddIncl            = build("contrib/libs/googleapis-common-protos")
 	javaPython3                              = build("resources/YMAKE_PYTHON3/bin/python3")
-	ldFsToolsVFS                             = source("build/scripts/fs_tools.py")
-	ldLinkDynLibVFS                          = source("build/scripts/link_dyn_lib.py")
 	ldLinkExeVFS                             = source("build/scripts/link_exe.py")
 	ldSvnInterfaceVFS                        = source("build/scripts/c_templates/svn_interface.c")
 	ldSvnversionHVFS                         = source("build/scripts/c_templates/svnversion.h")

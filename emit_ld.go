@@ -78,8 +78,6 @@ func (e *EmitContext) emitLD(
 	exportsScript VFS,
 	linkerScripts []VFS,
 	programModuleTag STR,
-	hostP *Platform,
-	scripts ScriptDeps,
 	emit *StreamingEmitter,
 	vcsRef NodeRef,
 	dyn *DynLibLink,
@@ -121,9 +119,6 @@ func (e *EmitContext) emitLD(
 
 	binaryDir := instance.Path.relString()
 	outputVFS := build(binaryDir, "/", binaryName)
-	moduleEnv := Environment{s: &e.frame.ifEnv}
-	envFull := hostP.toolEnv()
-	emitCopy := moduleEnv.bool(envSoOutputs) || dyn == nil && (instance.Platform.Flags[envOPENSOURCE] == strYes || len(dynamicPaths) > 0)
 
 	// The global variables of the module are its own values and those of its peers
 	// (TGlobalVarsCollector, devtools/ymake/global_vars_collector.cpp), SRCS_GLOBAL the
@@ -183,38 +178,32 @@ func (e *EmitContext) emitLD(
 
 	inputTail = inputTail[:len(inputTail):len(inputTail)]
 
-	extraChunks := [6][]VFS{}
+	extraChunks := [4][]VFS{}
 	nExtra := 0
 
 	if len(sbomPaths) > 0 {
-		extraChunks[0] = na.vfsList(sbomPaths...)
-		extraChunks[1] = na.srcChunk(linkSbomScriptVFS)
-
-		nExtra = 2
-	}
-
-	if dyn != nil {
-		extraChunks[nExtra] = scripts[ldLinkDynLibVFS.rel()]
+		extraChunks[nExtra] = na.vfsList(sbomPaths...)
 		nExtra++
-
-		if dyn.fixElf != 0 {
-			extraChunks[nExtra] = na.srcChunk(dyn.fixElf)
-			nExtra++
-		}
-
-		if dyn.probe != 0 {
-			extraChunks[nExtra] = na.srcChunk(dyn.probe)
-			nExtra++
-		}
 	}
 
-	inputs := composeLDInputs(na, ccPaths, peerLibPaths, concat(pluginPaths, pluginInputPaths), globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, scripts, emitCopy, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
+	if dyn != nil && dyn.fixElf != 0 {
+		extraChunks[nExtra] = na.srcChunk(dyn.fixElf)
+		nExtra++
+	}
+
+	if dyn != nil && dyn.probe != 0 {
+		extraChunks[nExtra] = na.srcChunk(dyn.probe)
+		nExtra++
+	}
 
 	// The merge of the .sdcmeta of the module (_SDC_META_CMD of
 	// build/internal/conf/project_specific/sdc/sdc.conf) reads them.
-	if len(sdcMetas) > 0 || e.d.setVars.get(strUSE_SDC_META) == strYes {
-		inputs = append(append(InputChunks(nil), inputs...), na.vfsList(buildInternalScriptsMergeSdcmetaPy), sdcMetas)
+	if len(sdcMetas) > 0 {
+		extraChunks[nExtra] = sdcMetas
+		nExtra++
 	}
+
+	inputs := composeLDInputs(na, ccPaths, peerLibPaths, concat(pluginPaths, pluginInputPaths), globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, link.sources, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
 
 	ccBuildRefs := na.objectBuildRefs(ccRefs, ccPaths)
 	objcopyBuildRefs := na.objectBuildRefs(objcopyRefs, objcopyPaths)
@@ -240,7 +229,7 @@ func (e *EmitContext) emitLD(
 
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
 		Cmds: link.cmds,
-		Env:  envFull, Inputs: inputs, Outputs: link.outputs,
+		Env:  link.env, Inputs: inputs, Outputs: link.outputs,
 		KV:           link.kv,
 		Extra:        link.extra,
 		Requirements: link.requirements,
@@ -272,6 +261,8 @@ func (e *EmitContext) emitLD(
 
 type renderedLink struct {
 	cmds         []Cmd
+	env          EnvVars
+	sources      []VFS
 	outputs      []VFS
 	kv           *KV
 	extra        *NodeExtra
@@ -309,6 +300,10 @@ func (e *EmitContext) renderLinkCommand(target VFS, dir string, locals []confMac
 
 	ev.renderModuleCommand(e, internStr(text))
 
+	if len(ev.cmds) == 0 {
+		ev.unsupported("a link without commands")
+	}
+
 	outputs := na.vfs.alloc(len(ev.outputs) + len(ev.lateOuts) + 1)[:0]
 	outputs = append(outputs, target)
 
@@ -326,7 +321,19 @@ func (e *EmitContext) renderLinkCommand(target VFS, dir string, locals []confMac
 
 	na.vfs.commit(len(outputs))
 
-	link := renderedLink{cmds: na.cmdList(ev.cmds...), outputs: outputs[:len(outputs):len(outputs)], kv: ctx.sharedKV(ev.kv), requirements: ev.requirements()}
+	// The sources the command reads, the scripts of the recipe with the modules they import
+	// (${input} and ${hide;input} of build/conf/linkers/ld.conf), are inputs of the node.
+	sources := na.vfs.alloc(len(ev.inputs))[:0]
+
+	for _, input := range ev.inputs {
+		if input.path.isSource() && !slices.Contains(sources, input.path) {
+			sources = append(sources, input.path)
+		}
+	}
+
+	na.vfs.commit(len(sources))
+
+	link := renderedLink{cmds: na.cmdList(ev.cmds...), env: joinedCmdEnv(na, ev.cmds), sources: sources[:len(sources):len(sources)], outputs: outputs[:len(outputs):len(outputs)], kv: ctx.sharedKV(ev.kv), requirements: ev.requirements()}
 
 	if len(ev.kvExts) > 0 {
 		link.extra = nodeExtraKVExts(append([]KVExt(nil), ev.kvExts...))
@@ -528,10 +535,10 @@ func composeLDCmdSbomObjcopy(na *NodeArenas, tc ModuleToolchain, sbomJSON, targe
 	)
 }
 
-func composeLDInputs(na *NodeArenas, ccPaths []VFS, peerLibPaths []VFS, pluginPaths []VFS, globalPaths []VFS, wholeArchivePaths []VFS, dynamicPaths []VFS, objcopyPaths []VFS, scripts ScriptDeps, emitCopy bool, extra ...[]VFS) InputChunks {
+func composeLDInputs(na *NodeArenas, ccPaths []VFS, peerLibPaths []VFS, pluginPaths []VFS, globalPaths []VFS, wholeArchivePaths []VFS, dynamicPaths []VFS, objcopyPaths []VFS, sources []VFS, extra ...[]VFS) InputChunks {
 	peerLibChunk := na.vfsList(peerLibPaths...)
 
-	var buildRootBlock []VFS
+	var buildRootBlock, sourceBlock []VFS
 
 	dedupers.with(func(deduper *DeDuper) {
 		for _, p := range peerLibPaths {
@@ -559,29 +566,19 @@ func composeLDInputs(na *NodeArenas, ccPaths []VFS, peerLibPaths []VFS, pluginPa
 		na.vfs.commit(len(buildRootBlock))
 
 		buildRootBlock = buildRootBlock[:len(buildRootBlock):len(buildRootBlock)]
+
+		for _, chunk := range extra {
+			for _, p := range chunk {
+				deduper.add(p.strID())
+			}
+		}
+
+		sourceBlock = na.filterSeen(deduper, sources)
 	})
 
-	scriptChunks := [8][]VFS{}
-	nScripts := 0
+	chunks := na.inputs.alloc(3 + len(extra))[:0]
 
-	for _, s := range ldScriptInputs {
-		if s == copyFsToolsVFS && !emitCopy {
-			continue
-		}
-
-		if cl := scripts[s.rel()]; cl != nil {
-			scriptChunks[nScripts] = cl
-		} else {
-			scriptChunks[nScripts] = na.srcChunk(s)
-		}
-
-		nScripts++
-	}
-
-	chunks := na.inputs.alloc(2 + nScripts + len(extra))[:0]
-
-	chunks = append(chunks, peerLibChunk, buildRootBlock)
-	chunks = append(chunks, scriptChunks[:nScripts]...)
+	chunks = append(chunks, peerLibChunk, buildRootBlock, sourceBlock)
 	chunks = append(chunks, extra...)
 	na.inputs.commit(len(chunks))
 

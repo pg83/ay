@@ -1867,26 +1867,9 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 	na.vfs.commit(len(outputs))
 
 	toolRefs := na.refList(refs...)
-	env := ev.cmds[0].Env
-
-	if len(ev.cmds) > 1 {
-		joined := append(EnvVars(nil), env...)
-
-		for _, cmd := range ev.cmds[1:] {
-			for _, v := range cmd.Env {
-				if i := slices.IndexFunc(joined, func(known EnvVar) bool { return known.Name == v.Name }); i >= 0 {
-					joined[i].Value = v.Value
-				} else {
-					joined = append(joined, v)
-				}
-			}
-		}
-
-		env = na.envList(joined...)
-	}
 
 	node := NodeSpec{Node: Node{Platform: e.instance.Platform,
-		Cmds: na.cmdList(ev.cmds...), Env: env,
+		Cmds: na.cmdList(ev.cmds...), Env: joinedCmdEnv(na, ev.cmds),
 		Inputs:         na.rootInputList(na.vfsList(binaries...), appendRootInputRuns(nil, sources)...),
 		Outputs:        outputs[:len(outputs):len(outputs)],
 		KV:             e.ctx.sharedKV(ev.kv),
@@ -1908,6 +1891,30 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 	}
 
 	return node, toolRefs
+}
+
+// The environment of a node is the environment of its commands, a later command overriding
+// a variable an earlier one sets.
+func joinedCmdEnv(na *NodeArenas, cmds []Cmd) EnvVars {
+	env := cmds[0].Env
+
+	if len(cmds) > 1 {
+		joined := append(EnvVars(nil), env...)
+
+		for _, cmd := range cmds[1:] {
+			for _, v := range cmd.Env {
+				if i := slices.IndexFunc(joined, func(known EnvVar) bool { return known.Name == v.Name }); i >= 0 {
+					joined[i].Value = v.Value
+				} else {
+					joined = append(joined, v)
+				}
+			}
+		}
+
+		env = na.envList(joined...)
+	}
+
+	return env
 }
 
 var strFailModuleCmd = internStr("$FAIL_MODULE_CMD")
