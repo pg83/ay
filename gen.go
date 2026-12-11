@@ -972,13 +972,6 @@ func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
 	}
 }
 
-func picTransition(name TOK) bool {
-	// .TRANSITION=pic of YQL_INTERNALIZED_LIBRARY_FAT (build/conf/project_specific/yql_udf.conf):
-	// an internalized archive is linked into a shared library, so its closure is built as PIC.
-	// SO_PROGRAM takes it from DLL_UNIT (build/ymake.core.conf).
-	return name == tokDll || name == tokSoProgram || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary || name == tokYqlInternalizedLibraryFat
-}
-
 // SO_PROGRAM is a DLL whose command links an executable (module SO_PROGRAM: DLL of
 // build/ymake.core.conf).
 func isDllModuleType(name TOK) bool {
@@ -3636,7 +3629,7 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 		}
 	}
 
-	target := declaredInstance(instance, moduleName)
+	target := declaredInstance(instance, declaration)
 
 	if target == instance {
 		return true
@@ -3768,8 +3761,10 @@ func (ctx *GenCtx) enterDirectory(instance ModuleInstance, dir *DirEvaluation, s
 	return instance
 }
 
-func declaredInstance(instance ModuleInstance, name TOK) ModuleInstance {
-	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent && picTransition(name) && (name != tokYqlUdf && name != tokYqlUdfContrib || instance.Kind != KindLib) {
+func declaredInstance(instance ModuleInstance, declaration *ModuleStmt) ModuleInstance {
+	name := declaration.Name
+
+	if !instance.Platform.PIC && instance.Language == LangCPP && instance.Kind != KindForeignDescent && instance.Platform.conf.moduleTakenAsPIC(declaredConfModule(instance, declaration)) {
 		instance.Platform = instance.Platform.pic()
 	}
 
@@ -3778,6 +3773,18 @@ func declaredInstance(instance ModuleInstance, name TOK) ModuleInstance {
 	}
 
 	return instance
+}
+
+// The configuration of the module the declaration makes for the instance.
+func declaredConfModule(instance ModuleInstance, declaration *ModuleStmt) *confModule {
+	owner := multimoduleOwner(declaration)
+	tag := multimoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
+
+	if tag == 0 {
+		tag = resolveModuleUnit(declaration.Name, instance.Kind, instance.Language).Tag
+	}
+
+	return instance.Platform.conf.module(owner, tag.string())
 }
 
 func (ctx *GenCtx) spareFrame() *ModuleFrame {

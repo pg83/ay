@@ -2861,7 +2861,7 @@ func (c *Conf) derivedModuleType(name STR) TOK {
 
 // The module properties TModuleConf::Inherit (devtools/ymake/config/config.cpp) takes from
 // the parent when the module leaves them unset.
-var inheritedModuleProperties = []string{".FINAL_TARGET="}
+var inheritedModuleProperties = []string{".FINAL_TARGET=", ".NODE_TYPE=", ".SYMLINK_POLICY=", ".TRANSITION="}
 
 func cutInheritedModuleProperty(line string) (string, string, bool) {
 	for _, prefix := range inheritedModuleProperties {
@@ -2888,6 +2888,16 @@ func (c *Conf) moduleProperty(module *confModule, name string) string {
 // configuration, a yes/no flag (TModuleConf::SetOption, devtools/ymake/config/config.cpp).
 func (c *Conf) moduleFinalTarget(module *confModule) bool {
 	return utilIsTrue(c.moduleProperty(module, "FINAL_TARGET"))
+}
+
+// ya configures a module whose .TRANSITION is pic in the PIC configuration as well, and
+// MergeGraphs (devtools/ya/cpp/graph/graph.cpp) replaces the no-PIC node of a dynamic
+// library, a module rendered as Dll, by its PIC one: ComputeRenderModuleType
+// (devtools/ymake/module_state.cpp) renders a Library node with .SYMLINK_POLICY=SO as Dll.
+// The no-PIC node of a module rendered otherwise stays where its consumers put it.
+func (c *Conf) moduleTakenAsPIC(module *confModule) bool {
+	return c.moduleProperty(module, "TRANSITION") == "pic" && c.moduleProperty(module, "NODE_TYPE") == "Library" &&
+		c.moduleProperty(module, "SYMLINK_POLICY") == "SO"
 }
 
 func (c *Conf) moduleCommand(module *confModule) string {
