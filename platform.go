@@ -26,6 +26,8 @@ type Platform struct {
 	conf                  *Conf
 	picVariant            *Platform
 	picOnce               sync.Once
+	objcopyScopeOnce      sync.Once
+	objcopyGlobal         bool
 	picMake               func() *Platform
 	OS                    OS
 	ISA                   ISA

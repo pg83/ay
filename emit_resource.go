@@ -582,9 +582,31 @@ func (e *EmitContext) packObjcopyResourceChunk(chunk []ResourceItem, p ResourceP
 	ref := e.buildObjcopyNode(oc, &pyObjcopyKV, outputObj, payload, resourceUses, inputs, buildFrom, e.resourceTextInputs(chunk), deps)
 	meta := e.resourceSourceMeta(chunk, outputObj)
 
+	meta.Global = e.objcopyOutputGlobal()
 	e.collectObj(ref, outputObj, meta)
 
 	return ref, outputObj
+}
+
+// TObjCopyResourcePacker::Finalize (devtools/ymake/plugins/resource_handler/objcopy.h)
+// produces the object with RUN_PYTHON3(build/scripts/objcopy.py ... OUT_GLOBAL $__OUT), so
+// the modifiers of OUT_GLOBAL in the .CMD of RUN_PYTHON3 decide whether the module takes it
+// as a global source: the call is rendered once for the configuration of the platform.
+func (e *EmitContext) objcopyOutputGlobal() bool {
+	platform := e.instance.Platform
+
+	platform.objcopyScopeOnce.Do(func() {
+		out := build(e.instance.Path.relString(), "/objcopy_scope.o")
+		produced := e.renderConfCall(&ConfCall{macro: kwRUN_PYTHON3, args: []ANY{objcopyScriptVFS.any(), kwOUT_GLOBAL.any(), out.any()}})
+
+		for _, output := range produced.outputs {
+			if output.path == out {
+				platform.objcopyGlobal = output.global
+			}
+		}
+	})
+
+	return platform.objcopyGlobal
 }
 
 func (e *EmitContext) packRawResourceChunk(chunk []ResourceItem, p ResourcePack) (NodeRef, VFS) {
