@@ -44,6 +44,16 @@ func (e *EmitContext) emitDocsProtoSubmodule() *ModuleEmitResult {
 			continue
 		}
 
+		// A documentation library is a peer of the submodule too: _DOCS_PROTO is a DOCS_LIBRARY,
+		// whose PEERDIR_TAGS are DOCS_LIBRARY DOCS_PROTO (build/conf/docs.conf).
+		if peerYaMakeExists(ctx.fs, source(peer)) && ctx.moduleName(peer) == tokDocsLibrary {
+			if res := e.genPeerModule(e.derivePeerInstance(peer)); res != nil && !res.excluded {
+				peers = append(peers, res.DocsClosure...)
+			}
+
+			continue
+		}
+
 		if !isProtoLibraryPeer(ctx, peer) {
 			continue
 		}
@@ -78,15 +88,30 @@ func (e *EmitContext) emitDocsProtoSubmodule() *ModuleEmitResult {
 	template := buildScriptsDocsProtoMarkdownTmpl
 	namespace := protoCPPOutRoot(d)
 
-	var generated []VFS
+	// The submodule is a documentation library (_DOCS_PROTO: DOCS_LIBRARY, build/conf/proto.conf):
+	// the commands of the makefile run as in any module, and the library takes the outputs of the
+	// module ($AUTO_INPUT of _SET_DOCS_BIN_DIR_FLAG, build/conf/docs.conf), which its .EXTS limits
+	// to .md, in the order they are added.
+	d.docs = &DocsData{dirs: []string{"__dummy_dir__"}}
+
+	e.emitDeclaredProducers(nil)
 
 	for _, meta := range d.srcs {
 		if srcExtClassOf(meta.Source) != srcExtProto {
 			continue
 		}
 
-		rel := e.protoSourceRel(meta.Source).string()
-		src := source(rel)
+		// _DOCS_PROTO_CMD (build/conf/proto.conf): the input is the resolved source, which may be
+		// an output of the build, and the command runs in its root (${cwd;rootdir;input:File}) on
+		// its root-relative path (${rootrel;input:File}).
+		src := e.sourceForEmission(meta)
+		rel := src.relString()
+		cwd := srcRootDirVFS
+
+		if src.isBuild() {
+			cwd = bldRootDirVFS
+		}
+
 		out := build(strings.TrimSuffix(rel, ".proto"), ".md")
 
 		args := []ANY{
@@ -107,17 +132,25 @@ func (e *EmitContext) emitDocsProtoSubmodule() *ModuleEmitResult {
 		inputs := view.bucketList()
 
 		ref := e.emitNode(NodeSpec{Node: Node{Platform: instance.Platform,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Cwd: srcRootDirVFS.cwd(), Env: envVarsVCS}),
+			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Cwd: cwd.cwd(), Env: envVarsVCS}),
 			Env:  envVarsVCS, Inputs: na.rootInputList(na.vfsList(src, wrapper, template, protoc, docTool), inputs...), Outputs: na.vfsList(out), KV: &protoDocsKV, ForeignDepRefs: na.refList(protocRef, docRef), Resources: usesPython3}, input: InputSpec{roots: na.inputList(na.vfsList(src, wrapper, template), inputs...)},
 		})
 
 		e.register(GeneratedFileSpec{OutputPath: out, ProducerRef: ref})
-		generated = append(generated, out)
 	}
 
-	d.docs = &DocsData{dirs: []string{"__dummy_dir__"}}
+	var generated []VFS
 
-	out := build(instance.Path.relString(), "/", realPrjName(instance.Path.relString()), ".docslib")
+	for _, out := range dedup(e.outs) {
+		if strings.HasSuffix(out.relString(), ".md") {
+			e.codegen.use(out)
+
+			generated = append(generated, out)
+		}
+	}
+
+	env := Environment{s: &e.frame.ifEnv}
+	out := build(instance.Path.relString(), "/", env.string(envREALPRJNAME), ".docslib")
 	ref := e.docsLibrary(out, generated, false)
 
 	return &ModuleEmitResult{
