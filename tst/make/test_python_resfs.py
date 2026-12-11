@@ -314,6 +314,37 @@ END()
                     [] if already_registered else [self.namespace_record(source_dir, "sample.")],
                 )
 
+    def test_tests_of_a_directory_are_queued_before_its_recurses(self):
+        # The test reaches the consumer by its PEERDIR before the producer when it peers the
+        # consumer first, so the plugin of the consumer does not see the generated source yet.
+        cases = {"consumer_first": ("consumer", "producer"), "producer_first": ("producer", "consumer")}
+        self.write("ya.make", f"RECURSE({' '.join(cases)})\n")
+        for target, peers in cases.items():
+            module = f"{PROJECT}/{target}"
+            self.write(f"{target}/ya.make", "RECURSE(producer consumer)\nRECURSE_FOR_TESTS(tests)\n")
+            self.write(f"{target}/producer/ya.make", "PY3_LIBRARY()\nCOPY_FILE(template.py gen/module.py)\nEND()\n")
+            self.write(f"{target}/producer/template.py", "VALUE = 17\n")
+            self.write(f"{target}/consumer/ya.make", f"""PY3_LIBRARY()
+PEERDIR({module}/producer)
+SRCDIR(${{ARCADIA_BUILD_ROOT}}/{module}/producer/gen {module}/consumer/src)
+PY_SRCS(NAMESPACE sample module.py)
+END()
+""")
+            self.write(f"{target}/consumer/src/module.py", "VALUE = 42\n")
+            self.write(f"{target}/tests/ya.make", f"PY3TEST()\nPEERDIR({' '.join(f'{module}/{peer}' for peer in peers)})\nTEST_SRCS(test_answer.py)\nEND()\n")
+            self.write(f"{target}/tests/test_answer.py", "def test_answer():\n    assert True\n")
+
+        graph = self.graph("-t", "--target-platform=default-linux-x86_64", "-DPY3_RESFS_STATIC=yes", "-DPY3_RESFS_PACK_GROUP=1024")
+        for target, (first, _) in cases.items():
+            with self.subTest(target=target):
+                path = f"{PROJECT}/{target}/producer/gen/module.py"
+                source_dir = f"{PROJECT}/{target}/consumer/src"
+                registered = first == "producer"
+                self.assert_generated_pack(
+                    graph, f"{target}/consumer", [((path if registered else f"{source_dir}/module.py") + "-", "py/sample/module.py", "module.py")],
+                    [path], [] if registered else [self.namespace_record(source_dir, "sample.")],
+                )
+
     def test_packs_wait_for_generated_inputs_in_build_search_dirs(self):
         cases = {
             "search": ("gen/generated.py", "generated.py"),

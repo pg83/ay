@@ -1158,10 +1158,14 @@ func discoverRecursedTargets(ctx *GenCtx, targetDir VFS) DiscoveredTargets {
 			targets.Recursed = append(targets.Recursed, DiscoveredModule{Path: dir, Declaration: module})
 		}
 
-		for _, child := range children {
-			if !seen[child] {
-				seen[child] = true
-				queue, parents = append(queue, child), append(parents, dir)
+		// TDGIterAddable::UseProps (devtools/ymake/add_iter.cpp) queues the TEST_RECURSES of a
+		// directory before its RECURSES, each in the order of its makefile.
+		for _, tests := range [2]bool{true, false} {
+			for i, child := range children {
+				if (evaluation.recurseKinds[i] == tokRecurseForTests) == tests && !seen[child] {
+					seen[child] = true
+					queue, parents = append(queue, child), append(parents, dir)
+				}
 			}
 		}
 	}
