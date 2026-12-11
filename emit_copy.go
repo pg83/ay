@@ -1,9 +1,9 @@
 package main
 
-func copyFileParsedIncludes(na *NodeArenas, srcVFS, moduleDir VFS, entry CopyFileEntry) []IncludeDirective {
+func copyFileParsedIncludes(na *NodeArenas, srcVFS, moduleDir VFS, entry CopyFileEntry, includeSource bool) []IncludeDirective {
 	out := na.dirs.alloc(1 + len(entry.OutputIncludes))[:0]
 
-	if entry.WithContext {
+	if includeSource {
 		out = append(out, IncludeDirective{kind: includeQuoted, target: includeTarget(srcVFS.rel().any())})
 	}
 
@@ -84,7 +84,14 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry) (CopyEmitState, *Gen
 		e.requireProducedInput("COPY_FILE src", entry.Src, srcVFS)
 	}
 
-	parsed := copyFileParsedIncludes(ctx.na, srcVFS, instance.Path, entry)
+	// The copy includes its source (${hide;from_input;output_include} of _COPY_FILE_IMPL,
+	// build/ymake.core.conf), but an include edge passes the included inputs on from a
+	// source file only (IsIncludeFileDep, devtools/ymake/compact_graph/query.h): from the
+	// output of a module (TJSONVisitor::PrepareLeaving, devtools/ymake/json_visitor.cpp)
+	// a node that builds from the copy takes the output and the included deps of the
+	// module, and not the templates the module builds from.
+	moduleSource := entry.WithContext && e.isModuleOutput(srcVFS)
+	parsed := copyFileParsedIncludes(ctx.na, srcVFS, instance.Path, entry, entry.WithContext && !moduleSource)
 	ref := ctx.emit.reserve()
 
 	if existing := reg.lookup(dstVFS); existing != nil {
@@ -99,7 +106,9 @@ func (e *EmitContext) registerCopyFile(entry CopyFileEntry) (CopyEmitState, *Gen
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 		}
 
-		if entry.WithContext {
+		if moduleSource {
+			info.IncludedBuildInputs = ctx.na.vfsList(append([]VFS{srcVFS}, reg.lookup(srcVFS).includedBuildInputs()...)...)
+		} else if entry.WithContext {
 			info.IncludedInputs = &IncludedInputPlan{Roots: ctx.na.vfsList(srcVFS)}
 		}
 
@@ -161,4 +170,11 @@ func (e *EmitContext) skipDirectoryInput(macro, link string, inputs []VFS) bool 
 	}
 
 	return false
+}
+
+// The main output of a module (setModuleOutput) is a module node, not a source file.
+func (e *EmitContext) isModuleOutput(path VFS) bool {
+	info := e.codegen.lookup(path)
+
+	return info != nil && info.ProducerRef != 0 && e.ctx.emit.modules.has(uint32(info.ProducerRef))
 }
