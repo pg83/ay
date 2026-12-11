@@ -185,18 +185,24 @@ func (sc *ScopedCommand) claim(scope *CommandScope) {
 }
 
 func (e *EmitContext) publishSearchScope(result *ModuleEmitResult) {
-	if len(e.moduleIncludeRoots) == 0 || e.moduleIsFake(result) && e.instance.Kind != KindForeignDescent {
+	if len(e.moduleIncludeRoots) == 0 && len(e.compiledSources) == 0 || e.moduleIsFake(result) && e.instance.Kind != KindForeignDescent {
 		return
 	}
 
 	na := e.ctx.na
-	headers := na.vfs.alloc(len(e.moduleIncludeRoots))[:0]
+	headers := na.vfs.alloc(len(e.moduleIncludeRoots) + len(e.compiledSources))[:0]
 
 	for _, root := range e.moduleIncludeRoots {
 		if root.isSource() {
 			headers = append(headers, root)
 		}
 	}
+
+	// The render walk enters the build dependencies of a module after its peers, the
+	// compiled sources among them, and a command it first reaches there takes the include
+	// directories and the global variables of that module (TJSONVisitor::AddAddincls,
+	// AddGlobalVars, devtools/ymake/json_visitor.cpp).
+	headers = append(headers, e.compiledSources...)
 
 	na.vfs.commit(len(headers))
 

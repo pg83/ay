@@ -19,6 +19,7 @@ type PeerContext struct {
 
 type EmitContext struct {
 	moduleIncludeRoots []VFS
+	compiledSources    []VFS
 	declaredHeaders    []VFS
 	moduleGlobals      []VFS
 	moduleGlobalInputs []VFS
