@@ -35,12 +35,6 @@ func swigJNIIncludeArgs(include []VFS) []ANY {
 	return out
 }
 
-func swigWrapOutputs(moduleDir, srcRel string) (VFS, VFS) {
-	stem := strings.TrimSuffix(srcRel, path.Ext(srcRel))
-
-	return build(moduleDir, "/", stem, "_wrap.swg.h"), build(moduleDir, "/", stem, "_wrap.swg.cpp")
-}
-
 func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	src := meta.Source
@@ -67,18 +61,38 @@ func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 	}
 
 	na := ctx.na
-	srcRel := e.moduleSourceRel(src)
 	srcVFS := e.sourceForEmission(meta)
-	hdr, cpp := swigWrapOutputs(instance.Path.relString(), srcRel)
-	swigRef, swigBin := e.tool(argContribToolsSwig)
-	swRef := ctx.emit.reserve()
 	include := d.cc.SwigInclude
-	python3 := d.tc.Python3
+	dirs := make([]ANY, 0, 2+len(include))
 
-	meta.Source = cpp.any()
-	e.enqueueSrc(meta)
+	dirs = append(dirs, bldRootDirVFS.any(), srcRootDirVFS.any())
 
-	var hdrInfo, cppInfo *GeneratedFileInfo
+	for _, dir := range include {
+		dirs = append(dirs, dir.any())
+	}
+
+	// _SRC("swg") of build/ymake.core.conf runs $_SWIG_CMD, which the JNI_DLL submodule of
+	// DLL_JAVA (build/conf/swig.conf) makes $_SWIG_JNI_CPP_CMD: the wrapper header is its
+	// main output, and an output without noauto is a source of the module
+	// (TModuleBuilder::AddSource, devtools/ymake/module_builder.cpp).
+	produced := e.renderConfCall(&ConfCall{macro: strSrcSwg, args: []ANY{strSwgExt.any(), meta.Source}, main: srcVFS}, confMacroBinding{name: strSwigInclude, values: dirs, bound: true})
+	node := produced.node
+	hdr := node.Outputs[0]
+	swRef := ctx.emit.reserve()
+	generators := na.refList(produced.toolRefs...)
+
+	for _, output := range produced.outputs {
+		if output.noauto || output.path == hdr || !generatedOutputAutoCompiles(output.path.relString()) {
+			continue
+		}
+
+		source := meta
+
+		source.Source = output.path.any()
+		e.enqueueSrc(source)
+	}
+
+	infos := make([]*GeneratedFileInfo, len(node.Outputs))
 
 	pe := func() {
 		cv := e.scanner.walkClosure(srcVFS, d.scanCtx, scanDomainSwig)
@@ -86,54 +100,44 @@ func (e *EmitContext) emitLibrarySwigSource(meta SrcMeta) {
 		swigClosure := collectBucketVFS(na, cvBuckets, func(VFS) bool { return true })
 		induced := collectSwigInducedIncludes(e.scanner, srcVFS, swigClosure)
 
-		hdrInfo.attributes.parsedIncludes.put(hdrInfo.id, ParsedIncludeSet{parsedIncludesLocal: induced})
+		infos[0].attributes.parsedIncludes.put(infos[0].id, ParsedIncludeSet{parsedIncludesLocal: induced})
 
-		cppParsed := make([]IncludeDirective, 0, 1+len(induced))
+		parsed := make([]IncludeDirective, 0, 1+len(induced))
 
-		cppParsed = append(cppParsed, IncludeDirective{kind: includeQuoted, target: includeTarget(hdr.rel().any())})
-		cppParsed = append(cppParsed, induced...)
+		parsed = append(parsed, IncludeDirective{kind: includeQuoted, target: includeTarget(hdr.rel().any())})
+		parsed = append(parsed, induced...)
 
-		cppInfo.attributes.parsedIncludes.put(cppInfo.id, ParsedIncludeSet{parsedIncludesLocal: cppParsed})
+		for _, info := range infos[1:] {
+			info.attributes.parsedIncludes.put(info.id, ParsedIncludeSet{parsedIncludesLocal: parsed})
+		}
 
-		args := swigJNIHead(python3, swigBin, srcVFS, srcRel)
+		roots := appendInputChunks(na, node.Inputs[1:], cvBuckets)
 
-		args = append(args, argOutHeader.any(), hdr.any())
-		args = append(args, swigJNIPackageArgs(srcVFS)...)
-		args = append(args, swigJNIIncludeArgs(include)...)
-		args = append(args, argDashO.any(), cpp.any())
+		node.Inputs = na.inputList(node.Inputs[0], roots...)
+		node.input.roots = roots
+		node.Resources = usesPython3
 
-		roots := na.inputList(na.vfsList(swigJNIScriptVFS), na.vfsList(srcVFS))
-
-		roots = appendInputChunks(na, roots, cvBuckets)
-
-		inputs := na.inputList(na.vfsList(swigBin), roots...)
-
-		e.emitReservedNode(NodeSpec{Node: Node{Platform: instance.Platform,
-			Cmds: na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(args...)), Env: envVarsVCS}),
-			Env:  envVarsVCS, Inputs: inputs, Outputs: na.vfsList(hdr, cpp),
-			KV:             &swigJNIKV,
-			ForeignDepRefs: na.refList(swigRef),
-			Resources:      usesPython3}, input: InputSpec{roots: roots},
-		}, swRef)
+		e.emitReservedNode(node, swRef)
 	}
 
 	pending := e.pendingEmit(pe)
 
-	hdrInfo = e.register(GeneratedFileSpec{
-		OutputPath:    hdr,
-		ProducerRef:   swRef,
-		GeneratorRefs: na.refList(swigRef),
-		OnUse:         pending,
-	})
+	for i, output := range node.Outputs {
+		spec := GeneratedFileSpec{OutputPath: output, ProducerRef: swRef, GeneratorRefs: generators, OnUse: pending}
 
-	cppInfo = e.register(GeneratedFileSpec{
-		OutputPath:      cpp,
-		ProducerRef:     swRef,
-		ProducerMainOut: hdr,
-		GeneratorRefs:   na.refList(swigRef),
-		OnUse:           pending,
-	})
+		if i > 0 {
+			spec.ProducerMainOut = hdr
+		}
+
+		infos[i] = e.register(spec)
+	}
 }
+
+var (
+	strSrcSwg      = internStr("_SRC:swg")
+	strSwgExt      = internStr("swg")
+	strSwigInclude = internStr("_SWIG__INCLUDE")
+)
 
 func (jm *JavaModule) swigInclude() []VFS {
 	var out []VFS
