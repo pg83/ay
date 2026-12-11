@@ -396,7 +396,8 @@ func unescapeDollars(args []ANY) []ANY {
 }
 
 // MODULE_SUFFIX=.cow$_CPP_PROTO_MODULE_SUFFIX: the archive of the submodule is named as the
-// one of the library with .cow before the suffix of the platform.
+// one of the library with .cow before the suffix of the platform; a submodule only the
+// configuration declares is named by its MODULE_SUFFIX the same way.
 func (e *EmitContext) cowArchiveName(name string) string {
 	_, suffix := e.instance.Platform.archiveNaming("")
 

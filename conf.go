@@ -2487,6 +2487,7 @@ func (t *confTables) plan(module *confModule) *confModule {
 
 type Conf struct {
 	defined       map[ENV]bool
+	shapes        map[STR]map[STR]variantShape
 	guardStmts    map[STR]*MacroGuardStmt
 	state         *ConfState
 	program       *confProgram

@@ -239,6 +239,7 @@ type ModuleData struct {
 	yqlPythonUdf            bool
 	yqlCurrent              bool
 	alt                     uint8
+	confSubmodule           bool // declared only by the configuration (Conf.submoduleShapes)
 	dynamicLink             bool
 	macroCalls              []UnknownStmt
 	yqlPrebuiltResource     string
@@ -1691,8 +1692,8 @@ func pyModuleTypeUsesPython3(name TOK) bool {
 	return false
 }
 
-func moduleConfTag(owner STR, kind ModuleKind, language Language, d *ModuleData) string {
-	if sub := multimoduleSub(owner, kind, language, max(d.alt, altOf(d.yqlCurrent))); sub != 0 {
+func moduleConfTag(conf *Conf, owner STR, kind ModuleKind, language Language, d *ModuleData) string {
+	if sub := conf.submoduleSub(owner, kind, language, max(d.alt, altOf(d.yqlCurrent))); sub != 0 {
 		return sub.string()
 	}
 
@@ -2634,8 +2635,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			owner := multimoduleOwner(v)
 
-			d.confModule = platform.conf.module(owner, moduleConfTag(owner, kind, language, d))
+			d.confModule = platform.conf.module(owner, moduleConfTag(platform.conf, owner, kind, language, d))
 			d.conf = platform.conf
+			d.confSubmodule = d.alt != 0 && multimoduleSub(owner, kind, language, d.alt) == 0
 
 			for _, tag := range platform.conf.defaultOffTags(owner) {
 				if d.excludeTags == nil {
@@ -2844,7 +2846,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			if v.Name == tokProtoLibrary {
-				env.setStringID(envMODULE_TAG, protoModuleTag(language, v.Schema, d.alt))
+				env.setStringID(envMODULE_TAG, protoModuleTag(platform.conf, language, v.Schema, d.alt))
 			}
 
 			moduleLang := sbomComponentLang(d.moduleStmt.Name)

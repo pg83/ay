@@ -1815,7 +1815,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	owner := multimoduleOwner(declaration)
-	tag := multimoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
+	tag := instance.Platform.conf.submoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
 	excluded := tag != 0 && (ctx.submoduleTagRules(instance, owner, tag, d, stmts).excludes(tag) || instance.Platform.conf.excludesSubmodule(tag))
 
 	if isSandboxPythonTask(moduleName) {
@@ -1893,7 +1893,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	if d.nots != nil {
 		if d.moduleStmt.Name == tokProtoLibrary {
-			_, included := d.excludeTags[protoModuleTag(instance.Language, d.moduleStmt.Schema, 0)]
+			_, included := d.excludeTags[protoModuleTag(instance.Platform.conf, instance.Language, d.moduleStmt.Schema, 0)]
 
 			if !included {
 				result := &ModuleEmitResult{ModuleStmtName: d.moduleStmt.Name}
@@ -2825,7 +2825,19 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	arNameFn = func(dir string) string { return e.arName(dir, d.unit.ARPrefix, archiveName) }
 
-	if d.cowProtoModule() {
+	// The files of a submodule only the configuration declares are named from its
+	// configuration: the archive as TModuleDef::InitFromConf (devtools/ymake/module_loader.cpp)
+	// names a module, by MODULE_SUFFIX, and the objects by the OBJ_SUF the compile commands
+	// put before .o.
+	if d.confSubmodule {
+		env := Environment{s: &e.frame.ifEnv}
+
+		if suffix := strings.TrimPrefix(env.expand(env.string(envOBJ_SUF)), "."); suffix != "" {
+			d.unit.ObjSuf = internStr(suffix)
+		}
+	}
+
+	if d.cowProtoModule() || d.confSubmodule {
 		arNameFn = func(dir string) string { return e.cowArchiveName(e.arName(dir, d.unit.ARPrefix, archiveName)) }
 	}
 	globalArNameFn = func(dir string) string { return e.globalArName(dir, d.unit.ARPrefix, archiveName) }
@@ -3428,7 +3440,7 @@ func (ctx *GenCtx) instanceVariant(in ModuleInstance) uint16 {
 		pbit = variantPIC
 	}
 
-	pbit |= uint16(in.Alt&1) << 13
+	pbit |= uint16(in.Alt&maxSubmoduleAlt) << 12
 
 	return uint16(in.Path&1)<<15 | uint16(in.Kind)<<8 | uint16(in.Demand)<<variantDemandShift | uint16(in.Language)<<1 | pbit
 }
@@ -3825,7 +3837,7 @@ func declaredInstance(instance ModuleInstance, declaration *ModuleStmt) ModuleIn
 // The configuration of the module the declaration makes for the instance.
 func declaredConfModule(instance ModuleInstance, declaration *ModuleStmt) *confModule {
 	owner := multimoduleOwner(declaration)
-	tag := multimoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
+	tag := instance.Platform.conf.submoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
 
 	if tag == 0 {
 		tag = resolveModuleUnit(declaration.Name, instance.Kind, instance.Language).Tag

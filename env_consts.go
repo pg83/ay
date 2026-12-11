@@ -237,6 +237,7 @@ var (
 	envMODULE_LICENSES_RESTRICTION_EXCEPTIONS = internEnv("MODULE_LICENSES_RESTRICTION_EXCEPTIONS")
 	envMODULE_LICENSES_RESTRICTION_TYPES      = internEnv("MODULE_LICENSES_RESTRICTION_TYPES")
 	envMODULE_PREFIX                          = internEnv("MODULE_PREFIX")
+	envOBJ_SUF                                = internEnv("OBJ_SUF")
 	envMODULE_SUFFIX                          = internEnv("MODULE_SUFFIX")
 	envMODULE_TAG                             = internEnv("MODULE_TAG")
 	envStartTarget                            = internEnv("START_TARGET")

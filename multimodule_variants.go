@@ -100,11 +100,104 @@ func multimoduleOwner(stmt *ModuleStmt) STR {
 }
 
 func multimoduleSub(owner STR, kind ModuleKind, language Language, alt uint8) STR {
+	return shapeSub(multimoduleShapes[owner], kind, language, alt)
+}
+
+// The submodule of the multimodule with the shape, the submodules the configuration adds
+// included (Conf.submoduleShapes).
+func (c *Conf) submoduleSub(owner STR, kind ModuleKind, language Language, alt uint8) STR {
+	return shapeSub(c.submoduleShapes(owner), kind, language, alt)
+}
+
+// The largest alternative ModuleInstance.Alt holds (two bits of the variant, instanceVariant).
+const maxSubmoduleAlt = 3
+
+// A submodule the configuration adds to a multimodule ay knows (multimodule PROTO_LIBRARY
+// {module X: _CPP_PROTO {...}} in a conf file) is a module of the multimodule like any other
+// for ymake (TDirParser, devtools/ymake/makefile_loader.cpp, reads the makefile for every
+// submodule of the multimodule). ay processes a submodule by its module type, so a submodule
+// of the configuration takes the kind and the language of a submodule it knows of the same
+// type -- the same parent, whose configuration TModuleConf::Inherit
+// (devtools/ymake/config/config.cpp) gives both -- as one more alternative of that kind and
+// language, its own configuration on top. A submodule of a type no known submodule has
+// (ROS_COMPONENT_BINARY: PROGRAM in MLAUNCH_COMPONENT, PY2_FBS: PY2_LIBRARY in FBS_LIBRARY)
+// has no shape in ay.
+func (c *Conf) submoduleShapes(owner STR) map[STR]variantShape {
+	known := multimoduleShapes[owner]
+
+	if known == nil {
+		return nil
+	}
+
+	if shapes, ok := c.shapes[owner]; ok {
+		return shapes
+	}
+
+	shapes := known
+
+	for _, tag := range c.submoduleTags(owner) {
+		if _, ok := known[tag]; ok {
+			continue
+		}
+
+		shape, ok := c.derivedSubmoduleShape(owner, tag, known)
+
+		if !ok {
+			continue
+		}
+
+		for _, other := range shapes {
+			if other.kind == shape.kind && other.language == shape.language && other.alt >= shape.alt {
+				shape.alt = other.alt + 1
+			}
+		}
+
+		if shape.alt > maxSubmoduleAlt {
+			continue
+		}
+
+		if len(shapes) == len(known) {
+			shapes = maps.Clone(known)
+		}
+
+		shapes[tag] = shape
+	}
+
+	if c.shapes == nil {
+		c.shapes = map[STR]map[STR]variantShape{}
+	}
+
+	c.shapes[owner] = shapes
+
+	return shapes
+}
+
+func (c *Conf) derivedSubmoduleShape(owner, tag STR, known map[STR]variantShape) (variantShape, bool) {
+	module := c.module(owner, tag.string())
+
+	if module == nil || module.parent == 0 {
+		return variantShape{}, false
+	}
+
+	for _, sibling := range slices.Sorted(maps.Keys(known)) {
+		if other := c.module(owner, sibling.string()); other != nil && other.parent == module.parent {
+			shape := known[sibling]
+
+			shape.alt = 0
+
+			return shape, true
+		}
+	}
+
+	return variantShape{}, false
+}
+
+func shapeSub(shapes map[STR]variantShape, kind ModuleKind, language Language, alt uint8) STR {
 	var sub STR
 
 	best := -1
 
-	for name, shape := range multimoduleShapes[owner] {
+	for name, shape := range shapes {
 		if shape.language != language || shape.alt != alt {
 			continue
 		}
@@ -328,7 +421,7 @@ func (ctx *GenCtx) submoduleTagRules(instance ModuleInstance, owner, tag STR, d 
 		return own
 	}
 
-	shape, ok := multimoduleShapes[owner][first]
+	shape, ok := instance.Platform.conf.submoduleShapes(owner)[first]
 
 	if !ok {
 		return own

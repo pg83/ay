@@ -32,10 +32,10 @@ func genRequestedPeer(ctx *GenCtx, request ModuleInstance) *ModuleEmitResult {
 		peer := request
 
 		peer.Peer, peer.PeerFrom, peer.PeerTags = 0, 0, 0
-		peer.Kind = ModuleKind(entry.resolved >> 8 & 31)
+		peer.Kind = ModuleKind(entry.resolved >> 8 & 15)
 		peer.Language = Language(entry.resolved >> 1 & 15)
 		peer.Demand = ModuleDemand(entry.resolved & variantDemandMask >> variantDemandShift)
-		peer.Alt = uint8(entry.resolved >> 13 & 1)
+		peer.Alt = uint8(entry.resolved >> 12 & maxSubmoduleAlt)
 
 		if entry.resolved&variantPIC != 0 {
 			peer.Platform = peer.Platform.pic()
@@ -207,7 +207,7 @@ func (ctx *GenCtx) selectPeerVariant(peer *ModuleInstance, request ModuleInstanc
 	}
 
 	owner := multimoduleOwner(declaration)
-	shapes := multimoduleShapes[owner]
+	shapes := peer.Platform.conf.submoduleShapes(owner)
 
 	if shapes == nil {
 		return nil, false

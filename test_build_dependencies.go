@@ -109,7 +109,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 			{LangDescProto, true},
 			{LangProtoDescriptions, true},
 		} {
-			excluded, specified := d.excludeTags[protoModuleTag(unit.language, true, 0)]
+			excluded, specified := d.excludeTags[protoModuleTag(instance.Platform.conf, unit.language, true, 0)]
 
 			if excluded || d.onlyTags && !specified || !unit.included && !specified {
 				continue
@@ -171,7 +171,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 		owner := multimoduleOwner(declaration)
 
 		for _, tag := range instance.Platform.conf.submoduleTags(owner) {
-			if shape, ok := multimoduleShapes[owner][tag]; ok && shape.alt != 0 {
+			if shape, ok := instance.Platform.conf.submoduleShapes(owner)[tag]; ok && shape.alt != 0 {
 				peer := instance
 
 				peer.Kind, peer.Language, peer.Alt = shape.kind, shape.language, shape.alt
@@ -192,7 +192,7 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 	selected := instances[:0]
 
 	for _, peer := range instances {
-		tag := multimoduleSub(multimoduleOwner(declaration), peer.Kind, peer.Language, peer.Alt)
+		tag := instance.Platform.conf.submoduleSub(multimoduleOwner(declaration), peer.Kind, peer.Language, peer.Alt)
 
 		if tag == 0 {
 			tag = resolveModuleUnit(name, peer.Kind, peer.Language).Tag
