@@ -2328,6 +2328,21 @@ func (t *confTables) module(name STR, tag string) *confModule {
 	return module
 }
 
+// The tags of the submodules the multimodule declares.
+func (c *Conf) submoduleTags(owner STR) []STR {
+	variants, _ := c.tables.variants.get(owner)
+	suffix := "__from__" + owner.string()
+	tags := make([]STR, 0, len(variants))
+
+	for _, variant := range variants {
+		if tag, ok := strings.CutSuffix(variant.value, suffix); ok {
+			tags = append(tags, internStr(tag))
+		}
+	}
+
+	return tags
+}
+
 // The multimodule declares a submodule of that name.
 func (c *Conf) hasSubmodule(owner STR, sub string) bool {
 	variants, _ := c.tables.variants.get(owner)

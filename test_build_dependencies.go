@@ -163,6 +163,23 @@ func (ctx *GenCtx) selectDependencyInstances(dirID STR) []ModuleInstance {
 		instances = append(instances, instance)
 	}
 
+	// TYMake::AddModulesToStartTargets (devtools/ymake/main.cpp) starts every module of a
+	// DEPENDS directory, one that does DISABLE(START_TARGET) as well. The second submodule of
+	// a kind and a language (CPP_COW_PROTO next to CPP_PROTO, YQL_LIBRARY_CURRENT next to
+	// YQL_LIBRARY_STABLE) has no variant of its own.
+	if name != tokYqlUdf && name != tokYqlUdfContrib {
+		owner := multimoduleOwner(declaration)
+
+		for _, tag := range instance.Platform.conf.submoduleTags(owner) {
+			if shape, ok := multimoduleShapes[owner][tag]; ok && shape.alt != 0 {
+				peer := instance
+
+				peer.Kind, peer.Language, peer.Alt = shape.kind, shape.language, shape.alt
+				instances = append(instances, peer)
+			}
+		}
+	}
+
 	if name == tokYqlUdf || name == tokYqlUdfContrib {
 		for _, current := range []bool{false, true} {
 			peer := instance
