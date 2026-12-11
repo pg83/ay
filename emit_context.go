@@ -19,6 +19,7 @@ type PeerContext struct {
 
 type EmitContext struct {
 	moduleIncludeRoots []VFS
+	cythonTools        map[VFS]*cythonToolBinding
 	compiledSources    []VFS
 	declaredHeaders    []VFS
 	moduleGlobals      []VFS
@@ -863,6 +864,10 @@ func (e *EmitContext) emit() {
 	e.filePending = scrub(e.filePending)
 
 	for _, cc := range e.ccPending {
+		if binding := e.cythonTools[cc.src]; binding != nil {
+			e.bindCythonTool(binding)
+		}
+
 		e.emitCCWith(cc.src, cc.out, cc.inputs, cc.ref)
 	}
 

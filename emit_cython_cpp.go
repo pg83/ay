@@ -23,6 +23,54 @@ type CythonStmtPlan struct {
 	infos     []*GeneratedFileInfo
 }
 
+// The command of a Cython source names its tool by the main output of the tool module
+// configured for the platform of the command, a tool dependency of the module there; ya
+// builds the tool on the host and moves it to that name when the two differ
+// (GetToolMapping, devtools/ya/cpp/graph/graph.cpp). ymake processes the tool module when
+// its walk of the module reaches the command, at the turn of the object of the generated
+// source (TUpdIter, devtools/ymake/add_iter.cpp, over the order of TModuleBuilder::
+// RecursiveAddInputs), so the binding waits for that compile.
+type cythonToolBinding struct {
+	stmt     *CythonStmt
+	node     NodeSpec
+	closures [][]VFS
+	infos    []*GeneratedFileInfo
+	bound    bool
+}
+
+func (e *EmitContext) bindCythonTool(b *cythonToolBinding) {
+	if b.bound {
+		return
+	}
+
+	b.bound = true
+
+	if e.instance.Platform == e.ctx.host || e.instance.Platform == e.ctx.host.picVariant {
+		return
+	}
+
+	produced := func() *ConfProduced {
+		e.foreignCmdTools = true
+
+		defer func() { e.foreignCmdTools = false }()
+
+		return e.renderCython(b.stmt)
+	}()
+
+	na := e.ctx.na
+	node := produced.node
+
+	node.Inputs = na.rootInputList(na.dedupClosure(node.input.tools, b.closures))
+	node.input.text = nil
+	b.node = node
+
+	refs := na.refList(produced.toolRefs...)
+
+	for _, info := range b.infos {
+		info.GeneratorRefs = refs
+	}
+}
+
 func (p *CythonStmtPlan) outputs() []VFS {
 	outs := make([]VFS, len(p.produced.outputs))
 
@@ -133,18 +181,18 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 		parsed = parsed[:len(parsed):len(parsed)]
 
 		buildInputs := na.dedupClosure(nil, closures)
-		node := produced.node
+		binding := &cythonToolBinding{stmt: stmt, node: produced.node, closures: closures}
 
-		node.Inputs = na.rootInputList(na.dedupClosure(node.input.tools, closures))
-		node.input.text = nil
+		binding.node.Inputs = na.rootInputList(na.dedupClosure(binding.node.input.tools, closures))
+		binding.node.input.text = nil
 
-		pending := e.pendingEmit(func() { e.emitReservedNode(node, cyRef) })
+		pending := e.pendingEmit(func() { e.emitReservedNode(binding.node, cyRef) })
 
 		for _, output := range outputs {
 			e.scanner.inheritInducedIncludes(output, nil, sources)
 		}
 
-		e.register(GeneratedFileSpec{
+		info := e.register(GeneratedFileSpec{
 			OutputPath:     main,
 			BuildInputs:    buildInputs,
 			ProducerRef:    cyRef,
@@ -152,6 +200,14 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 			OnUse:          pending,
 		})
+
+		binding.infos = append([]*GeneratedFileInfo{info}, p.infos...)
+
+		if e.cythonTools == nil {
+			e.cythonTools = map[VFS]*cythonToolBinding{}
+		}
+
+		e.cythonTools[main] = binding
 
 		for _, info := range p.infos {
 			rare := info.rareFields()
