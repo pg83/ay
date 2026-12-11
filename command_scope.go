@@ -160,16 +160,29 @@ func (ctx *GenCtx) replayExport() {
 }
 
 func (ctx *GenCtx) visitScoped(sc *ScopedCommand) *CommandScope {
-	if sc.scope == nil && ctx.frameDepth > 0 {
-		frame := ctx.frames[ctx.frameDepth-1]
-
-		if e := &frame.emitCtx; e.frame == frame && e.serial == frame.serial {
+	if sc.scope == nil {
+		if e := ctx.currentEmit(); e != nil {
 			sc.scope = e.commandScope()
 			ctx.logExport(ExportEntry{scoped: sc, step: exportUse})
 		}
 	}
 
 	return sc.scope
+}
+
+// The module being generated: the emit context of the innermost frame, when it is live.
+func (ctx *GenCtx) currentEmit() *EmitContext {
+	if ctx.frameDepth == 0 {
+		return nil
+	}
+
+	frame := ctx.frames[ctx.frameDepth-1]
+
+	if e := &frame.emitCtx; e.frame == frame && e.serial == frame.serial {
+		return e
+	}
+
+	return nil
 }
 
 func (sc *ScopedCommand) claim(scope *CommandScope) {
