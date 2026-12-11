@@ -59,7 +59,22 @@ func includeTarget(s ANY) ANY {
 		return s
 	}
 
-	return pathAny(s.str())
+	t := pathAny(s.str())
+
+	// An include of a known root names its file itself: TModuleResolver::ResolveSingleInclude
+	// (devtools/ymake/module_resolver.cpp) checks NPath::IsKnownRoot, and the path resolver takes
+	// such a name as it is, a file of the source or of the build tree.
+	if t.vfs() == 0 && strHasDollar(t) {
+		if rel, ok := strings.CutPrefix(t.string(), "$S/"); ok {
+			return source(rel).any()
+		}
+
+		if rel, ok := strings.CutPrefix(t.string(), "$B/"); ok {
+			return build(rel).any()
+		}
+	}
+
+	return t
 }
 
 func (d IncludeDirective) quotedLike() bool {

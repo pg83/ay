@@ -142,7 +142,7 @@ var canonFact = newFact("canon", 1, func(_ string, data [][]byte, w *FactWriter)
 	return CanonDoc{valid: r.int() != 0, bad: r.int() != 0, resources: r.texts(r.strs())}
 })
 
-var usrvFact = newFact("usrv-deps", 1, func(rel string, data [][]byte, w *FactWriter) {
+var usrvFact = newFact("usrv-deps", 2, func(rel string, data [][]byte, w *FactWriter) {
 	text := concatChunks(data)
 
 	if !json.Valid(text) || text[jsonSkipSpace(text, 0)] != '{' {
