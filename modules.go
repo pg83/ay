@@ -3373,6 +3373,15 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(modulePath), Error: "Wildcards in [[imp]]" + stmtMacroName(v) + "[[rst]] are not allowed"})
 			}
 
+			// The macro passes the files it finds to RESOURCE_FILES from its body (_ARF_HELPER,
+			// build/ymake.core.conf), and the module adds a call from the body of a statement as a
+			// statement of its own (TModuleDef::ProcessModuleMacroCalls ->
+			// TModuleDef::AddStatement, devtools/ymake/module_loader.h), which drops the macros
+			// the module ignores, such as RESOURCE_FILES of PY3_BIN (build/conf/python.conf).
+			if dropsMacro(d, modulePath, kwRESOURCE_FILES, onWarn) {
+				break
+			}
+
 			if isGoModuleType(d.unit.Type) {
 				entries := expandAllResourceFiles(d, nil, fs, modulePath, env, v)
 
