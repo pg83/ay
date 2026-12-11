@@ -20,17 +20,25 @@ func (b *javaNodeBuilder) emitModule(jm *JavaModule) {
 			add(peer.res)
 		}
 
+		// The dependencies a peer brings along reach the module through a jar of the closure
+		// only when that jar passes its peers on: TJSONVisitor::PrepareLeaving
+		// (devtools/ymake/json_visitor.cpp) adds the included dependencies of a peer to those
+		// of its parent module only under IsDirectPeerdirDep && PassPeers. A foreign entry of
+		// the closure is an unmanageable peer of the module or of a jar of the closure
+		// (javaManagedOf), so these loops decide what it brings.
 		for entry := range b.ctx.javaManagedPeersClosure(jm) {
 			if entry.java != nil {
+				passes := entry.java.passPeers
+
 				entry.java.eachUnmanageable(func(peer javaForeignPeer) {
 					if output := moduleOutputPath(peer.res); output != 0 {
 						b.modulePeers = append(b.modulePeers, output)
 					}
 
-					add(peer.res)
+					if passes {
+						add(peer.res)
+					}
 				})
-			} else {
-				add(entry.foreign)
 			}
 		}
 	}

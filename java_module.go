@@ -544,8 +544,11 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 	jm.target = build(dir, "/", jm.data.prefix, jm.name, unit.suffix)
 
-	if jm.data.uberjar {
-		jm.passPeers = false
+	// TModule::FinalizeConfig (devtools/ymake/module_state.cpp): a module passes its peers on
+	// as PASS_PEERS says, and a Bundle, which a jar is (.NODE_TYPE of _JAR_BASE,
+	// build/conf/java.conf), does when the variable is not set.
+	if jm.data.env.hasBindingID(envPassPeers) {
+		jm.passPeers = jm.data.env.bool(envPassPeers)
 	}
 
 	result := &ModuleEmitResult{ModuleStmtName: moduleName, java: jm}

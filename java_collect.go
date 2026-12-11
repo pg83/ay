@@ -819,7 +819,9 @@ func applyJavaMacro(ctx *GenCtx, jm *JavaModule, d *JavaData, name STR, args []s
 		d.jvmArgs = append(d.jvmArgs, "--enable-preview")
 		d.enablePreview = true
 	case kwUBERJAR:
+		// UBERJAR of build/conf/java.conf also does DISABLE(PASS_PEERS).
 		d.uberjar = true
+		env.setString(envPassPeers, "no")
 	case kwUBERJAR_HIDING_PREFIX:
 		env.setString(envUberjarPrefixFlag, "--shade-prefix "+arg0)
 	case kwUBERJAR_HIDE_EXCLUDE_PATTERN:
