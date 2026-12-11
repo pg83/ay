@@ -751,11 +751,19 @@ func (e *EmitContext) collectsScriptOutputs() bool {
 	return e.d.docs != nil || isUnionModule(e.d.moduleStmt.Name) || e.d.moduleStmt.Name == tokPackageFinal || e.d.moduleStmt.Name == tokCiGroup || e.d.moduleStmt.Name == tokGenLibrary
 }
 
+// The outputs a command of the module adds to the outputs of the module (add_to_outs). The
+// module node also depends on the node that produces them, which renders the main output of
+// that node among its inputs: TJSONVisitor::PrepareLeaving (devtools/ymake/json_visitor.cpp)
+// adds the out-together dependency of an extra output to the NodeDeps of the module, and
+// TJSONRenderer::FillRegularInputs (devtools/ymake/export_json.cpp) renders every NodeDep as
+// an input.
 func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {
 	for _, meta := range e.metas {
 		if src := meta.Source.vfs(); src != 0 && src.isBuild() {
 			if info := e.codegen.lookup(src); info != nil && info.OwnerModule == e.instance.Path && len(info.moduleOutputs()) > 0 {
 				node.Outputs = append(node.Outputs, info.moduleOutputs()...)
+				node.Inputs = append(node.Inputs[:len(node.Inputs):len(node.Inputs)], e.ctx.na.vfsList(src))
+				node.DepRefs = append(node.DepRefs[:len(node.DepRefs):len(node.DepRefs)], info.ProducerRef)
 			}
 		}
 	}
