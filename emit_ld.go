@@ -8,16 +8,9 @@ import (
 )
 
 var (
-	yqlUdfProbeKV      = KV{P: pkUD, PC: pcLightBlue, ShowOut: true}
-	ldVcsInfoPath      = ldVcsInfoVFS.string()
-	ldSvnInterfacePath = ldSvnInterfaceVFS.string()
-	ldLinkExePath      = ldLinkExeVFS.string()
-	ldFsToolsPath      = ldFsToolsVFS.string()
-	vcsJSONBase64      = base64.StdEncoding.EncodeToString([]byte(vcsJSONContent))
-	ldKV               = KV{P: pkLD, PC: pcLightBlue, ShowOut: true}
-	ldTestKV           = KV{P: pkLD, PC: pcLightBlue, ShowOut: true, LDTestNode: true}
-	ldKV2              = KV{P: pkCP, PC: pcYellow, ShowOut: true}
-	vcsRequirements    = Requirements{CPU: 1, Network: nwRestricted, RAM: 16}
+	vcsJSONBase64   = base64.StdEncoding.EncodeToString([]byte(vcsJSONContent))
+	ldKV2           = KV{P: pkCP, PC: pcYellow, ShowOut: true}
+	vcsRequirements = Requirements{CPU: 1, Network: nwRestricted, RAM: 16}
 )
 
 var ldScriptInputs = []VFS{
@@ -76,9 +69,7 @@ func (e *EmitContext) emitLD(
 	objcopyPaths []VFS,
 	sbomRefs []NodeRef,
 	sbomPaths []VFS,
-	moduleCFlags []ANY,
 	peerCFlagsGlobal []ANY,
-	moduleScopeCFlags []ANY,
 	peerLDValue CompilerFlagValue,
 	ownLDValue CompilerFlagValue,
 	peerRPathFlagsGlobal []ANY,
@@ -86,15 +77,7 @@ func (e *EmitContext) emitLD(
 	linkExcludeLibraries []ANY,
 	exportsScript VFS,
 	linkerScripts []VFS,
-	noExportDynSymbols bool,
-	noCompilerWarnings bool,
-	noOptimize bool,
-	wantsStrip bool,
-	useArcadiaLibm bool,
-	wantsSplitDwarf bool,
 	programModuleTag STR,
-	sbomLang STR,
-	tc ModuleToolchain,
 	hostP *Platform,
 	scripts ScriptDeps,
 	emit *StreamingEmitter,
@@ -137,75 +120,53 @@ func (e *EmitContext) emitLD(
 	}
 
 	binaryDir := instance.Path.relString()
-	binPrefix := binaryDir + "/"
-	outputVFS := build(binPrefix, binaryName)
-	linkDir := path.Dir(outputVFS.relString())
-	vcsCVFS := build(linkDir, "/__vcs_version__.c")
-	vcsOVFS := build(linkDir, "/__vcs_version__.c", e.d.unit.objectSuffix(instance.Platform))
-	cmd0 := composeLDCmdVcsInfo(na, tc, vcsCVFS)
-
-	var vcsResources []STR
-
-	commandEnv := Environment{s: &e.frame.ifEnv, resourceUses: &vcsResources}
-	cmd1 := composeLDCmdVcsCompile(na, instance.Platform, tc, vcsCVFS, vcsOVFS, compilerCommandFlags(moduleCFlags, commandEnv).Args, concat(peerCFlagsGlobal, e.d.cc.OwnCFlagsGlobal), moduleScopeCFlags, compilerCommandFlags(concat(e.d.cc.COnlyFlags, e.d.cc.PeerCOnlyFlagsGlobal, e.d.cc.OwnCOnlyFlagsGlobal), commandEnv).Args, commandEnv, noCompilerWarnings, e.d.flags.NoWShadow, noOptimize)
+	outputVFS := build(binaryDir, "/", binaryName)
 	moduleEnv := Environment{s: &e.frame.ifEnv}
-	wholeArchivePeers := internAnys(strings.Fields(moduleEnv.expandVariable(moduleEnv.string(envWholeArchivePeersValue))))
-	cmd2 := composeLDCmdLinkExe(na, instance.Platform, tc, outputVFS, vcsOVFS, ccPaths, peerLinkCmdPaths, pluginPaths, pluginInputPaths, globalPaths, wholeArchivePeers, wholeArchivePaths[peerWholeArchiveCount:], wholeArchiveCmdPaths, objcopyPaths, peerLDFlagsGlobal, ownLDFlags, localLDValue.Args, objAddLibsGlobal, linkExcludeLibraries, exportsScript, cmdScripts, noExportDynSymbols, wantsStrip, useArcadiaLibm, e.d.useDynamicCuda, dyn)
-	splitDwarfCmds := composeLDSplitDwarfCmds(na, tc, outputVFS, wantsSplitDwarf)
-	envVcsOnly := envVarsVCS
 	envFull := hostP.toolEnv()
-	sbomEmbed := len(sbomPaths) > 0
-	sbomJSON := build(binPrefix, "__sbomdata.json")
 	emitCopy := moduleEnv.bool(envSoOutputs) || dyn == nil && (instance.Platform.Flags[envOPENSOURCE] == strYes || len(dynamicPaths) > 0)
 
-	var cmdLinkSbom, cmd3, cmdObjcopy []ANY
+	// The global variables of the module are its own values and those of its peers
+	// (TGlobalVarsCollector, devtools/ymake/global_vars_collector.cpp), SRCS_GLOBAL the
+	// global sources and the global objects of the peers (TModuleRestorer::MineGlobVars,
+	// devtools/ymake/module_restorer.cpp).
+	var sdcMetas []VFS
 
-	if sbomEmbed {
-		cmdLinkSbom = composeLDCmdLinkSbom(na, tc, sbomLang, instance.Path.rel(), sbomJSON, sbomPaths)
-		cmdObjcopy = composeLDCmdSbomObjcopy(na, tc, sbomJSON, outputVFS)
+	for _, input := range e.globalSources {
+		if strings.HasSuffix(input.relString(), ".sdcmeta") && !e.ownSdcGlobal(input) {
+			sdcMetas = append(sdcMetas, input)
+		}
 	}
 
-	if emitCopy {
-		cmd3 = composeLDCmdLinkOrCopy(na, tc, binaryDir, dynamicPaths...)
+	wholeArchiveLibs := make([]ANY, 0, len(wholeArchiveCmdPaths)+len(wholeArchivePaths)-peerWholeArchiveCount)
+
+	for _, p := range wholeArchiveCmdPaths {
+		wholeArchiveLibs = append(wholeArchiveLibs, p.rel().any())
 	}
 
-	cmdCap := 5 + len(splitDwarfCmds)
-
-	if dyn != nil && dyn.probe != 0 {
-		cmdCap++
+	for _, p := range wholeArchivePaths[peerWholeArchiveCount:] {
+		wholeArchiveLibs = append(wholeArchiveLibs, p.rel().any())
 	}
 
-	cmds := na.cmds.alloc(cmdCap)[:0]
-
-	cmds = append(cmds, Cmd{CmdArgs: na.chunkList(cmd0), Env: envVcsOnly}, Cmd{CmdArgs: na.chunkList(cmd1), Env: envFull, Resources: resourceKeyUnion(vcsResources, peerCompilerResourceKeys(e.d.cc.CFlagValues, len(e.d.cFlagsGlobal) > 0), peerCompilerResourceKeys(e.d.cc.COnlyFlagValues, len(e.d.cOnlyFlagsGlobal) > 0))})
-
-	if sbomEmbed {
-		cmds = append(cmds, Cmd{CmdArgs: na.chunkList(cmdLinkSbom), Cwd: bldRootDirVFS.cwd(), Env: envVcsOnly})
+	linkDir := path.Dir(outputVFS.relString())
+	locals := []confMacroBinding{
+		{name: strTARGET, values: na.anyList(outputVFS.any()), bound: true},
+		{name: strAutoInput, values: vfsAnys(na, ccPaths), bound: true},
+		{name: strPeers, values: vfsAnys(na, peerLinkCmdPaths), bound: true},
+		{name: strSrcsGlobal, values: vfsAnys(na, concat(globalPaths, objcopyPaths, pluginPaths, pluginInputPaths, cmdScripts, sdcMetas, sbomPaths)), bound: true},
+		{name: strLdflagsGlobal, values: concat(peerLDFlagsGlobal, ownLDFlags), bound: true, resources: resourceKeyUnion(peerLDValue.Resources, ownLDValue.Resources)},
+		{name: strObjaddeLibGlobal, values: appendArgGroupStr(nil, objAddLibsGlobal), bound: true},
+		{name: strWholeArchiveLibsValueGlobal, values: wholeArchiveLibs, bound: true},
+		{name: strLinkExcludeLibrariesGlobal, values: linkExcludeLibraries, bound: true},
+		{name: strRpathGlobal, values: peerRPathFlagsGlobal, bound: true},
+		{name: strUserCflagsGlobal, values: concat(peerCFlagsGlobal, e.d.cc.OwnCFlagsGlobal), bound: true, resources: peerCompilerResourceKeys(e.d.cc.CFlagValues, len(e.d.cFlagsGlobal) > 0)},
+		{name: strUserConlyflagsGlobal, values: concat(e.d.cc.PeerCOnlyFlagsGlobal, e.d.cc.OwnCOnlyFlagsGlobal), bound: true, resources: peerCompilerResourceKeys(e.d.cc.COnlyFlagValues, len(e.d.cOnlyFlagsGlobal) > 0)},
+		// The command of a module runs in the directory of its target: TMakeModuleState
+		// (devtools/ymake/mkcmd.cpp) takes CURDIR and BINDIR from the parent of the module.
+		{name: strBINDIR, values: na.anyList(build(linkDir).any()), bound: true},
+		{name: strCURDIR, values: na.anyList(source(linkDir).any()), bound: true},
 	}
 
-	cmds = append(cmds, Cmd{CmdArgs: na.chunkList(cmd2), Cwd: bldRootDirVFS.cwd(), Env: envFull, Resources: resourceKeyUnion(peerLDValue.Resources, ownLDValue.Resources, localLDValue.Resources)})
-
-	if emitCopy {
-		cmds = append(cmds, Cmd{CmdArgs: na.chunkList(cmd3), Env: envVcsOnly})
-	}
-
-	for i := range splitDwarfCmds {
-		splitDwarfCmds[i].Env = envVcsOnly
-	}
-
-	cmds = append(cmds, splitDwarfCmds...)
-
-	if sbomEmbed {
-		cmds = append(cmds, Cmd{CmdArgs: na.chunkList(cmdObjcopy), Env: envVcsOnly})
-	}
-
-	if dyn != nil && dyn.probe != 0 {
-		cmds = append(cmds, Cmd{CmdArgs: na.chunkList(na.anyList(dyn.probe.any(), outputVFS.any())), Env: envVcsOnly})
-	}
-
-	na.cmds.commit(len(cmds))
-
-	cmds = cmds[:len(cmds):len(cmds)]
+	link := e.renderLinkCommand(outputVFS, linkDir, locals)
 
 	inputTail := na.vfs.alloc(2 + len(linkerScripts) + len(localLDValue.Inputs))[:0]
 
@@ -248,6 +209,13 @@ func (e *EmitContext) emitLD(
 	}
 
 	inputs := composeLDInputs(na, ccPaths, peerLibPaths, concat(pluginPaths, pluginInputPaths), globalPaths, wholeArchivePaths, dynamicPaths, objcopyPaths, scripts, emitCopy, na.rootInputList(inputTail, extraChunks[:nExtra]...)...)
+
+	// The merge of the .sdcmeta of the module (_SDC_META_CMD of
+	// build/internal/conf/project_specific/sdc/sdc.conf) reads them.
+	if len(sdcMetas) > 0 || e.d.setVars.get(strUSE_SDC_META) == strYes {
+		inputs = append(append(InputChunks(nil), inputs...), na.vfsList(buildInternalScriptsMergeSdcmetaPy), sdcMetas)
+	}
+
 	ccBuildRefs := na.objectBuildRefs(ccRefs, ccPaths)
 	objcopyBuildRefs := na.objectBuildRefs(objcopyRefs, objcopyPaths)
 	deps := na.noderefs.alloc(len(ccBuildRefs) + len(globalRefs) + len(pluginInputPaths) + len(peerLDRefs) + len(dynamicRefs) + len(objcopyBuildRefs) + len(sbomRefs) + 1)[:0]
@@ -270,42 +238,14 @@ func (e *EmitContext) emitLD(
 
 	deps = deps[:len(deps):len(deps)]
 
-	outputs := na.vfs.alloc(3 + len(dynamicPaths))[:0]
-
-	outputs = append(outputs, outputVFS)
-
-	if dyn != nil && dyn.alias != 0 {
-		outputs = append(outputs, dyn.alias)
-	}
-
-	for _, p := range dynamicPaths {
-		outputs = append(outputs, build(binaryDir, "/", baseName(p.relString())))
-	}
-
-	if wantsSplitDwarf {
-		outputs = append(outputs, build(binPrefix, binaryName, ".debug"))
-	}
-
-	na.vfs.commit(len(outputs))
-
-	outputs = outputs[:len(outputs):len(outputs)]
-
-	kv := &ldKV
-
-	if e.d.unit.TestLD {
-		kv = &ldTestKV
-	}
-
-	if dyn != nil && dyn.probe != 0 {
-		kv = &yqlUdfProbeKV
-	}
-
 	n := NodeSpec{Node: Node{Platform: instance.Platform,
-		Cmds: cmds,
-		Env:  envFull, Inputs: inputs, Outputs: outputs,
-		KV:        kv,
-		DepRefs:   deps,
-		Resources: instance.Platform.UsesLinkResources}, input: InputSpec{link: true, transitive: e.transitivePeerOutputs(peerLibPaths)},
+		Cmds: link.cmds,
+		Env:  envFull, Inputs: inputs, Outputs: link.outputs,
+		KV:           link.kv,
+		Extra:        link.extra,
+		Requirements: link.requirements,
+		DepRefs:      deps,
+		Resources:    instance.Platform.UsesLinkResources}, input: InputSpec{link: true, transitive: e.transitivePeerOutputs(peerLibPaths)},
 	}
 
 	if dyn != nil {
@@ -323,9 +263,96 @@ func (e *EmitContext) emitLD(
 		n.ForeignDepRefs = foreign[:len(foreign):len(foreign)]
 	}
 
-	e.appendSdcMeta(&n, binaryName)
+	if len(sdcMetas) > 0 || e.d.setVars.get(strUSE_SDC_META) == strYes {
+		e.resolveNodeCodegenDeps(&n)
+	}
 
 	return e.emitModuleNode(n, true)
+}
+
+type renderedLink struct {
+	cmds         []Cmd
+	outputs      []VFS
+	kv           *KV
+	extra        *NodeExtra
+	requirements *Requirements
+}
+
+// The link of a program or a dynamic library is the command of its module (.CMD, compiled
+// by TModuleBuilder::AddLinkDep, devtools/ymake/module_builder.cpp): the command engine
+// renders it with the inputs and the global variables of the module bound. The target is
+// the main output, the outputs the command names follow it.
+func (e *EmitContext) renderLinkCommand(target VFS, dir string, locals []confMacroBinding) renderedLink {
+	ctx, d := e.ctx, e.d
+	na := ctx.na
+	text := e.instance.Platform.conf.moduleCommand(d.confModule)
+
+	if text == "" {
+		throwFmt("gen: %s: module %s has no command for its link", e.instance.Path.relString(), d.moduleStmt.Name.string())
+	}
+
+	ev := ctx.takeCmdEval()
+	arena := ev.bindings
+
+	defer func() {
+		ev.bindings = arena
+		ev.locals, ev.auto = nil, false
+
+		ctx.cmdEvals = append(ctx.cmdEvals, ev)
+	}()
+
+	ev.start(ctx, e, d.moduleStmt.Name.str())
+
+	ev.auto = true
+	ev.locals = locals
+	ev.buildDir, ev.inputDir = dir, dir
+
+	ev.renderModuleCommand(e, internStr(text))
+
+	outputs := na.vfs.alloc(len(ev.outputs) + len(ev.lateOuts) + 1)[:0]
+	outputs = append(outputs, target)
+
+	for _, output := range ev.outputs {
+		if !slices.Contains(outputs, output.path) {
+			outputs = append(outputs, output.path)
+		}
+	}
+
+	for _, output := range ev.lateOuts {
+		if !slices.Contains(outputs, output) {
+			outputs = append(outputs, output)
+		}
+	}
+
+	na.vfs.commit(len(outputs))
+
+	link := renderedLink{cmds: na.cmdList(ev.cmds...), outputs: outputs[:len(outputs):len(outputs)], kv: ctx.sharedKV(ev.kv), requirements: ev.requirements()}
+
+	if len(ev.kvExts) > 0 {
+		link.extra = nodeExtraKVExts(append([]KVExt(nil), ev.kvExts...))
+	}
+
+	if len(ev.uris) > 0 {
+		if link.extra == nil {
+			link.extra = &NodeExtra{}
+		}
+
+		link.extra.ResourceURIs = append([]STR(nil), ev.uris...)
+	}
+
+	return link
+}
+
+func vfsAnys(na *NodeArenas, paths []VFS) []ANY {
+	out := na.anys.alloc(len(paths))[:0]
+
+	for _, p := range paths {
+		out = append(out, p.any())
+	}
+
+	na.anys.commit(len(out))
+
+	return out[:len(out):len(out)]
 }
 
 func splitGlobalObjects(na *NodeArenas, globalRefs []NodeRef, globalPaths []VFS, ownRefs []NodeRef, ownPaths []VFS) ([]NodeRef, []VFS, []NodeRef, []VFS) {
@@ -428,10 +455,6 @@ func composeLDCmdVcsInfo(na *NodeArenas, tc ModuleToolchain, vcsC VFS) []ANY {
 	)
 }
 
-func composeLDCmdVcsCompile(na *NodeArenas, p *Platform, tc ModuleToolchain, vcsC, vcsO VFS, moduleCFlags, peerCFlagsGlobal, moduleScopeCFlags, cOnlyFlags []ANY, env Environment, noCompilerWarnings, noWShadow, noOptimize bool) []ANY {
-	return composeLDCmdVcsCompileForced(na, p, tc, vcsC, vcsO, moduleCFlags, peerCFlagsGlobal, moduleScopeCFlags, cOnlyFlags, env, noCompilerWarnings, noWShadow, noOptimize, false)
-}
-
 func composeLDCmdVcsCompileForced(na *NodeArenas, p *Platform, tc ModuleToolchain, vcsC, vcsO VFS, moduleCFlags, peerCFlagsGlobal, moduleScopeCFlags, cOnlyFlags []ANY, env Environment, noCompilerWarnings, noWShadow, noOptimize, forceConsistentDebug bool) []ANY {
 	bundle := compileFlagBundleFor(p)
 	extraCFlags := compilerExtraCFlags(env)
@@ -475,139 +498,6 @@ func composeLDCmdVcsCompileForced(na *NodeArenas, p *Platform, tc ModuleToolchai
 	return cmdArgs[:len(cmdArgs):len(cmdArgs)]
 }
 
-func composeLDCmdLinkExe(na *NodeArenas, p *Platform, tc ModuleToolchain, output, vcsO VFS, ccPaths []VFS, peerLinkCmdPaths, pluginPaths, pluginInputPaths, globalPaths []VFS, wholeArchivePeers []ANY, wholeArchivePaths, wholeArchiveCmdPaths []VFS, objcopyPaths []VFS, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal, linkExcludeLibraries []ANY, exportsScript VFS, linkerScripts []VFS, noExportDynSymbols, wantsStrip, useArcadiaLibm, useDynamicCuda bool, dyn *DynLibLink) []ANY {
-	argCap := 2 + 6 + 1 + 2 + 1 + 1 + 3 + 1 + 2 + 2 + 3 + 16 + 1 + 7 + len(ccPaths) + len(peerLinkCmdPaths) + len(globalPaths) + len(objcopyPaths) + len(peerLDFlagsGlobal) + len(ownLDFlags) + len(localLDFlags) + len(objAddLibsGlobal)
-
-	argCap += 2 + len(pluginPaths) + 2 + len(pluginInputPaths) + 2*len(wholeArchivePeers) + 2*len(wholeArchiveCmdPaths) + 2*len(wholeArchivePaths) + 2*len(linkExcludeLibraries)
-	argCap += p.Linker.ArgCount
-
-	cmdArgs := na.anys.alloc(argCap)[:0]
-
-	if dyn != nil {
-		cmdArgs = append(cmdArgs, tc.Python3, ldLinkDynLibVFS.any(), argTarget.any(), output.any())
-	} else {
-		cmdArgs = append(cmdArgs, tc.Python3, ldLinkExeVFS.any())
-	}
-
-	cmdArgs = append(cmdArgs, argStartPlugins.any())
-
-	for _, p := range pluginPaths {
-		cmdArgs = append(cmdArgs, p.any())
-	}
-
-	cmdArgs = append(cmdArgs, argEndPlugins.any(), argStartPluginInputs.any())
-
-	for _, p := range pluginInputPaths {
-		cmdArgs = append(cmdArgs, p.any())
-	}
-
-	cmdArgs = append(cmdArgs, argEndPluginInputs.any())
-
-	if dyn == nil {
-		cmdArgs = append(cmdArgs, argClangVer.any(), internStr(p.ClangVer).any())
-		cmdArgs = append(cmdArgs, p.Linker.Roots...)
-	}
-
-	for _, peer := range wholeArchivePeers {
-		cmdArgs = append(cmdArgs, argWholeArchivePeers.any(), peer)
-	}
-
-	for _, p := range wholeArchiveCmdPaths {
-		cmdArgs = append(cmdArgs, argWholeArchiveLibs.any(), p.rel().any())
-	}
-
-	for _, p := range wholeArchivePaths {
-		cmdArgs = append(cmdArgs, argWholeArchiveLibs.any(), p.rel().any())
-	}
-
-	if dyn != nil {
-		cmdArgs = append(cmdArgs, p.Linker.Roots...)
-	}
-
-	cmdArgs = append(cmdArgs, argArchLinux.any())
-
-	if dyn != nil && dyn.alias != 0 {
-		cmdArgs = append(cmdArgs, argSoname.any(), dyn.alias.any())
-	}
-
-	if useDynamicCuda {
-		cmdArgs = append(cmdArgs, strDynamicCuda.any())
-	} else if dyn == nil || dyn.alias == 0 {
-		cmdArgs = append(cmdArgs, argObjcopyExe.any(), tc.Objcopy.any())
-	}
-
-	if dyn != nil && dyn.fixElf != 0 {
-		cmdArgs = append(cmdArgs, argFixElf.any(), dyn.fixElf.any())
-	}
-
-	for _, lib := range linkExcludeLibraries {
-		cmdArgs = append(cmdArgs, strExcludeLibs.any(), lib)
-	}
-
-	cmdArgs = append(cmdArgs, tc.CXX.any())
-	cmdArgs = appendLinkerGlobals(cmdArgs, p.Linker, globalPaths, objcopyPaths)
-	cmdArgs = append(cmdArgs, vcsO.any())
-
-	for _, cp := range ccPaths {
-		cmdArgs = append(cmdArgs, cp.any())
-	}
-
-	cmdArgs = append(cmdArgs, argDashO.any(), output.any())
-
-	if dyn != nil {
-		cmdArgs = append(cmdArgs, p.Linker.Shared...)
-		cmdArgs = appendLinkerTemplate(cmdArgs, p.Linker.Soname, "$_SONAME", dyn.soname)
-	}
-
-	bundle := compileFlagBundleFor(p)
-
-	cmdArgs = appendAnyLists(cmdArgs, p.TargetArgs, bundle.ArchArgs)
-	cmdArgs = append(cmdArgs, p.SysrootArgs...)
-	cmdArgs = appendAnyLists(cmdArgs, p.Linker.BeforePeers, p.Linker.StartGroup)
-
-	for _, p := range peerLinkCmdPaths {
-		cmdArgs = append(cmdArgs, p.rel().any())
-	}
-
-	cmdArgs = appendAnyLists(cmdArgs, p.Linker.EndGroup, p.Linker.AfterPeers)
-	cmdArgs = append(cmdArgs, composeProgramLinkTrailer(p, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal, exportsScript, linkerScripts, noExportDynSymbols, wantsStrip, useArcadiaLibm)...)
-	na.anys.commit(len(cmdArgs))
-
-	return cmdArgs[:len(cmdArgs):len(cmdArgs)]
-}
-
-func composeProgramLinkTrailer(p *Platform, peerLDFlagsGlobal, ownLDFlags, localLDFlags, objAddLibsGlobal []ANY, exportsScript VFS, linkerScripts []VFS, noExportDynSymbols, wantsStrip, useArcadiaLibm bool) []ANY {
-	var trailer []ANY
-
-	if !noExportDynSymbols {
-		exports := ""
-
-		if exportsScript != 0 {
-			exports = exportsScript.string()
-		}
-
-		trailer = appendLinkerTemplate(trailer, p.Linker.Exports, "${input:EXPORTS_FILE}", exports)
-	}
-
-	trailer = appendLinkerScripts(trailer, p.Linker.Script, linkerScripts)
-	trailer = append(trailer, localLDFlags...)
-	trailer = appendAnyLists(trailer, peerLDFlagsGlobal, ownLDFlags)
-	trailer = appendArgGroupStr(trailer, objAddLibsGlobal)
-	trailer = appendAnyLists(trailer, p.Linker.Intercept, p.Linker.SystemLibs)
-
-	if !useArcadiaLibm {
-		trailer = append(trailer, argDashLm.any())
-	}
-
-	if wantsStrip {
-		trailer = append(trailer, p.Linker.Strip...)
-	}
-
-	trailer = appendAnyLists(trailer, p.Linker.DCE, p.Linker.ICF, p.Linker.NoPie)
-
-	return trailer
-}
-
 func composeLDCmdLinkSbom(na *NodeArenas, tc ModuleToolchain, lang, moddir STR, sbomJSON VFS, sbomPaths []VFS) []ANY {
 	cmd := na.anys.alloc(10 + len(sbomPaths))[:0]
 
@@ -636,36 +526,6 @@ func composeLDCmdSbomObjcopy(na *NodeArenas, tc ModuleToolchain, sbomJSON, targe
 		internV(".rosbomdata=", sbomJSON.prefix(), sbomJSON.relString()).any(),
 		target.any(),
 	)
-}
-
-func composeLDCmdLinkOrCopy(na *NodeArenas, tc ModuleToolchain, modulePath string, dynamicPaths ...VFS) []ANY {
-	cmd := na.anys.alloc(5 + len(dynamicPaths))[:0]
-
-	cmd = append(cmd,
-		tc.Python3,
-		ldFsToolsVFS.any(),
-		argLinkOrCopyToDir.any(),
-		argNoCheck.any(),
-	)
-
-	for _, p := range dynamicPaths {
-		cmd = append(cmd, p.any())
-	}
-
-	cmd = append(cmd, (build(modulePath)).any())
-	na.anys.commit(len(cmd))
-
-	return cmd[:len(cmd):len(cmd)]
-}
-
-func composeLDSplitDwarfCmds(na *NodeArenas, tc ModuleToolchain, output VFS, enabled bool) []Cmd {
-	if !enabled {
-		return nil
-	}
-
-	debug := internV(output.relString(), ".debug").build()
-
-	return na.cmdList(Cmd{CmdArgs: na.chunkList(na.anyList(tc.Objcopy.any(), argOnlyKeepDebug.any(), output.any(), debug.any()))}, Cmd{CmdArgs: na.chunkList(na.anyList(tc.Strip.any(), argStripDebug.any(), output.any()))}, Cmd{CmdArgs: na.chunkList(na.anyList(tc.Objcopy.any(), argRemoveSectionGnuDebuglink.any(), argAddGnuDebuglink.any(), debug.any(), output.any()))})
 }
 
 func composeLDInputs(na *NodeArenas, ccPaths []VFS, peerLibPaths []VFS, pluginPaths []VFS, globalPaths []VFS, wholeArchivePaths []VFS, dynamicPaths []VFS, objcopyPaths []VFS, scripts ScriptDeps, emitCopy bool, extra ...[]VFS) InputChunks {

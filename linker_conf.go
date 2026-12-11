@@ -25,12 +25,11 @@ type LinkerConf struct {
 	*ConfFile
 }
 
+// The system libraries of the platform, which the external link of a go program takes
+// (C_SYSTEM_LIBRARIES of build/conf/linkers/ld.conf); the link of a C++ module renders the
+// command of the module.
 type LinkerFlags struct {
-	StartGroup, EndGroup, BeforePeers, AfterPeers []ANY
-	Globals, Roots, Shared, Soname, Exports       []ANY
-	Script                                        []ANY
-	SystemLibs, Intercept, Strip, DCE, ICF, NoPie []ANY
-	ArgCount                                      int
+	SystemLibs []ANY
 }
 
 func readLinkerConf(pm *IncludeParserManager) *LinkerConf {
@@ -52,9 +51,6 @@ func (c *LinkerConf) flags(p *Platform) LinkerFlags {
 		env.setString(envLinkerId, env.string(envDefaultLinkerId))
 	}
 
-	env.setString(envExportsFile, "${input:EXPORTS_FILE}")
-	env.setString(envSoname, "$_SONAME")
-
 	c.activeStatements(env, func(key ENV) bool { return linkerConfNameSet[key] }, func(a ConfStmt) {
 		value := a.value
 
@@ -73,101 +69,14 @@ func (c *LinkerConf) flags(p *Platform) LinkerFlags {
 		}
 	}
 
-	var result LinkerFlags
+	value := expandStmtToken(env.string(internEnv("C_SYSTEM_LIBRARIES")), env)
 
-	read := func(name string) []ANY {
-		value := expandStmtToken(env.string(internEnv(name)), env)
+	value = strings.ReplaceAll(value, "$(BUILD_ROOT)", "$(B)")
+	value = strings.ReplaceAll(value, "$(SOURCE_ROOT)", "$(S)")
 
-		value = strings.ReplaceAll(value, "$(BUILD_ROOT)", "$(B)")
-		value = strings.ReplaceAll(value, "$(SOURCE_ROOT)", "$(S)")
-
-		args := shellWordANYs(value)
-
-		result.ArgCount += len(args)
-
-		return args
-	}
-
-	result.StartGroup = read("_START_GROUP")
-	result.EndGroup = read("_END_GROUP")
-	result.BeforePeers = read("BEFORE_PEERS")
-	result.AfterPeers = read("AFTER_PEERS")
-	result.Globals = read("_LD_SRCS_GLOBALS")
-	result.Roots = read("_ROOT_FLAGS")
-	result.Shared = read("_SHARED_FLAG")
-	result.Soname = read("_SONAME_FLAG")
-	result.Exports = read("EXPORTS_VALUE")
-	result.Script = read("LINKER_SCRIPT_VALUE")
-	result.SystemLibs = read("C_SYSTEM_LIBRARIES")
-	result.Intercept = read("C_SYSTEM_LIBRARIES_INTERCEPT")
-	result.Strip = read("LD_STRIP_FLAG")
-	result.NoPie = read("_LD_NO_PIE_FLAG")
-
-	if !env.bool(envNoLinkerDce) {
-		result.DCE = read("LD_DCE_FLAG")
-	}
-
-	if env.bool(envBtMinsizerel) || env.bool(envLinkerIcf) {
-		result.ICF = read("LD_ICF_FLAG")
-	}
-
-	return result
-}
-
-func appendLinkerGlobals(args []ANY, flags LinkerFlags, archives, objects []VFS) []ANY {
-	for _, arg := range flags.Globals {
-		var paths []VFS
-
-		switch arg {
-		case strRootrelExtASRCSGLOBAL.any():
-			paths = archives
-		case strRootrelExtOSRCSGLOBAL.any():
-			paths = objects
-		case strRootrelExtSuppSRCSGLOBAL.any():
-		default:
-			args = append(args, arg)
-		}
-
-		for _, path := range paths {
-			args = append(args, path.rel().any())
-		}
-	}
-
-	return args
-}
-
-func appendLinkerScripts(args, template []ANY, scripts []VFS) []ANY {
-	for _, arg := range template {
-		if arg != strExtLdPreTSRCSGLOBAL.any() {
-			args = append(args, arg)
-
-			continue
-		}
-
-		for _, script := range scripts {
-			args = append(args, internV("-T", script.string()).any())
-		}
-	}
-
-	return args
-}
-
-func appendLinkerTemplate(args, template []ANY, variable, value string) []ANY {
-	for _, arg := range template {
-		if strings.Contains(arg.string(), variable) {
-			if value != "" {
-				args = append(args, internAny(strings.ReplaceAll(arg.string(), variable, value)))
-			}
-		} else {
-			args = append(args, arg)
-		}
-	}
-
-	return args
+	return LinkerFlags{SystemLibs: shellWordANYs(value)}
 }
 
 func (f LinkerFlags) registerOwned() {
-	for _, args := range [][]ANY{f.StartGroup, f.EndGroup, f.BeforePeers, f.AfterPeers, f.Globals, f.Roots, f.Shared, f.Soname, f.Exports, f.Script, f.SystemLibs, f.Intercept, f.Strip, f.DCE, f.ICF, f.NoPie} {
-		registerOwnedSlice(args)
-	}
+	registerOwnedSlice(f.SystemLibs)
 }

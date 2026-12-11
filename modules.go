@@ -364,8 +364,6 @@ type ModuleData struct {
 	implibs                 []ImplibStmt
 	linkExcludeLibraries    []ANY
 	useArcadiaLibm          bool
-	useDynamicCuda          bool
-	splitDwarf              bool
 	peerRequest             PeerRequest
 	unionExplicitOutputs    []ANY
 	resourcePeerOverride    STR
@@ -436,8 +434,6 @@ type ModuleData struct {
 	pyMain                  *ANY
 	pyMainDeclSeq           int
 	noFixElf                bool
-	noStrip                 bool
-	strip                   bool
 	unit                    ModuleUnit
 	importMask              pythonImportMask
 	noCheckImportsDisabled  bool
@@ -1213,7 +1209,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.pyMain = nil
 	}
 
-	d.useDynamicCuda = env.bool(envUseDynamicCuda)
 	d.useArcadiaLibm = env.bool(envUSE_ARCADIA_LIBM) && !env.bool(envOS_EMSCRIPTEN)
 	d.clangSAEnable = env.bool(envClangSAEnable)
 	d.clangSAConfig = env.string(envClangSAConfig)
@@ -1228,8 +1223,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 		d.setConfVar(env, instance.Platform, envSTRIP, strYes)
 	}
 
-	d.strip = env.is(envSTRIP, strYes)
-	d.noStrip = env.is(envNO_STRIP, strYes)
 	d.noFixElf = env.is(envNoFixElf, strYes)
 	d.gettextKeepPath = env.is(envGettextKeepPath, strYes)
 	d.finishNativeSwigConfig(env)
@@ -1246,7 +1239,6 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 	d.flags.NoLibc = env.bool(envNolibc)
 	d.flags.NoPlatform = env.bool(envNoplatform)
 	d.flags.NoWShadow = env.bool(envNoWshadow)
-	d.flags.NoExportDynSymbols = env.bool(envNoExportDynamicSymbols)
 	d.noExtendedPySearch = env.is(envNoExtendedSourceSearch, strYes)
 	d.pyBuildNoPY = d.pyBuildNoPY || env.string(internEnvSTR(strPybuildNoPy)) != ""
 	d.pyBuildNoPYC = d.pyBuildNoPYC || env.string(internEnvSTR(strPybuildNoPyc)) != ""
@@ -4398,10 +4390,9 @@ func applyUnknownStmt(fs *Tree, modulePath string, v UnknownStmt, d *ModuleData,
 
 		stmt.DeclSeq = d.nextDeclSeq()
 		d.luaCompile = append(d.luaCompile, stmt)
-	case tokSplitDwarf:
-		d.splitDwarf = true
-	case tokNoSplitDwarf:
-		d.splitDwarf = false
+	case tokSplitDwarf, tokNoSplitDwarf:
+		// Their bodies set SPLIT_DWARF_VALUE (confBodyVariableMacros), which the link command
+		// of the module reads.
 	case tokStylePython, tokStyleRuff:
 		d.collectExplicitPythonStyle(v, env)
 	case tokLlvmBc:

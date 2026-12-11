@@ -3099,7 +3099,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		ldCCRefs := local.refs
 		ldCCOutputs := local.outs
 		ldObjcopyRefs, ldObjcopyPaths := globalRefs, globalOutputs
-		wantsStrip := d.strip && !d.noStrip
 
 		var programModuleTag STR
 
@@ -3151,9 +3150,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 				peerDynamicRefs, peerDynamicPaths,
 				ldObjcopyRefs, ldObjcopyPaths,
 				ldSbomRefs, ldSbomPaths,
-				ownCFlags,
 				peerCFlagsGlobal,
-				d.moduleScopeCFlags,
 				resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv),
 				resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv),
 				peerRPathFlagsGlobal,
@@ -3161,15 +3158,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 				linkExcludeLibraries,
 				exportsScript,
 				linkerScripts,
-				d.flags.NoExportDynSymbols,
-				d.flags.NoCompilerWarnings,
-				d.noOptimize,
-				wantsStrip,
-				d.useArcadiaLibm,
-				d.splitDwarf,
 				programModuleTag,
-				d.unit.SbomLang,
-				d.tc,
 				ctx.host,
 				ctx.scripts,
 				ctx.emit,
