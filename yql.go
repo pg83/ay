@@ -192,7 +192,7 @@ func (d *ModuleData) yqlInternalizedEpilogue(ctx *GenCtx, instance ModuleInstanc
 // The archive of YQL_INTERNALIZED_LIBRARY with a resource: its .CMD, $_YQL_STATIC_LINK_CMD,
 // is $_YQL_STATIC_PREBUILT_CMD once _YQL_USE_STATIC_PREBUILT is on, the copy of the fetched
 // archive to $TARGET, rendered from the configuration by the command engine.
-func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []ResourceDecl) *ModuleEmitResult {
+func (e *EmitContext) genYqlInternalizedArchive(archiveName string, result *ModuleEmitResult) {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	text := instance.Platform.conf.moduleCommand(d.confModule)
 
@@ -220,18 +220,13 @@ func (e *EmitContext) genYqlInternalizedArchive(archiveName string, globals []Re
 
 	ref := ev.emitNode(e, target)
 
-	// EXTRALIBS of the module are its global link flags (OBJADDE_LIB_GLOBAL) whichever
-	// command makes the archive, so the copy of a prebuilt archive passes them on to the link
-	// of a consumer (EXTRALIBS(-lutil) of yt/yql/purecalc/io_specs/mkql/abi keeps the system
-	// library the prebuilt archive needs).
-	result := &ModuleEmitResult{
-		ModuleStmtName: d.moduleStmt.Name, ARRef: ref, ARPath: ptr(target), LDRef: ref, LDPath: ptr(target),
-		ResourceGlobalClosure: globals, TestSuites: e.styleSuites(globals), ObjAddLibsGlobal: d.objAddLibsGlobal,
-	}
+	// The .CMD makes only the archive node: the module keeps its peers (the PEERDIR
+	// _YQL_STATIC_PREBUILT_SELECT appends, build/conf/project_specific/yql_udf.conf) and its
+	// global link flags, which TTransitivePeersCollector (devtools/ymake/module_restorer.cpp)
+	// collects for the link of a consumer whatever command makes the archive.
+	result.ARRef, result.ARPath, result.LDRef, result.LDPath, result.ArchiveFile = ref, ptr(target), ref, ptr(target), target
 
 	ctx.memoPut(instance, result)
-
-	return result
 }
 
 // The .ALIASES of a prebuilt YQL module (build/conf/project_specific/yql_udf.conf) send

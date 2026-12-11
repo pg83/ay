@@ -3082,7 +3082,10 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	}
 
 	if d.yqlPrebuiltResource != "" && (d.moduleStmt.Name == tokYqlInternalizedLibrary || d.yqlStaticPrebuilt) {
-		result := e.genYqlInternalizedArchive(archiveName, resourceGlobalsClosure)
+		result := newResult()
+
+		result.ResourceGlobalClosure = resourceGlobalsClosure
+		e.genYqlInternalizedArchive(archiveName, result)
 
 		// The prebuilt branch keeps the GLOBAL_SRCS of the module (the udf_cached_registrator.cpp
 		// _YQL_STATIC_PREBUILT_SELECT adds, build/conf/project_specific/yql_udf.conf): they reach

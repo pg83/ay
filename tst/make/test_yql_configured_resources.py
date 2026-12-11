@@ -198,6 +198,11 @@ RECURSE(udf)
                 registrator = self.node(graph, f"udf/{global_archive}")
                 self.assertTrue(any("udf_cached_registrator.cpp" in path for path in registrator["inputs"]))
                 self.assertIn(registrator["outputs"][0], self.node(graph, "driver")["inputs"])
+                # The PEERDIR the prebuilt branch appends is a peer of the archive whatever
+                # command makes it: its closure precedes the archive in the link.
+                args = [arg for command in self.node(graph, "driver")["cmds"] for arg in command["cmd_args"]]
+                peer = next(index for index, arg in enumerate(args) if arg.startswith("yql/essentials/public/udf/") and arg.endswith("public-udf.a"))
+                self.assertLess(peer, args.index(f"{self.project_name}/udf/{archive}"))
 
     def test_unavailable_static_sku_restores_sources_for_the_static_peer(self):
         self.udf_consumer(("SET(ANSWER_UDF_RESOURCE_DEFAULT 123456781)", "SET(ANSWER_UDF_RESOURCE_DEFAULT_STATIC None)"))
