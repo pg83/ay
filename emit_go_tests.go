@@ -149,7 +149,8 @@ func (e *EmitContext) goTestRunSuite(binRef NodeRef, globals []ResourceDecl) *Te
 // of the module hold ya:run_go_benchmark. Its name is the test name with _bench
 // (TestName.first_flat_with_bench, build/plugins/_dart_fields.py) and GoBenchSuite
 // (devtools/ya/test/test_types/go_test.py) runs the test binary of the module with
-// --bench-run, the GO_BENCH_TIMEOUT behind --benchmark-timeout, and no splitting.
+// --bench-run, the GO_BENCH_TIMEOUT behind --benchmark-timeout, and no splitting; it keeps
+// supports_canonization of AbstractTestSuite (devtools/ya/test/test_types/common).
 func (e *EmitContext) goBenchSuite(binRef NodeRef, globals []ResourceDecl) *TestSuite {
 	if !slices.Contains(e.d.test.tags, "ya:run_go_benchmark") {
 		return nil
@@ -161,7 +162,6 @@ func (e *EmitContext) goBenchSuite(binRef NodeRef, globals []ResourceDecl) *Test
 	s.name = internStr(s.name.string() + "_bench")
 	s.testType = strGoBench
 	s.split = 0
-	s.supportsCanonization = false
 	s.canonicalData = false
 
 	timeout := Environment{s: &e.frame.ifEnv}.string(envGoBenchTimeout)

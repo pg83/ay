@@ -139,6 +139,7 @@ END()
                 self.assertEqual([v for k, v in zip(wrapper, wrapper[1:]) if k == "--tag"],
                                  ["child", "inherited", "ya:run_go_benchmark"])
                 self.assertIn("E2E_BENCH=enabled", wrapper)
+                self.assertIn("--supports-canonization", wrapper)
                 self.assertEqual("--split-count" in wrapper, size == 2)
                 work = f"$(B)/{PROJECT}/{relative}"
                 expected = [
