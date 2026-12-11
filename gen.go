@@ -3135,38 +3135,31 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			ldSbomPaths = nil
 		}
 
-		var ldRef NodeRef
-
-		if instance.Platform.MSVC && dyn == nil {
-			ldRef = e.emitMSVCLink(instance, binaryName, ldCCRefs, ldCCOutputs, ldPeerArchiveRefs, ldPeerArchivePaths, ldPeerLinkCmdPaths, peerGlobalRefs, peerGlobalPaths, peerWholeArchiveCmdPaths,
-				concat(resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv).Args, resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv).Args, peerObjAddLibsGlobal), d.tc, ctx.emit, ctx.vcsRef)
-		} else {
-			ldRef = e.emitLD(
-				ldInstance,
-				binaryName,
-				ldCCRefs, ldCCOutputs,
-				ldPeerArchiveRefs, ldPeerArchivePaths,
-				ldPeerLinkCmdPaths,
-				peerGlobalRefs, peerGlobalPaths,
-				peerWholeArchiveRefs, peerWholeArchivePaths,
-				peerWholeArchiveCmdPaths,
-				peerDynamicRefs, peerDynamicPaths,
-				ldObjcopyRefs, ldObjcopyPaths,
-				ldSbomRefs, ldSbomPaths,
-				peerCFlagsGlobal,
-				resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv),
-				resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv),
-				peerRPathFlagsGlobal,
-				peerObjAddLibsGlobal,
-				linkExcludeLibraries,
-				exportsScript,
-				linkerScripts,
-				programModuleTag,
-				ctx.emit,
-				ctx.vcsRef,
-				dyn,
-			)
-		}
+		ldRef := e.emitLD(
+			ldInstance,
+			binaryName,
+			ldCCRefs, ldCCOutputs,
+			ldPeerArchiveRefs, ldPeerArchivePaths,
+			ldPeerLinkCmdPaths,
+			peerGlobalRefs, peerGlobalPaths,
+			peerWholeArchiveRefs, peerWholeArchivePaths,
+			peerWholeArchiveCmdPaths,
+			peerDynamicRefs, peerDynamicPaths,
+			ldObjcopyRefs, ldObjcopyPaths,
+			ldSbomRefs, ldSbomPaths,
+			peerCFlagsGlobal,
+			resourceGlobalArgumentValue(peerLDFlagsGlobal, resourceGlobalsClosure, &ctx.resourceEnv),
+			resourceGlobalArgumentValue(ownLDFlags, resourceGlobalsClosure, &ctx.resourceEnv),
+			peerRPathFlagsGlobal,
+			peerObjAddLibsGlobal,
+			linkExcludeLibraries,
+			exportsScript,
+			linkerScripts,
+			programModuleTag,
+			ctx.emit,
+			ctx.vcsRef,
+			dyn,
+		)
 
 		ldPath := lDOutputPath(instance, binaryName)
 		result := newResult()

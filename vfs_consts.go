@@ -44,7 +44,6 @@ var (
 	buildScriptsFixJavaCommandFileCpPy       = source("build/scripts/fix_java_command_file_cp.py")
 	buildScriptsFixMsvcOutputPy              = source("build/scripts/fix_msvc_output.py")
 	buildScriptsGenJoinSrcsPy                = source("build/scripts/gen_join_srcs.py")
-	buildScriptsGenerateWinVfsPy             = source("build/scripts/generate_win_vfs.py")
 	buildScriptsKtCopyPy                     = source("build/scripts/kt_copy.py")
 	buildScriptsLinkLibPy                    = source("build/scripts/link_lib.py")
 	buildScriptsListPy                       = source("build/scripts/list.py")

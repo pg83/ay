@@ -308,6 +308,14 @@ func (e *EmitContext) cmdCompilerFlags(id ENV) ([]ANY, []STR, bool) {
 
 	switch id {
 	case envCflags, envCxxflags:
+		// The MSVC compile of ay expands the flags of build/conf/compilers/msvc_compiler.conf
+		// with the USER_*FLAGS of the module (msvc.go msvcModuleFlags).
+		if e.instance.Platform.MSVC {
+			flags, resources := msvcModuleFlags(&e.d.cc, "$"+id.str().string())
+
+			return flags, resources, true
+		}
+
 		blocks := compilerCommandBlocks(&e.d.cc.CCBlocks, id != envCflags)
 		flags := blocks.flags[len(e.d.cc.ClangWarnings):]
 
