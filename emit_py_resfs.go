@@ -48,27 +48,7 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 			continue
 		}
 
-		arg := ps.written().string()
-
-		if ps.Kind == pySourceProto {
-			arg = ps.Token.string()
-		}
-
-		// ymake substitutes the variables of the module (${MODDIR}, a SET of the makefile
-		// ...) in the arguments it hands to onpy_srcs (build/plugins/pybuild.py), so
-		// _root_relative resolves ${MODDIR}/../x.py to the path of x.py under its root; the
-		// roots stay the references the plugin knows.
-		arg = strings.ReplaceAll(arg, "${MODDIR}", e.instance.Path.relString())
-
-		if strings.Contains(arg, "${") {
-			arg = e.pyExpandVariables(arg)
-		}
-
-		if rest, ok := strings.CutPrefix(arg, "$(S)/"); ok {
-			arg = "${ARCADIA_ROOT}/" + rest
-		} else if rest, ok := strings.CutPrefix(arg, "$(B)/"); ok {
-			arg = "${ARCADIA_BUILD_ROOT}/" + rest
-		}
+		arg := e.pyPluginArg(ps)
 
 		items = append(items, PyPackItem{
 			srcx: e.pyRootRelative(arg) + "-",
@@ -82,6 +62,33 @@ func (e *EmitContext) pyPackItems(group int, wanted func(PySrc) bool) []PyPackIt
 	slices.SortStableFunc(items, func(a, b PyPackItem) int { return strings.Compare(a.dest, b.dest) })
 
 	return items
+}
+
+// The argument of PY_SRCS as onpy_srcs (build/plugins/pybuild.py) gets it.
+func (e *EmitContext) pyPluginArg(ps PySrc) string {
+	arg := ps.written().string()
+
+	if ps.Kind == pySourceProto {
+		arg = ps.Token.string()
+	}
+
+	// ymake substitutes the variables of the module (${MODDIR}, a SET of the makefile
+	// ...) in the arguments it hands to onpy_srcs (build/plugins/pybuild.py), so
+	// _root_relative resolves ${MODDIR}/../x.py to the path of x.py under its root; the
+	// roots stay the references the plugin knows.
+	arg = strings.ReplaceAll(arg, "${MODDIR}", e.instance.Path.relString())
+
+	if strings.Contains(arg, "${") {
+		arg = e.pyExpandVariables(arg)
+	}
+
+	if rest, ok := strings.CutPrefix(arg, "$(S)/"); ok {
+		arg = "${ARCADIA_ROOT}/" + rest
+	} else if rest, ok := strings.CutPrefix(arg, "$(B)/"); ok {
+		arg = "${ARCADIA_BUILD_ROOT}/" + rest
+	}
+
+	return arg
 }
 
 func pyResfsDest(ps PySrc) string {
@@ -250,7 +257,11 @@ func (e *EmitContext) pySourceExists(path VFS) bool {
 func (e *EmitContext) pyPluginSees(path VFS) bool {
 	info := e.codegen.lookup(path)
 
-	return info != nil && info.OwnerModule == e.instance.Path && info.OwnerSerial != e.frame.serial
+	// TPathResolver::CheckBuilt (devtools/ymake/resolver/path_resolver.cpp) finds an output in
+	// the build tree when the graph has its node: a module processed before this one added it.
+	// ymake processes the makefile of a module, and runs its plugins, before the modules it
+	// peers, so the output of a peer reached from here is not there yet.
+	return info != nil && (info.OwnerModule == e.instance.Path && info.OwnerSerial != e.frame.serial || info.OwnerSerial < e.frame.serial)
 }
 
 func pyPackGroups(items []PyPackItem, size int) [][]PyPackItem {

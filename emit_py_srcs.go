@@ -71,31 +71,15 @@ func (e *EmitContext) pyYapycOf(ps PySrc) VFS {
 	return e.pyYapycOutFor(ps)
 }
 
+// The input of a command of PY_SRCS (build/plugins/pybuild.py) is resolved as any source of the
+// module (TModuleResolver::ResolveSourcePath, devtools/ymake/module_resolver.cpp): the directory
+// of the module, then the SRCDIR directories in their order -- a build one has the outputs
+// produced by then -- then the source root.
 func (e *EmitContext) resolvePythonSourceID(src STR) ResolvedSource {
-	for _, dir := range e.d.srcDirs {
-		if !dir.isSource() {
-			continue
-		}
-
-		if present, isDir := e.ctx.fs.existsID(dir.rel(), src); present && !isDir {
-			if rel := dir.rel(); rel == srcRootRel || !rel.cleanPath() {
-				return ResolvedSource{Path: sourceJoinClean(dir.relString(), src.string()), Existing: true}
-			}
-
-			return ResolvedSource{Path: joinedSource(dir.rel(), src), Existing: true}
-		}
-	}
-
 	return resolveSourceID(e.ctx, e.instance, src, e.d.srcDirs)
 }
 
 func (e *EmitContext) resolvePythonSource(src string) ResolvedSource {
-	for _, dir := range e.d.srcDirs {
-		if dir.isSource() && e.ctx.fs.isFile(dir.rel(), src) {
-			return ResolvedSource{Path: sourceJoinClean(dir.relString(), src), Existing: true}
-		}
-	}
-
 	return resolveSource(e.ctx, e.instance, path.Clean(src), e.d.srcDirs)
 }
 
@@ -808,11 +792,19 @@ func (e *EmitContext) pyGroupNamespaces(groupIndex int) []pyNamespaceEntry {
 	nsKnown, nsTop := false, false
 
 	for _, ps := range e.pySrcsReg {
-		if ps.Group != groupIndex || ps.Kind != pySourcePlain || !ps.Path.isSource() || srcExtClassOf(ps.Token) != srcExtPy || ps.Scope.ModuleName != nil {
+		if ps.Group != groupIndex || ps.Kind != pySourcePlain || srcExtClassOf(ps.Token) != srcExtPy || ps.Scope.ModuleName != nil {
 			continue
 		}
 
-		srcRel := ps.Token.string()
+		// onpy_srcs (build/plugins/pybuild.py) records the namespace of a file that its own
+		// resolution finds in the source tree (is_extended_source_search_enabled), under the
+		// root of that path (rootrel_arc_src): the plugin runs with the makefile, when only the
+		// outputs of the modules processed before are known, not those of the peers.
+		srcRel := e.pyPluginArg(ps)
+
+		if !e.pyExtendedSourceSearch(srcRel) {
+			continue
+		}
 
 		if !nsKnown || ps.Scope.TopLevel != nsTop || ps.Scope.Namespace != nsScope {
 			nsKnown, nsTop, nsScope = true, ps.Scope.TopLevel, ps.Scope.Namespace
@@ -823,7 +815,7 @@ func (e *EmitContext) pyGroupNamespaces(groupIndex int) []pyNamespaceEntry {
 			}
 		}
 
-		resolvedRel := ps.Path.relString()
+		resolvedRel := e.pyRootrelArcSrc(srcRel)
 		root := resolvedRel[:max(len(resolvedRel)-len(srcRel)-1, 0)]
 		entry := pyNamespaceEntry{internDirText(root), nsValue}
 
