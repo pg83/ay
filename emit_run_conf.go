@@ -81,6 +81,10 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 		}
 
 		e.register(spec)
+
+		if output.addToOuts {
+			e.extraOuts = append(e.extraOuts, output.path)
+		}
 	}
 
 	// The outputs inherit the induced dependencies of the parsed inputs of the command (a

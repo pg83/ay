@@ -31,6 +31,8 @@ type CmdOutput struct {
 	// A temporary output (modifier tmp, IsTmp): an output of the node that
 	// TModuleBuilder does not add to the module sources.
 	tmp bool
+	// An output of the module (modifier add_to_outs, AddToModOutputs).
+	addToOuts bool
 }
 
 type CmdTool struct {
@@ -832,7 +834,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 
 			words[j] = binary.any()
 		}
-	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl, cmdFnMain:
+	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl, cmdFnMain, cmdFnAddToModOutputs:
 		for j, w := range words {
 			path := ev.unrenamed(w.vfs())
 			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })
@@ -856,6 +858,8 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				// EMF_Main (devtools/ymake/macro.h): the first main output names the node
 				// (FindMainElemOrDefault, devtools/ymake/model/action_graph.cpp).
 				o.main = true
+			case cmdFnAddToModOutputs:
+				o.addToOuts = true
 			default:
 				o.toBinDir = true
 			}
@@ -1925,6 +1929,10 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 		}
 
 		e.register(spec)
+
+		if output.addToOuts {
+			e.extraOuts = append(e.extraOuts, output.path)
+		}
 
 		// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp): a GLOBAL output that
 		// is an input of the module goes to its global archive when the module uses the

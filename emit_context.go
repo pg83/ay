@@ -100,6 +100,8 @@ type EmitContext struct {
 	pyccOk             bool
 	protoResVal        ProtoSrcsResult
 	commandOutputs     map[VFS]bool
+	extraOuts          []VFS
+	usedExtraOuts      []VFS
 }
 
 type CollectedObjs struct {
@@ -253,6 +255,10 @@ func (e *EmitContext) emitReservedNode(node NodeSpec, ref NodeRef) {
 func (e *EmitContext) resolveNodeCodegenDeps(node *NodeSpec) {
 	if ownershipOn {
 		node.Inputs.checkRoots()
+	}
+
+	if len(e.extraOuts) > len(e.usedExtraOuts) {
+		e.useExtraOuts(node.Inputs)
 	}
 
 	e.includeNodeInputs(node)
@@ -779,6 +785,73 @@ func (e *EmitContext) appendModuleOutputs(node *NodeSpec) {
 				node.DepRefs = append(node.DepRefs[:len(node.DepRefs):len(node.DepRefs)], info.ProducerRef)
 			}
 		}
+	}
+
+	if len(e.extraOuts) > 0 {
+		e.appendExtraOuts(node)
+	}
+}
+
+// An output a command of the module adds to the outputs of the module (add_to_outs) that a
+// command of the module takes as its input is UsedAsInput (TActionGraphEncoder::SubmitAction,
+// devtools/ymake/model/action_graph.cpp) and gets no Search edge of the module: the walk of
+// the module reaches it through that command, in the order the commands are submitted.
+func (e *EmitContext) useExtraOuts(inputs InputChunks) {
+	for _, chunk := range inputs {
+		if len(chunk) == 0 || chunk[0].isSource() {
+			continue
+		}
+
+		for _, input := range chunk {
+			if slices.Contains(e.extraOuts, input) && !slices.Contains(e.usedExtraOuts, input) {
+				e.usedExtraOuts = append(e.usedExtraOuts, input)
+			}
+		}
+	}
+}
+
+// The outputs of the module the commands of its engine add (add_to_outs): TJSONVisitor
+// (devtools/ymake/json_visitor.cpp) adds an extra output of the module (IsExtraOut) to the
+// outputs of the module node when it leaves the file in the walk of the module, and the
+// out-together dependency of the file, the node that produces it, to the dependencies of the
+// module. The walk reaches the outputs commands of the module take as inputs through those
+// commands and the others by the Search edges TModuleBuilder::RecursiveAddInputs
+// (devtools/ymake/module_builder.cpp) adds after the commands for the outputs of the module
+// nothing uses, in the order they were added.
+func (e *EmitContext) appendExtraOuts(node *NodeSpec) {
+	extras := slices.Clone(e.usedExtraOuts)
+
+	for _, output := range e.extraOuts {
+		if !slices.Contains(extras, output) {
+			extras = append(extras, output)
+		}
+	}
+
+	for _, output := range extras {
+		info := e.codegen.lookup(output)
+
+		if info == nil || slices.Contains(node.Outputs, output) {
+			continue
+		}
+
+		node.Outputs = append(node.Outputs, output)
+
+		if info.onUse() != nil {
+			fireGenerated(info)
+		}
+
+		main := info.ProducerMainOut
+
+		if main == 0 {
+			main = output
+		}
+
+		if linkNode(node.KV) && searchLinkInputOmitted(main) || slices.Contains(node.DepRefs, info.ProducerRef) {
+			continue
+		}
+
+		node.Inputs = append(node.Inputs[:len(node.Inputs):len(node.Inputs)], e.ctx.na.vfsList(main))
+		node.DepRefs = append(node.DepRefs[:len(node.DepRefs):len(node.DepRefs)], info.ProducerRef)
 	}
 }
 
