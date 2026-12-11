@@ -200,8 +200,10 @@ func (e *EmitContext) typedSourceInputs(macro STR, args []ANY) []VFS {
 
 // The files a statement took from a variable's declared text inputs come as
 // "IN_NOPARSE file IN" (runProgramSourceInputArguments): glob matches, which ymake hands
-// to the command as they are, so they are escaped from the command syntax the inliner
-// parses the arguments with.
+// to the command as they are, so every byte that ends a raw word of the command syntax
+// the inliner parses the arguments with (cmd_lexer.re) is escaped.
+const globWordSyntax = " \t\r\n\v\f&'\"\\$()"
+
 func globWordsVerbatim(args []ANY) []ANY {
 	var out []ANY
 
@@ -212,7 +214,7 @@ func globWordsVerbatim(args []ANY) []ANY {
 
 		word := args[i+1].string()
 
-		if !strings.ContainsAny(word, "$\\\"") {
+		if !strings.ContainsAny(word, globWordSyntax) {
 			continue
 		}
 
@@ -223,7 +225,7 @@ func globWordsVerbatim(args []ANY) []ANY {
 		var b strings.Builder
 
 		for k := 0; k < len(word); k++ {
-			if strings.IndexByte("$\\\"", word[k]) >= 0 {
+			if strings.IndexByte(globWordSyntax, word[k]) >= 0 {
 				b.WriteByte('\\')
 			}
 

@@ -7121,9 +7121,17 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 
 	env.setFromString(id, value)
 
-	if value != "" {
-		env.setTextInputs(id, []SourceTextRange{{0, len(value)}})
+	// Each match is a file of its own (TModuleBuilder::LateGlobStatement,
+	// devtools/ymake/module_builder.cpp), whatever its name holds.
+	ranges := make([]SourceTextRange, 0, len(files))
+	offset := 0
+
+	for _, file := range files {
+		ranges = append(ranges, SourceTextRange{offset, offset + len(file)})
+		offset += len(file) + 1
 	}
+
+	env.setTextInputs(id, ranges)
 
 	env.setFromString(internEnv(prefix+"_SRCDIR"), srcdir)
 }

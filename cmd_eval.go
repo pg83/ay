@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var cmdWriterSubst substPolicy
@@ -684,12 +685,15 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 	var declared map[string]bool
 
+	var track SourceTextTracker
+
 	if ranges := ev.vars.s.textInputs[id]; len(ranges) > 0 {
 		text := value.string()
 		declared = map[string]bool{}
+		track.ranges = ranges
 
 		for _, r := range ranges {
-			for word := range strings.FieldsSeq(text[min(r.Start, len(text)):min(r.End, len(text))]) {
+			if word := strings.TrimSpace(text[min(r.Start, len(text)):min(r.End, len(text))]); word != "" {
 				declared[word] = true
 			}
 		}
@@ -706,7 +710,11 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 			ev.textWords = map[ANY]bool{}
 		}
 
-		for word := range strings.FieldsSeq(value.string()) {
+		text := value.string()
+
+		for _, span := range appendTrackedWordSpans(nil, text, unicode.IsSpace, &track) {
+			word := text[span.Start:span.End]
+
 			if declared[word] {
 				w := pathAny(internStr(word))
 

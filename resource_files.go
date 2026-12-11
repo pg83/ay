@@ -25,16 +25,26 @@ func expandRootDeferredTokens(args []ANY, env Environment, phase TokenExpansion)
 		return args
 	}
 
-	bindir, curdir := env.unbind(envBINDIR), env.unbind(envCURDIR)
-	arcadia, build := env.unbind(envARCADIA_ROOT), env.unbind(envARCADIA_BUILD_ROOT)
-	expanded := expandTokens(args, env, false, phase)
+	var expanded []ANY
 
-	env.rebind(envBINDIR, bindir)
-	env.rebind(envCURDIR, curdir)
-	env.rebind(envARCADIA_ROOT, arcadia)
-	env.rebind(envARCADIA_BUILD_ROOT, build)
+	withRootsDeferred(env, func() { expanded = expandTokens(args, env, false, phase) })
 
 	return expanded
+}
+
+// The directory variables stay as they are written while body runs.
+func withRootsDeferred(env Environment, body func()) {
+	bindir, curdir := env.unbind(envBINDIR), env.unbind(envCURDIR)
+	arcadia, build := env.unbind(envARCADIA_ROOT), env.unbind(envARCADIA_BUILD_ROOT)
+
+	defer func() {
+		env.rebind(envBINDIR, bindir)
+		env.rebind(envCURDIR, curdir)
+		env.rebind(envARCADIA_ROOT, arcadia)
+		env.rebind(envARCADIA_BUILD_ROOT, build)
+	}()
+
+	body()
 }
 
 func expandResourceWords(args []ANY, env Environment) []string {

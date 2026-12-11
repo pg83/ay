@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"unicode"
 )
 
@@ -119,7 +120,7 @@ func prepareRunProgramInputArguments(args []ANY, env Environment) ([]ANY, []ANY)
 		value := continueConfigMacroBodyTracked(argText, env, nil, &track)
 		whole := value == argText && (arg.vfs() != 0 || !vfsHasPrefix(argText))
 
-		for _, span := range appendSourceWordSpans(spanBuf[:0], value, func(r rune) bool { return r == ' ' || r == ',' }) {
+		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, func(r rune) bool { return r == ' ' || r == ',' }, &track) {
 			word := arg
 
 			if !whole || span.Start != 0 || span.End != len(value) {
@@ -157,7 +158,7 @@ func expandSourceInputTokens(args []ANY, env Environment, phase TokenExpansion) 
 
 		value := expandTokenTrackedView(arg.string(), env, phase, &track)
 
-		for _, span := range appendSourceWordSpans(spanBuf[:0], value, unicode.IsSpace) {
+		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, unicode.IsSpace, &track) {
 			word := internAny(value[span.Start:span.End])
 
 			if track.contains(span.Start, span.End) {
@@ -196,29 +197,88 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 
 	var spanBuf [16]SourceTextRange
 
-	for _, arg := range v.Args[1:] {
-		if !strHasDollar(arg.str().any()) {
-			offset += len(arg.string()) + 1
+	// The ranges index the value the statement stores: its arguments expanded with the
+	// directory variables kept and the escaped references unescaped (the SET_APPEND
+	// branch of collectStmts).
+	withRootsDeferred(env, func() {
+		for _, arg := range v.Args[1:] {
+			text := arg.string()
 
-			continue
-		}
+			if strings.HasPrefix(text, `\$`) {
+				offset += len(text)
 
-		var track SourceTextTracker
-
-		value := expandTokenTrackedView(arg.string(), env, tokenExpandLazy, &track)
-
-		for _, span := range appendSourceWordSpans(spanBuf[:0], value, unicode.IsSpace) {
-			size := span.End - span.Start
-
-			if track.contains(span.Start, span.End) {
-				out.ranges = append(out.ranges, SourceTextRange{offset, offset + size})
+				continue
 			}
 
-			offset += size + 1
+			if !strHasDollar(arg.str().any()) {
+				offset += len(text) + 1
+
+				continue
+			}
+
+			var track SourceTextTracker
+
+			value := expandTokenTrackedView(text, env, tokenExpandLazy, &track)
+
+			for _, span := range appendTrackedWordSpans(spanBuf[:0], value, unicode.IsSpace, &track) {
+				size := span.End - span.Start
+
+				if track.contains(span.Start, span.End) {
+					out.ranges = append(out.ranges, SourceTextRange{offset, offset + size})
+				}
+
+				offset += size + 1
+			}
+		}
+	})
+
+	return out
+}
+
+// A tracked range is one declared file: each match of the late glob of DECLARE_IN_DIRS is an
+// element of its own (TModuleBuilder::LateGlobStatement, devtools/ymake/module_builder.cpp),
+// so a separator inside the range belongs to the file name.
+func appendTrackedWordSpans(spans []SourceTextRange, value string, space func(rune) bool, track *SourceTextTracker) []SourceTextRange {
+	var kept map[int]bool
+
+	if track != nil {
+		for _, r := range track.ranges {
+			start, end := min(r.Start, len(value)), min(r.End, len(value))
+
+			for i, c := range value[start:end] {
+				if space(c) {
+					if kept == nil {
+						kept = map[int]bool{}
+					}
+
+					kept[start+i] = true
+				}
+			}
 		}
 	}
 
-	return out
+	if kept == nil {
+		return appendSourceWordSpans(spans, value, space)
+	}
+
+	start := -1
+
+	for i, r := range value {
+		if space(r) && !kept[i] {
+			if start >= 0 {
+				spans = append(spans, SourceTextRange{start, i})
+				start = -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+
+	if start >= 0 {
+		spans = append(spans, SourceTextRange{start, len(value)})
+	}
+
+	return spans
 }
 
 func sourceWordSpans(value string, space func(rune) bool) []SourceTextRange {

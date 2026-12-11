@@ -57,7 +57,7 @@ func runProgramSourceArgumentValues(args []ANY, env Environment, withText bool) 
 				value = expandMakeExpressionView(value, env, runProgramReservedVariable, nil)
 			}
 
-			spans = appendSourceWordSpans(spanBuf[:0], value, func(r rune) bool { return r == ' ' })
+			spans = appendTrackedWordSpans(spanBuf[:0], value, func(r rune) bool { return r == ' ' }, &track)
 		} else if value == "" {
 			value = `""`
 			spans[0].End = len(value)
