@@ -1088,6 +1088,30 @@ func (e *EmitContext) bindDeclaredProgramInputs(inputs []VFS, tokens []ANY) {
 	}
 }
 
+// TModuleBuilder::RecursiveAddInputs (devtools/ymake/module_builder.cpp) resolves the inputs of a
+// command at its turn in the queue, along the plan of TModuleResolver::ResolvePath (the directory
+// of the module, the SRCDIR directories, the source root, the build directory of the module, the
+// build root), against the sources and the outputs added so far. A command none of whose
+// candidates resolves is Pending and goes to the back of the queue; it waits here while a
+// command still to come declares one of the candidates, and is otherwise resolved as it is,
+// the last try.
+func (e *EmitContext) inputPending(pi int, token string) bool {
+	resolved := resolveSource(e.ctx, e.instance, token, e.d.srcDirs)
+	path := resolved.withGenerated(e.codegen, token, e.d.srcDirs)
+
+	if path.isSource() && resolved.Existing || path.isBuild() && e.codegen.lookup(path) != nil {
+		return false
+	}
+
+	for _, candidate := range e.appendBuildCandidates([]VFS{e.schedulingSource(token, resolved)}, internAny(token), resolved) {
+		if from, declared := e.producerOutputs[candidate]; declared && from >= 0 && from != pi && !e.prodPos[from].done {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (e *EmitContext) includesPendingOutput(info *GeneratedFileInfo, pi int) bool {
 	others := e.pendingProducers
 
@@ -1163,6 +1187,10 @@ func (e *EmitContext) drainCommands(cythonPlans []CythonStmtPlan, srcs []SrcMeta
 
 				break
 			}
+		}
+
+		if ready && pos.kind == prodRunPython && e.d.runPython[pos.index].Raw != nil {
+			ready = !e.inputPending(pi, e.d.runPython[pos.index].ScriptPath.string())
 		}
 
 		if !ready {
