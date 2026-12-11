@@ -228,12 +228,24 @@ func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 	closure := append(span.peers, DescProtoPeer{SelfProtodesc: selfProtodesc, MergeRef: mergeRef})
 	selfPath := selfProtodesc
 
+	// The peers of _DESC_PROTO (build/conf/proto.conf), the builtin descriptors of
+	// NEED_GOOGLE_PROTO_PEERDIRS among them, are real peers of the module: they are in
+	// the PEERS of a module that peers it.
+	peerRefs := make([]NodeRef, len(span.peers))
+	peerPaths := make([]VFS, len(span.peers))
+
+	for i, peer := range span.peers {
+		peerRefs[i], peerPaths[i] = peer.MergeRef, peer.SelfProtodesc
+	}
+
 	return &ModuleEmitResult{
-		ARRef:                 mergeRef,
-		ARPath:                &selfPath,
-		DescClosure:           closure,
-		ProtoInclude:          dedup(d.protoAddInclGlobal, span.includes),
-		ResourceGlobalClosure: span.globals,
+		ARRef:                   mergeRef,
+		ARPath:                  &selfPath,
+		PeerArchiveClosureRefs:  ctx.na.refList(peerRefs...),
+		PeerArchiveClosurePaths: ctx.na.vfsList(peerPaths...),
+		DescClosure:             closure,
+		ProtoInclude:            dedup(d.protoAddInclGlobal, span.includes),
+		ResourceGlobalClosure:   span.globals,
 	}
 }
 
