@@ -374,18 +374,22 @@ func (ctx *GenCtx) javaEmitJar(jm *JavaModule) {
 		ctx.javaLinkUberjar(jm, b, globals, closure, packed, len(globs) > 0)
 	}
 
+	// LINK_JAR (build/conf/java.conf) takes the files as hidden inputs: $_ADD_HIDDEN_INPUTS is
+	// ${hide;input:Inputs} (build/ymake.core.conf), resolved as any input of a command, a file
+	// of the source tree, else an output of the build.
 	for _, dep := range d.externalDeps {
-		if rel, ok := strings.CutPrefix(dep, "$(S)/"); ok {
-			b.input(source(rel))
+		resolved := resolveSource(ctx, jm.instance, dep, d.srcDirs)
+		input := resolved.withGenerated(ctx.scannerForPlatform(jm.instance.Platform).codegen, dep, d.srcDirs)
 
-			continue
+		if input.isSource() && !resolved.Existing {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: javaExternalDependencyError(dep)})
 		}
 
-		if msg := ctx.javaExternalDependencyError(jm.dir, dep); msg != "" {
-			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(jm.dir), Error: msg})
-		}
+		b.input(input)
 
-		b.input(source(jm.dir, "/", dep))
+		if ref := b.use(input); ref != 0 {
+			b.deps = append(b.deps, ref)
+		}
 	}
 
 	b.setKV(pkJV, pcLightBlue, true)
@@ -518,13 +522,9 @@ func javaSrcsScriptsOf() []VFS {
 	return javaSrcsScriptsLazy
 }
 
-func (ctx *GenCtx) javaExternalDependencyError(dir, dep string) string {
+func javaExternalDependencyError(dep string) string {
 	if strings.HasPrefix(dep, "/") {
 		return "source file name is outside the build tree: " + dep
-	}
-
-	if ctx.fs.isFilePathClean(path.Join(dir, dep)) || ctx.fs.isFilePathClean(path.Clean(dep)) {
-		return ""
 	}
 
 	return "cannot find source file: " + dep
