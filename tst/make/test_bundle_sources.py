@@ -23,6 +23,19 @@ class BundleSourcesTest(MakeTest):
         self.assertEqual(args[-2:], [f"$(B)/{PROJECT}/subject/subject.extra", f"$(B)/{PROJECT}/bundled"])
         self.assertIn(self.node(graph, "subject/subject")["uid"], bundled["deps"])
 
+    def test_java_program_bundle_output_takes_the_runnable_result(self):
+        # The ${result:TARGET} of BUNDLE_OUTPUT_IMPL (build/ymake.core.conf) is a directory dep
+        # resolved as a tool dep is (TGeneralParser, devtools/ymake/general_parser.cpp): the
+        # final module of a JAVA_PROGRAM is its runnable classpath jar.
+        self.write("ya.make", f"UNION()\nBUNDLE_OUTPUT({PROJECT}/subject subject.run.cp.jar.cplst)\nEND()\n")
+        self.write("subject/ya.make", "JAVA_PROGRAM(subject)\nJDK_VERSION(17)\nJAVA_SRCS(Main.java)\nEND()\n")
+        self.write("subject/Main.java", "public class Main {}\n")
+        graph = self.graph()
+        bundled, = (node for node in graph["graph"] if node["outputs"] == [f"$(B)/{PROJECT}/subject.run.cp.jar.cplst"])
+        args = [arg.replace("$(BUILD_ROOT)", "$(B)")
+                for command in bundled["cmds"] for arg in command["cmd_args"]]
+        self.assertEqual(args[args.index("--result") + 1], f"$(B)/{PROJECT}/subject/subject.run.cp.jar")
+
     def test_renamed_bundle_output_is_a_direct_link_input(self):
         self.write("ya.make", f"""PROGRAM(driver)
 SRCS(main.cpp)

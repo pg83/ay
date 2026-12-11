@@ -47,6 +47,14 @@ func (e *EmitContext) resolveBundleSource(target string) (VFS, NodeRef, bool) {
 		return 0, 0, false
 	}
 
+	// ${result:TARGET} is a directory dep resolved as a tool dep is (TGeneralParser,
+	// devtools/ymake/general_parser.cpp), on the platform of the module that takes it.
+	if isJavaModuleType(ctx.moduleNameVFS(dirKey(target).source())) {
+		res := ctx.javaFinalResult(target, e.instance.Platform)
+
+		return *res.LDPath, res.LDRef, true
+	}
+
 	bundleInstance := ctx.rootInstance(target, demandNone)
 
 	bundleInstance.Platform = e.instance.Platform

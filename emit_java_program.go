@@ -411,11 +411,15 @@ func (ctx *GenCtx) javaArgVFS(jm *JavaModule, p string) VFS {
 }
 
 func (ctx *GenCtx) javaTool(dir string) *JavaModule {
+	return ctx.javaRunnable(dir, ctx.host)
+}
+
+func (ctx *GenCtx) javaRunnable(dir string, platform *Platform) *JavaModule {
 	name := ctx.moduleName(dir)
 
 	for _, u := range javaModuleUnits[name] {
 		if u.kind == juRunnable {
-			res := genModule(ctx, ModuleInstance{Path: source(dir), Kind: u.sub, Language: LangJava, Platform: ctx.host, Demand: demandSelf})
+			res := genModule(ctx, ModuleInstance{Path: source(dir), Kind: u.sub, Language: LangJava, Platform: platform, Demand: demandSelf})
 
 			return res.java
 		}
@@ -433,9 +437,13 @@ func (ctx *GenCtx) hasJavaJarUnit(dir string) bool {
 }
 
 func (ctx *GenCtx) javaJarTool(dir string) *JavaModule {
+	return ctx.javaJar(dir, ctx.host)
+}
+
+func (ctx *GenCtx) javaJar(dir string, platform *Platform) *JavaModule {
 	for _, u := range javaModuleUnits[ctx.moduleName(dir)] {
 		if u.kind == juJar {
-			return genModule(ctx, ModuleInstance{Path: source(dir), Kind: u.sub, Language: LangJava, Platform: ctx.host, Demand: demandSelf}).java
+			return genModule(ctx, ModuleInstance{Path: source(dir), Kind: u.sub, Language: LangJava, Platform: platform, Demand: demandSelf}).java
 		}
 	}
 
@@ -445,10 +453,16 @@ func (ctx *GenCtx) javaJarTool(dir string) *JavaModule {
 }
 
 func (ctx *GenCtx) javaToolResult(dir string) *ModuleEmitResult {
-	jm := ctx.javaTool(dir)
+	return ctx.javaFinalResult(dir, ctx.host)
+}
+
+// The module a directory dep of a Java directory resolves to: the runnable module of a
+// program, the jar of a library.
+func (ctx *GenCtx) javaFinalResult(dir string, platform *Platform) *ModuleEmitResult {
+	jm := ctx.javaRunnable(dir, platform)
 
 	if jm == nil {
-		jm = ctx.javaJarTool(dir)
+		jm = ctx.javaJar(dir, platform)
 	}
 
 	res := *jm.result
