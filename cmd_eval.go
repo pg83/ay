@@ -1926,9 +1926,16 @@ func (ev *CmdEval) emitNode(e *EmitContext, target VFS) NodeRef {
 
 		e.register(spec)
 
+		// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp): a GLOBAL output that
+		// is an input of the module goes to its global archive when the module uses the
+		// global command and the extension is in .GLOBAL_EXTS (TModuleDef::IsGlobalInput);
+		// otherwise TModuleBuilder::AddDep makes it a global source of the consumers.
 		if output.global {
-			e.moduleGlobals = append(e.moduleGlobals, output.path)
-			e.moduleGlobalInputs = append(e.moduleGlobalInputs, output.path)
+			if rel := output.path.relString(); e.moduleInput(rel) && e.globalArchiveInput(rel) {
+				e.collectObj(ref, output.path, SrcMeta{Prio: stmtPrioDefault, Global: true})
+			} else {
+				e.addGlobalOutput(output.path)
+			}
 		}
 	}
 
