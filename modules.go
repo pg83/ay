@@ -7069,18 +7069,20 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 		return strings.TrimPrefix(dirRel+"/", modulePath+"/")
 	}
 
-	excluded := func(dirRel, name string) bool {
-		for _, ex := range excludes {
-			if ok, _ := path.Match(ex, name); ok {
-				return true
-			}
+	// _DECL_IN_DIR_GLOB (build/ymake.core.conf) excludes ya.make and a.yaml and puts
+	// ${ARCADIA_ROOT}/**/ before every exclude of a call with SRCDIR; _LATE_GLOB takes
+	// them as TExcludeMatcher::AddExcludePattern (devtools/ymake/symbols/globs.cpp) does:
+	// below the source root or the module directory, ** spanning directories.
+	exclBase := ""
 
-			if ok, _ := path.Match(ex, dirRel+"/"+name); ok {
-				return true
-			}
-		}
+	if srcdir != "" {
+		exclBase = "${ARCADIA_ROOT}/**/"
+	}
 
-		return false
+	matchers := make([]*globMatcher, 0, len(excludes)+2)
+
+	for _, ex := range append([]string{"**/ya.make", "**/a.yaml"}, excludes...) {
+		matchers = append(matchers, globExcludeMatcher(styleSourcePath(modulePath, exclBase+ex)))
 	}
 
 	var files []string
@@ -7094,17 +7096,18 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 				return isDir
 			}
 
-			if isDir {
-				return recursive
-			}
-
 			if root != base {
 				rel = joinRel(base, strings.TrimPrefix(rel, root+"/"))
 			}
 
+			// TGlobPattern::ApplyRecursivePart does not enter an excluded directory.
+			if isDir {
+				return recursive && !globExcluded(matchers, rel, true)
+			}
+
 			dirRel, name := splitDirName(rel)
 
-			if matcher.match(name) && name != "ya.make" && name != "a.yaml" && !excluded(dirRel, name) {
+			if matcher.match(name) && !globExcluded(matchers, rel, false) {
 				if prefix := filePrefix(dirRel); prefix != "" {
 					files = append(files, prefix+name)
 				} else {

@@ -33,3 +33,22 @@ END()
                 self.assertIn(f"{root}/generate.py", node["inputs"])
                 self.assertEqual([path for path in node["inputs"] if "space" in path], [f"{root}/data/sub/with space.sql"])
                 self.assertEqual([path for path in node["inputs"] if "copy" in path], [f"{root}/data/sub/it's (copy).sql"])
+
+    def test_declared_directories_and_excludes_from_variables(self):
+        # DECLARE_IN_DIRS passes its DIRS and EXCLUDES to _DECL_IN_DIR_GLOB as they are
+        # substituted, and an exclude of a call with SRCDIR matches below any directory.
+        for name in ("api/fields.md", "api/README.md", "skills/one/SKILL.md", "skills/one/run.kt",
+                     "instructions/read.md", "instructions/write.md", "other/skip.md"):
+            self.write(f"res/contracts/{name}", "text\n")
+        self.write("generate.py", 'print("int answer() { return 42; }")\n')
+        self.write("ya.make", """LIBRARY()
+SET(ROOTS api skills instructions)
+SET(READ contracts/instructions/read.md)
+DECLARE_IN_DIRS(DATA * SRCDIR res/contracts RECURSIVE DIRS ${ROOTS} EXCLUDES **/README.md **/*.kt ${READ})
+RUN_PYTHON3(generate.py IN ${DATA_FILES} STDOUT generated.cpp)
+END()
+""")
+        node = self.node(self.graph(), "generated.cpp")
+        root = f"$(S)/{self.project_name}/res/contracts/"
+        declared = sorted(path.removeprefix(root) for path in node["inputs"] if path.startswith(root))
+        self.assertEqual(declared, ["api/fields.md", "instructions/write.md", "skills/one/SKILL.md"])
