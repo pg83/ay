@@ -5610,11 +5610,16 @@ func moduleAssignsLang(name TOK) bool {
 }
 
 func pythonSourceModuleType(name TOK) STR {
+	// SO_PROGRAM sets MODULE_TYPE to PROGRAM (build/ymake.core.conf).
+	if name == tokSoProgram {
+		return kwPROGRAM
+	}
+
 	if name == tokGoDll || isDllModuleType(name) {
 		return kwDLL
 	}
 
-	if isProgramModuleType(name) || name == tokSoProgram {
+	if isProgramModuleType(name) {
 		return kwPROGRAM
 	}
 

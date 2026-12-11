@@ -972,11 +972,14 @@ func (ctx *GenCtx) emitGlobalResults(result *ModuleEmitResult) {
 func picTransition(name TOK) bool {
 	// .TRANSITION=pic of YQL_INTERNALIZED_LIBRARY_FAT (build/conf/project_specific/yql_udf.conf):
 	// an internalized archive is linked into a shared library, so its closure is built as PIC.
-	return name == tokDll || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary || name == tokYqlInternalizedLibraryFat
+	// SO_PROGRAM takes it from DLL_UNIT (build/ymake.core.conf).
+	return name == tokDll || name == tokSoProgram || name == tokUdfBase || name == tokDllJava || isPythonDllModule(name) || name == tokYqlUdf || name == tokYqlUdfContrib || isYqlPythonUdfModule(name) || name == tokDynamicLibrary || name == tokYqlInternalizedLibraryFat
 }
 
+// SO_PROGRAM is a DLL whose command links an executable (module SO_PROGRAM: DLL of
+// build/ymake.core.conf).
 func isDllModuleType(name TOK) bool {
-	return name == tokDll || name == tokDllTool || isPythonDllModule(name)
+	return name == tokDll || name == tokDllTool || name == tokSoProgram || isPythonDllModule(name)
 }
 
 func isLinkingModuleType(name TOK) bool {

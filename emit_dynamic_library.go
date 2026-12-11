@@ -76,6 +76,16 @@ func dllOutputName(instance ModuleInstance, stmt *ModuleStmt) string {
 		}
 	}
 
+	// module SO_PROGRAM of build/ymake.core.conf: MODULE_PREFIX is empty, MODULE_SUFFIX .exe on
+	// Windows and empty elsewhere.
+	if stmt.Name == tokSoProgram {
+		prefix, suffix = "", ""
+
+		if env.bool(envOS_WINDOWS) {
+			suffix = ".exe"
+		}
+	}
+
 	if args.prefix != nil {
 		prefix = args.prefix.string()
 	}
