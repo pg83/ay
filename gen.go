@@ -1594,7 +1594,14 @@ func genSiblingModule(ctx *GenCtx, instance ModuleInstance) *ModuleEmitResult {
 
 	instance.Demand = demandNone
 
-	return genModule(ctx, instance)
+	at := ctx.exportLen
+	result := genModule(ctx, instance)
+
+	if at < ctx.exportLen {
+		ctx.exportLog.at(uint32(at)).sibling = true
+	}
+
+	return result
 }
 
 func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResult) {

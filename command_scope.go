@@ -74,6 +74,7 @@ type ExportEntry struct {
 	end      int32
 	step     ExportStep
 	replayed bool
+	sibling  bool
 }
 
 func (ctx *GenCtx) pushExport(entry ExportEntry) int32 {
@@ -134,7 +135,12 @@ func (ctx *GenCtx) replayExport() {
 		case exportVisit:
 			if entry.end > at+1 {
 				for next := at + 1; next < entry.end; next = log.at(uint32(next)).end {
-					replay(next)
+					// The render walk goes over the direct peers of a module only
+					// (TDirectPeerdirsVisitor, devtools/ymake/managed_deps_iter.h): a sibling
+					// submodule configured next to it is visited when a module peers it.
+					if !log.at(uint32(next)).sibling {
+						replay(next)
+					}
 				}
 			} else if module := entry.module; module != nil && module.exportAt != 0 {
 				replay(module.exportAt - 1)
