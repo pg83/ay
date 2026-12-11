@@ -282,3 +282,118 @@ func (c *Conf) excludesSubmodule(tag STR) bool {
 
 	return false
 }
+
+// The submodule the first pass over the makefile of a multimodule reads: the first of
+// OrderedSubModules (OrderSubModules, devtools/ymake/config/config.cpp).
+func (c *Conf) firstSubmodule(owner STR) STR {
+	variants, _ := c.tables.variants.get(owner)
+	suffix := "__from__" + owner.string()
+	first, order := STR(0), -1
+
+	for _, variant := range variants {
+		module, _ := c.tables.modules.get(variant.name)
+
+		if module == nil || order >= 0 && module.order >= order {
+			continue
+		}
+
+		if tag, ok := strings.CutSuffix(variant.value, suffix); ok {
+			first, order = internStr(tag), module.order
+		}
+	}
+
+	return first
+}
+
+type submoduleTags struct {
+	exclude map[STR]bool
+	only    bool
+}
+
+func (t submoduleTags) excludes(tag STR) bool {
+	excluded, specified := t.exclude[tag]
+
+	return excluded || t.only && !specified
+}
+
+// TDirParser::RefineSubModules (devtools/ymake/makefile_loader.cpp) reads ONLY_TAGS,
+// INCLUDE_TAGS and EXCLUDE_TAGS on the first pass over the makefile of a multimodule only,
+// the pass of its first submodule; the submodules that pass leaves out are erased before the
+// others are read, so a tag statement a later submodule reaches does not count.
+func (ctx *GenCtx) submoduleTagRules(instance ModuleInstance, owner, tag STR, d *ModuleData, stmts []Stmt) submoduleTags {
+	own := submoduleTags{exclude: d.excludeTags, only: d.onlyTags}
+	first := instance.Platform.conf.firstSubmodule(owner)
+
+	if first == 0 || first == tag || !stmtsMayRefineTags(stmts) {
+		return own
+	}
+
+	shape, ok := multimoduleShapes[owner][first]
+
+	if !ok {
+		return own
+	}
+
+	sibling := instance
+
+	sibling.Kind, sibling.Language, sibling.Alt, sibling.Demand = shape.kind, shape.language, shape.alt, demandNone
+
+	if rules, ok := ctx.firstPassTags[sibling]; ok {
+		return rules
+	}
+
+	where := ctx.whereModule
+
+	ctx.whereModule = sibling.Path
+
+	defer func() { ctx.whereModule = where }()
+
+	frame := ctx.pushFrame()
+
+	defer ctx.popFrame()
+
+	env := buildIfEnvInto(&frame.ifEnv, sibling)
+
+	frame.entry = moduleEntry{instance: sibling, dir: ctx.dirEntry(sibling.Path, sibling.Platform), discovering: true, firstPass: true}
+	macroAudit.muted.Add(1)
+
+	defer macroAudit.muted.Add(-1)
+
+	collectModuleInto(ctx, sibling, stmts, env, func(Warn) {}, &frame.d, nil)
+
+	rules := submoduleTags{exclude: maps.Clone(frame.d.excludeTags), only: frame.d.onlyTags}
+
+	if ctx.firstPassTags == nil {
+		ctx.firstPassTags = map[ModuleInstance]submoduleTags{}
+	}
+
+	ctx.firstPassTags[sibling] = rules
+
+	return rules
+}
+
+// Whether a makefile may refine the submodules of its multimodule: it names a tag statement
+// or includes a file, which may.
+func stmtsMayRefineTags(stmts []Stmt) bool {
+	for _, s := range stmts {
+		switch v := s.(type) {
+		case *IncludeStmt:
+			return true
+		case *IfStmt:
+			if stmtsMayRefineTags(v.Then) || stmtsMayRefineTags(v.Else) {
+				return true
+			}
+		case *UnknownStmt:
+			switch v.Name {
+			case tokOnlyTags, tokIncludeTags, tokExcludeTags:
+				return true
+			}
+
+			if stmtsMayRefineTags(v.Body) {
+				return true
+			}
+		}
+	}
+
+	return false
+}

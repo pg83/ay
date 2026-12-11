@@ -243,6 +243,7 @@ type GenCtx struct {
 	dllForStack         []string
 	includeStack        []STR
 	walking             map[ModuleInstance]bool
+	firstPassTags       map[ModuleInstance]submoduleTags
 	cyclesTolerated     int
 	traceStack          []string
 	scannerTarget       *IncludeScanner
@@ -1774,8 +1775,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		d.moduleVariants = sandboxVariants
 	}
 
-	tag := multimoduleSub(multimoduleOwner(declaration), instance.Kind, instance.Language, instance.Alt)
-	excluded := tag != 0 && (moduleExcludesTag(d, tag) || instance.Platform.conf.excludesSubmodule(tag))
+	owner := multimoduleOwner(declaration)
+	tag := multimoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
+	excluded := tag != 0 && (ctx.submoduleTagRules(instance, owner, tag, d, stmts).excludes(tag) || instance.Platform.conf.excludesSubmodule(tag))
 
 	if isSandboxPythonTask(moduleName) {
 		excluded = d.moduleVariants&sandboxPythonTaskVariantBit(instance) == 0
@@ -3536,6 +3538,9 @@ type moduleEntry struct {
 	py3After        bool
 	declareOnly     bool
 	discovering     bool
+	// A discovering read of the first submodule of a multimodule for its tag statements: the
+	// instance is read as it is.
+	firstPass bool
 }
 
 func (ctx *GenCtx) entryOf(d *ModuleData) *moduleEntry {
@@ -3576,6 +3581,10 @@ func (ctx *GenCtx) declareModule(d *ModuleData, declaration *ModuleStmt) bool {
 	}
 
 	instance := entry.instance
+
+	if entry.discovering && entry.firstPass {
+		return true
+	}
 
 	if entry.discovering {
 		target := ctx.rootInstanceForDeclarationVFS(instance.Path, demandNone, declaration)
