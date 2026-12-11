@@ -2053,8 +2053,28 @@ func (d *ModuleData) callConfMacro(ctx *GenCtx, modulePath string, kind ModuleKi
 
 func (d *ModuleData) expandBodyAtParse(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, macro STR, args []ANY, line int, env Environment, onWarn func(Warn), platform *Platform) {
 	name := platform.conf.moduleAlias(d.confModule, macro)
+	stmt := UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: line}
 
-	expandConfMacro(ctx, modulePath, kind, language, UnknownStmt{Name: internTokMaybeSTR(name), Raw: name, Args: args, Line: line}, true, env, d, onWarn, platform)
+	// TMakefileReader::Statement (devtools/ymake/makefile_loader.cpp) reads a statement the
+	// module renames (MacroAliases of .ALIASES) as the macro it names, and
+	// TModuleDef::ProcessModuleMacroCalls runs the base macros of that body as the statement
+	// is read: a plugin macro ay models keeps its statement, the body variables come from
+	// the macro the module names.
+	if name != macro && confBodyVariableMacros[internTokMaybeSTR(macro)] {
+		if aliased := platform.conf.alias(name); aliased != nil && !aliased.dirs {
+			d.deferBodyGuards(platform, aliased, 0)
+
+			if aliased.familyGuards {
+				d.deferFamilyGuards(platform, aliased, stmt, env, onWarn, modulePath)
+			}
+
+			d.applyBodyVariables(ctx, modulePath, kind, language, stmt, 0, env, onWarn, platform)
+
+			return
+		}
+	}
+
+	expandConfMacro(ctx, modulePath, kind, language, stmt, true, env, d, onWarn, platform)
 }
 
 func enumSerializationSkipped(d *ModuleData, language Language, env Environment, v *GenerateEnumSerializationStmt) bool {

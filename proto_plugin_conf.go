@@ -50,7 +50,9 @@ func confProtoPlugins(d *ModuleData, v UnknownStmt, env Environment, onWarn func
 		conf.macroCalls(macro, UnknownStmt{Raw: name, Args: args}, env, &d.confMacroDepth, onWarn, modulePath, visit)
 	}
 
-	name := v.macroName()
+	// TMakefileReader::Statement (devtools/ymake/makefile_loader.cpp) reads a statement the
+	// module renames (MacroAliases of .ALIASES) as the macro it names.
+	name := conf.moduleAlias(d.confModule, v.macroName())
 
 	if conf.alias(name) == nil {
 		return nil
