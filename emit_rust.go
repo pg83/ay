@@ -99,6 +99,14 @@ func (e *EmitContext) emitRustModule(result *ModuleEmitResult, peers []ResolvedP
 	input := func(file string) VFS {
 		p := e.moduleSourceVFS(internAny(file))
 
+		// ${input=TEXT:...} of _RUST_COMMAND (build/conf/rust.conf) is resolved as any input of
+		// a command: a name in the build tree is found only when something produces it
+		// (TPathResolver::CheckBuilt, devtools/ymake/resolver/path_resolver.cpp), else
+		// TModuleResolver::ResolvePath (devtools/ymake/module_resolver.cpp) reports it.
+		if p.isBuild() && e.codegen.lookup(p) == nil {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(instance.Path.relString()), Error: "cannot find source file: " + ymakeVFS(p)})
+		}
+
 		inputs = append(inputs, p)
 		textInputs = append(textInputs, p)
 
