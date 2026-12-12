@@ -18,7 +18,7 @@ import (
 // module that registers a generated file, which is what CheckByDirectories compares.
 
 // What TModule keeps for its UniqPeers: whether the module passes its peers to those that peer
-// it (TModule::PassPeers, devtools/ymake/module_state.cpp) and, when it does, its direct peers.
+// it (TModule::PassPeers, devtools/ymake/module_state.h) and, when it does, its direct peers.
 type PeerReach struct {
 	pass  bool
 	peers []peerReachEdge
