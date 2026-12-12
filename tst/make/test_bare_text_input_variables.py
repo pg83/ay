@@ -68,6 +68,23 @@ END()
         root = f"$(S)/{self.project_name}/data"
         self.assertEqual(sorted(files), [f"{root}/a.sql", f"{root}/sub/b.sql"])
 
+    def test_declared_files_follow_their_names_in_each_directory(self):
+        # Each directory is a glob node of its own, and ymake orders the files of a glob node
+        # by their names (TYMake::SortAllEdges): the variable lists the directories in their
+        # order and the files of each by name, nested ones among them.
+        names = ["zdir/z.sql", "zdir/b/x.sql", "zdir/a.sql", "adir/m.sql", "adir/c/w.sql", "adir/B.sql"]
+        for name in names:
+            self.write(name, "SELECT 1;\n")
+        self.write("generate.py", 'print("int answer() { return 42; }")\n')
+        self.write("ya.make", "LIBRARY()\nDECLARE_IN_DIRS(DATA *.sql RECURSIVE DIRS zdir adir)\n"
+                   "RUN_PYTHON3(generate.py --files \\${DATA_FILES} IN ${DATA_FILES} STDOUT generated.cpp)\nEND()\n")
+        node = self.node(self.graph(), "generated.cpp")
+        args = [arg for cmd in node["cmds"] for arg in cmd["cmd_args"]]
+        prefix = f"/{self.project_name}/"
+        expected = ["zdir/a.sql", "zdir/b/x.sql", "zdir/z.sql", "adir/B.sql", "adir/c/w.sql", "adir/m.sql"]
+        self.assertEqual([arg.split(prefix, 1)[1] for arg in args[args.index("--files") + 1:]], expected)
+        self.assertEqual([path.split(prefix, 1)[1] for path in node["inputs"] if "dir/" in path], expected)
+
     def test_java_library_command_takes_declared_files(self):
         # DECLARE_IN_DIRS fills its variable in any module: a command of a Java library takes
         # the declared files as inputs and, through an escaped reference, as arguments.

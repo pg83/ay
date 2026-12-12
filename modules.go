@@ -7082,6 +7082,7 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 	for _, dir := range dirs {
 		base := rootRel(dir)
 		root := cleanRel(base)
+		start := len(files)
 
 		fs.walk(root, func(rel string, isDir bool) bool {
 			if rel == root {
@@ -7106,6 +7107,11 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 
 			return false
 		})
+
+		// Each directory is a glob node of its own, and TYMake::SortAllEdges
+		// (devtools/ymake/ymake.cpp) orders the files of a glob node by their names
+		// (TNodeEdgesComparator), which the variable takes.
+		slices.Sort(files[start:])
 	}
 
 	value := strings.Join(files, " ")
