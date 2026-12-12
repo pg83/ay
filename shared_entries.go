@@ -116,3 +116,47 @@ func (e *EmitContext) inScope(in ModuleCCInputs, scope *SharedCompileScope) Modu
 
 	return in
 }
+
+type otherSubmodules struct {
+	first ModuleInstance
+	owner STR
+}
+
+// TDirParser (devtools/ymake/makefile_loader.cpp) reads the makefile of a multimodule for every
+// submodule its tags allow, the ones that disable START_TARGET included: they are configured,
+// though they are not results, and the outputs they share with the start targets are theirs to
+// assemble when they come later in the order. The JSON walk does not start from them, so a
+// start directory configures them after everything the walk reaches.
+func (ctx *GenCtx) configureOtherSubmodules() {
+	for _, pending := range ctx.otherSubmodules {
+		ctx.configureSubmodules(pending.first, pending.owner)
+	}
+
+	ctx.otherSubmodules = nil
+}
+
+func (ctx *GenCtx) configureSubmodules(first ModuleInstance, owner STR) {
+	conf := first.Platform.conf
+	shapes := conf.submoduleShapes(owner)
+
+	if shapes == nil {
+		shapes = conf.portedShapes(owner)
+	}
+
+	for _, variant := range conf.peerVariants(owner) {
+		shape, ok := shapes[variant.sub]
+
+		if !ok {
+			continue
+		}
+
+		sibling := first
+
+		sibling.Kind, sibling.Language, sibling.Alt, sibling.Demand = shape.kind, shape.language, shape.alt, demandNone
+		sibling.Peer, sibling.PeerFrom, sibling.PeerTags = 0, 0, 0
+
+		if ctx.memoGet(sibling) == nil {
+			genSiblingModule(ctx, sibling)
+		}
+	}
+}

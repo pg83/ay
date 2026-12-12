@@ -255,6 +255,7 @@ type GenCtx struct {
 	scannerHost         *IncludeScanner
 	buckets             *BucketCache
 	sharedEntries       map[sharedEntryKey]*sharedEntry
+	otherSubmodules     []otherSubmodules
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]
 	tools               DenseMap[ARG, *ModuleEmitResult]
 	toolsBuilding       []ARG
@@ -461,6 +462,7 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets Ma
 
 	suites := ctx.prepareDiscoveredModuleTests(discovered)
 
+	ctx.configureOtherSubmodules()
 	ctx.flushFbsFlatcRecipes()
 	ctx.bindCommandScopes()
 	ctx.bindForeignTools()

@@ -324,6 +324,10 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 		results = append(results, result)
 	}
 
+	if owner := multimoduleOwner(target.Declaration); owner != 0 {
+		ctx.otherSubmodules = append(ctx.otherSubmodules, otherSubmodules{first: ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration), owner: owner})
+	}
+
 	return results
 }
 
