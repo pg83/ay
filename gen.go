@@ -255,7 +255,11 @@ type GenCtx struct {
 	scannerTarget       *IncludeScanner
 	scannerHost         *IncludeScanner
 	buckets             *BucketCache
-	chkPeersBuckets     map[chkPeersBucketKey][]VFS
+	chkPeersBuckets     map[chkPeersBucketKey]chkPeersBucketOwners
+	chkPeersOwners      []VFS
+	chkPeersVisit       uint32
+	chkPeersWalk        uint32
+	chkPeersQueue       []*ModuleEmitResult
 	sharedEntries       map[sharedEntryKey]*sharedEntry
 	otherSubmodules     []otherSubmodules
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]

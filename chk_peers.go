@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"unsafe"
 )
 
 // TYMake::FindMissingPeerdirs (devtools/ymake/node_printer.cpp) checks every module of the
@@ -17,10 +18,11 @@ import (
 // module that registers a generated file, which is what CheckByDirectories compares.
 
 // What TModule keeps for its UniqPeers: whether the module passes its peers to those that peer
-// it (TModule::PassPeers, devtools/ymake/module_state.cpp) and its direct peers.
+// it (TModule::PassPeers, devtools/ymake/module_state.cpp) and, when it does, its direct peers.
 type PeerReach struct {
 	pass  bool
 	peers []peerReachEdge
+	walk  uint32
 }
 
 type peerReachEdge struct {
@@ -37,7 +39,7 @@ func (e *EmitContext) peerReach(resolved []ResolvedPeer) *PeerReach {
 	}
 
 	env := Environment{s: &e.frame.ifEnv}
-	reach := &PeerReach{peers: make([]peerReachEdge, 0, len(resolved))}
+	reach := &PeerReach{}
 
 	if kind, _ := env.s.lookup(envPassPeers); kind != envAbsent {
 		reach.pass = utilIsTrue(env.string(envPassPeers))
@@ -46,68 +48,176 @@ func (e *EmitContext) peerReach(resolved []ResolvedPeer) *PeerReach {
 		reach.pass = nodeType == "Bundle" || nodeType == "Library" && !conf.moduleUsesPeers(module)
 	}
 
-	for _, peer := range resolved {
-		reach.peers = append(reach.peers, peerReachEdge{dir: peer.path.source(), result: peer.result})
+	if reach.pass {
+		reach.peers = make([]peerReachEdge, 0, len(resolved))
+
+		for _, peer := range resolved {
+			reach.peers = append(reach.peers, peerReachEdge{dir: peer.path.source(), result: peer.result})
+		}
 	}
 
 	return reach
 }
 
-// The directories of the module and of its UniqPeers: the direct peers, and the peers of those
-// that pass them (TTransitivePeersCollector::Collect).
-func (e *EmitContext) peerReachDirs(resolved []ResolvedPeer) map[VFS]bool {
-	dirs := map[VFS]bool{e.instance.Path: true}
-	seen := map[*ModuleEmitResult]bool{}
+// The owners among the given ones whose directory is not that of a UniqPeer of the module: the
+// direct peers, and the peers of those that pass them (TTransitivePeersCollector::Collect),
+// level by level until every owner is found.
+func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []VFS {
+	ctx := e.ctx
 
-	var walk func(edges []peerReachEdge)
+	ctx.chkPeersWalk++
 
-	walk = func(edges []peerReachEdge) {
-		for _, edge := range edges {
-			dirs[edge.dir] = true
+	stamp := ctx.chkPeersWalk
+	left := owners
+	queue := ctx.chkPeersQueue[:0]
 
-			if r := edge.result; r != nil && !seen[r] {
-				seen[r] = true
+	defer func() { ctx.chkPeersQueue = queue[:0] }()
 
-				if r.peerReach != nil && r.peerReach.pass {
-					walk(r.peerReach.peers)
-				}
+	reach := func(dir VFS) bool {
+		if i := slices.Index(left, dir); i >= 0 {
+			left[i] = left[len(left)-1]
+			left = left[:len(left)-1]
+		}
+
+		return len(left) == 0
+	}
+
+	for _, peer := range resolved {
+		if reach(peer.path.source()) {
+			return nil
+		}
+
+		queue = append(queue, peer.result)
+	}
+
+	for i := 0; i < len(queue); i++ {
+		result := queue[i]
+
+		if result == nil || result.peerReach == nil || !result.peerReach.pass || result.peerReach.walk == stamp {
+			continue
+		}
+
+		result.peerReach.walk = stamp
+
+		for _, edge := range result.peerReach.peers {
+			if reach(edge.dir) {
+				return nil
 			}
+
+			queue = append(queue, edge.result)
 		}
 	}
 
-	walk(e.peerReach(resolved).peers)
-
-	return dirs
+	return left
 }
 
-// The generated files of a bucket of an include closure, which many closures share.
-func (ctx *GenCtx) generatedClosureMembers(bucket []VFS) []VFS {
-	key := chkPeersBucketKey{first: &bucket[0], n: len(bucket)}
+// A bucket of an include closure by its interned elements, which many closures share.
+type chkPeersBucketKey struct {
+	data uintptr
+	n    int
+}
 
-	if members, ok := ctx.chkPeersBuckets[key]; ok {
-		return members
+// The modules that generate the files of a bucket, taken once every file has its producer
+// (a placeholder of the registry has none yet), and the last check that went through it.
+type chkPeersBucketOwners struct {
+	visit    uint32
+	start, n uint32
+	final    bool
+}
+
+// The first bucket of an include closure, which holds the files of the build root
+// (closureBucketIndex), or nil.
+func closureGeneratedBucket(closure Closure) []VFS {
+	if buckets := closure.bucketList(); len(buckets) != 0 && buckets[0][0].isBuild() {
+		return buckets[0]
 	}
 
-	var members []VFS
+	return nil
+}
 
-	for _, v := range bucket {
-		if v.isBuild() {
-			members = append(members, v)
-		}
-	}
+// The modules that generate the files the include closures of the module reach, each bucket
+// once.
+func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
+	ctx := e.ctx
+
+	ctx.chkPeersVisit++
+
+	visit := ctx.chkPeersVisit
 
 	if ctx.chkPeersBuckets == nil {
-		ctx.chkPeersBuckets = map[chkPeersBucketKey][]VFS{}
+		ctx.chkPeersBuckets = map[chkPeersBucketKey]chkPeersBucketOwners{}
 	}
 
-	ctx.chkPeersBuckets[key] = members
+	for _, closure := range e.includeClosures {
+		if closure.self.isBuild() {
+			if info := e.codegen.lookup(closure.self); info != nil {
+				fn(info.OwnerModule)
+			}
+		}
 
-	return members
+		bucket := closureGeneratedBucket(closure)
+
+		if bucket == nil {
+			continue
+		}
+
+		key := chkPeersBucketKey{data: uintptr(unsafe.Pointer(unsafe.SliceData(bucket))), n: len(bucket)}
+		state := ctx.chkPeersBuckets[key]
+
+		if state.visit == visit {
+			continue
+		}
+
+		state.visit = visit
+
+		if !state.final {
+			start := len(ctx.chkPeersOwners)
+			final := true
+
+			for _, v := range bucket {
+				info := e.codegen.lookup(v)
+
+				if info == nil || info.InputsOnly {
+					final = false
+
+					continue
+				}
+
+				if !slices.Contains(ctx.chkPeersOwners[start:], info.OwnerModule) {
+					ctx.chkPeersOwners = append(ctx.chkPeersOwners, info.OwnerModule)
+				}
+			}
+
+			if !final {
+				ctx.chkPeersBuckets[key] = state
+
+				for _, owner := range ctx.chkPeersOwners[start:] {
+					fn(owner)
+				}
+
+				ctx.chkPeersOwners = ctx.chkPeersOwners[:start]
+
+				continue
+			}
+
+			state.final, state.start, state.n = true, uint32(start), uint32(len(ctx.chkPeersOwners)-start)
+		}
+
+		ctx.chkPeersBuckets[key] = state
+
+		for _, owner := range ctx.chkPeersOwners[state.start : state.start+state.n] {
+			fn(owner)
+		}
+	}
 }
 
-type chkPeersBucketKey struct {
-	first *VFS
-	n     int
+// The module that generates a file, when it is not the module itself.
+func (e *EmitContext) foreignOwner(v VFS) VFS {
+	if info := e.codegen.lookup(v); info != nil && info.OwnerModule != e.instance.Path {
+		return info.OwnerModule
+	}
+
+	return 0
 }
 
 // TMissedPeerDetectProc::Leave at the module node, for the include closures of the sources the
@@ -117,18 +227,27 @@ func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
 		return
 	}
 
+	var owners []VFS
+
+	e.eachClosureOwner(func(owner VFS) {
+		if owner != 0 && owner != e.instance.Path && !slices.Contains(owners, owner) {
+			owners = append(owners, owner)
+		}
+	})
+
+	unreached := e.unreachedOwners(resolved, owners)
+
+	if len(unreached) == 0 {
+		return
+	}
+
 	var used []VFS
 
 	seen := map[VFS]bool{}
 
 	consider := func(v VFS) {
-		if seen[v] {
-			return
-		}
-
-		seen[v] = true
-
-		if info := e.codegen.lookup(v); info != nil && info.OwnerModule != 0 && info.OwnerModule != e.instance.Path {
+		if !seen[v] && slices.Contains(unreached, e.foreignOwner(v)) {
+			seen[v] = true
 			used = append(used, v)
 		}
 	}
@@ -138,31 +257,19 @@ func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
 			consider(closure.self)
 		}
 
-		for _, bucket := range closure.bucketList() {
-			if len(bucket) == 0 {
-				continue
-			}
-
-			for _, v := range e.ctx.generatedClosureMembers(bucket) {
-				consider(v)
-			}
+		for _, v := range closureGeneratedBucket(closure) {
+			consider(v)
 		}
 	}
-
-	if len(used) == 0 {
-		return
-	}
-
-	dirs := e.peerReachDirs(resolved)
 
 	slices.SortFunc(used, func(a, b VFS) int { return strings.Compare(a.relString(), b.relString()) })
 
 	reported := map[VFS]bool{}
 
 	for _, file := range used {
-		owner := e.codegen.lookup(file).OwnerModule
+		owner := e.foreignOwner(file)
 
-		if dirs[owner] || reported[owner] {
+		if reported[owner] {
 			continue
 		}
 
