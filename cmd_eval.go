@@ -92,6 +92,9 @@ type CmdEval struct {
 	includes  []ANY
 	induced   []TypedInclude
 	peers     []VFS
+	// The nodes of the peers: ymake makes the node of every input a dependency, and a
+	// descriptor peer is not among the generated files.
+	peerRefs  []NodeRef
 	auto      bool
 	syntactic int
 	kv        KV
@@ -368,6 +371,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
+	ev.peerRefs = nil
 	ev.induced, ev.lateOuts = ev.induced[:0], ev.lateOuts[:0]
 	ev.kv = KV{}
 	ev.preeval = 0
@@ -1892,6 +1896,14 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 		}
 	}
 
+	var deps []NodeRef
+
+	for _, ref := range ev.peerRefs {
+		if ref != 0 && !slices.Contains(deps, ref) {
+			deps = append(deps, ref)
+		}
+	}
+
 	outputs := na.vfs.alloc(len(ev.outputs) + 1)[:0]
 
 	first := target
@@ -1923,6 +1935,7 @@ func (ev *CmdEval) node(e *EmitContext, target VFS) (NodeSpec, []NodeRef) {
 		Inputs:         na.rootInputList(na.vfsList(binaries...), appendRootInputRuns(nil, sources)...),
 		Outputs:        outputs[:len(outputs):len(outputs)],
 		KV:             e.ctx.sharedKV(ev.kv),
+		DepRefs:        na.refList(deps...),
 		ForeignDepRefs: toolRefs}, input: InputSpec{text: text, tools: binaries},
 	}
 
@@ -1998,10 +2011,10 @@ func (ev *CmdEval) renderModuleCommand(e *EmitContext, text STR) {
 
 		e.ctx.onWarn(Warn{Kind: WarnMisconfiguration, Where: makeFileWhere(e.instance.Path.relString()), Error: "input dependency in [unspecified macro] " + link + ymakeVFS(v) + " points to a directory and cannot be processed. Please provide a file path instead."})
 
-		locals, peers := ev.locals, ev.peers
+		locals, peers, peerRefs := ev.locals, ev.peers, ev.peerRefs
 
 		ev.start(ev.ctx, ev.host, ev.name)
-		ev.locals, ev.peers = locals, peers
+		ev.locals, ev.peers, ev.peerRefs = locals, peers, peerRefs
 		ev.render(ev.ctx.cmdFragment(strFailModuleCmd).script)
 
 		return

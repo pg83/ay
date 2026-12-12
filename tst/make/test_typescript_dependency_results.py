@@ -140,6 +140,24 @@ END()
         self.assertFalse(any(output.startswith(prefix) and output.endswith((".a", ".jar", ".protodesc", ".pyres"))
                              for node in graph["graph"] for output in node["outputs"]))
 
+    def test_descriptor_peers_are_dependencies_of_the_module(self):
+        # ymake makes the node of every input a dependency, the descriptors of the DESC_PROTO
+        # peers in the PEERS of _TS_PROTO_IMPL (build/conf/ts/ts_proto.conf) among them.
+        self.write("cloud/ya.make", "PROTO_LIBRARY()\nEXCLUDE_TAGS(GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO)\nSRCS(cloud.proto)\nEND()\n")
+        self.write("cloud/cloud.proto", 'syntax = "proto3"; package e2e; message Cloud { int32 value = 1; }\n')
+        self.write("base/ya.make", "PROTO_LIBRARY()\nINCLUDE_TAGS(TS_PROTO TS_PREPARE_DEPS)\n"
+                   f"EXCLUDE_TAGS(GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO)\nPEERDIR({PROJECT}/cloud)\nSRCS(base.proto)\nEND()\n")
+        self.write("base/base.proto", 'syntax = "proto3"; package e2e; message Base { int32 value = 1; }\n')
+        self.schema("INCLUDE_TAGS(TS_PROTO TS_PREPARE_DEPS)\nEXCLUDE_TAGS(GO_PROTO JAVA_PROTO PY_PROTO PY3_PROTO)",
+                    f"PEERDIR({PROJECT}/base)")
+        self.write("ya.make", "RECURSE(schema)\n")
+        graph = self.graph()
+        outputs = {node["uid"]: node["outputs"][0] for node in graph["graph"]}
+        node = self.node(graph, "schema/output.tar")
+        descriptors = [path for path in node["inputs"] if path.endswith(".self.protodesc")]
+        self.assertIn(f"$(B)/{PROJECT}/cloud/{PROJECT}-cloud.self.protodesc", descriptors)
+        self.assertEqual(sorted(outputs[uid] for uid in node["deps"] if outputs[uid] in descriptors), sorted(descriptors))
+
     def test_raw_proto_peer_brings_the_descriptor_peers_of_its_own(self):
         # TS_PROTO resolves a raw proto peer to its DESC_PROTO variant (PEERDIR_TAGS of
         # _TS_PROTO_IMPL, build/conf/ts/ts_proto.conf), which peers the builtin descriptors

@@ -1973,6 +1973,7 @@ func (e *EmitContext) emitNotsModule() *ModuleEmitResult {
 	}
 
 	ev.peers = concat(paths, closure.sbomPaths)
+	ev.peerRefs = concat(closure.refs, closure.sbomRefs)
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}, {name: strPeers, values: peers, bound: true}}
 
 	if d.moduleStmt.Name == tokProtoLibrary && instance.Language != LangTSPrepare {
