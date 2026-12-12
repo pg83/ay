@@ -171,17 +171,59 @@ type otherSubmodules struct {
 	owner STR
 }
 
+type multimoduleDir struct {
+	path     VFS
+	platform *Platform
+}
+
 // TDirParser (devtools/ymake/makefile_loader.cpp) reads the makefile of a multimodule for every
-// submodule its tags allow, the ones that disable START_TARGET included: they are configured,
-// though they are not results, and the outputs they share with the start targets are theirs to
-// assemble when they come later in the order. The JSON walk does not start from them, so a
-// start directory configures them after everything the walk reaches.
+// submodule its tags allow, whichever submodule a PEERDIR or a start directory asked for, the
+// ones that disable START_TARGET included: they are configured, though they are not results, and
+// the outputs they share with the submodules the walk reaches are theirs to assemble when they
+// come later in the order. The JSON walk does not start from them, so they are configured after
+// everything the walk reaches, and the multimodules their own peers reach in turn.
 func (ctx *GenCtx) configureOtherSubmodules() {
-	for _, pending := range ctx.otherSubmodules {
-		ctx.configureSubmodules(pending.first, pending.owner)
+	for len(ctx.otherSubmodules) > 0 {
+		pending := ctx.otherSubmodules
+
+		ctx.otherSubmodules = nil
+
+		for _, p := range pending {
+			ctx.configureSubmodules(p.first, p.owner)
+		}
+	}
+}
+
+// A submodule of a multimodule was configured: its makefile configures the other ones too.
+func (ctx *GenCtx) noteMultimodule(instance ModuleInstance, declaration *ModuleStmt) {
+	owner := multimoduleOwner(declaration)
+
+	if owner == 0 {
+		return
 	}
 
-	ctx.otherSubmodules = nil
+	conf := instance.Platform.conf
+
+	if conf.submoduleShapes(owner) == nil && conf.portedShapes(owner) == nil {
+		return
+	}
+
+	key := multimoduleDir{path: instance.Path, platform: instance.Platform}
+
+	if ctx.multimoduleDirs[key] {
+		return
+	}
+
+	if ctx.multimoduleDirs == nil {
+		ctx.multimoduleDirs = map[multimoduleDir]bool{}
+	}
+
+	ctx.multimoduleDirs[key] = true
+
+	first := ctx.rootInstanceForDeclarationVFS(instance.Path, demandNone, declaration)
+
+	first.Platform = instance.Platform
+	ctx.otherSubmodules = append(ctx.otherSubmodules, otherSubmodules{first: first, owner: owner})
 }
 
 func (ctx *GenCtx) configureSubmodules(first ModuleInstance, owner STR) {

@@ -262,6 +262,7 @@ type GenCtx struct {
 	chkPeersQueue       []*ModuleEmitResult
 	sharedEntries       map[sharedEntryKey]*sharedEntry
 	otherSubmodules     []otherSubmodules
+	multimoduleDirs     map[multimoduleDir]bool
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]
 	tools               DenseMap[ARG, *ModuleEmitResult]
 	toolsBuilding       []ARG
@@ -1746,6 +1747,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			result.testPeers = ctx.appendPeerList(result.testPeers, frame.testPeers)
 			result.variantOrder = variantOrder
 			result.recordTransitive(ctx, &frame.d, frame.tools, instance.Platform, len(frame.testPeers) != 0)
+			ctx.noteMultimodule(instance, frame.entry.declaration)
 		}
 	}()
 
