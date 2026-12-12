@@ -26,7 +26,11 @@ func (jm *JavaModule) runnableOutputs() []VFS {
 	dir := build(jm.dir, "/", jm.name)
 
 	if d.uberjar {
-		outs := []VFS{jm.target, build(jm.dir, "/", jm.name, ".run.cp.jar.cplst"), build(dir.relString(), "/", jm.name, ".jar"), build(jm.dir, "/", jm.name, ".tar")}
+		outs := []VFS{jm.target, build(jm.dir, "/", jm.name, ".run.cp.jar.cplst"), build(dir.relString(), "/", jm.name, ".jar")}
+
+		if d.taredClasspath {
+			outs = append(outs, build(jm.dir, "/", jm.name, ".tar"))
+		}
 
 		for _, s := range d.generateScripts {
 			for _, gs := range javaGenerateScripts(s) {
@@ -47,7 +51,11 @@ func (jm *JavaModule) runnableOutputs() []VFS {
 		outs = append(outs, build(jm.dir, "/run.sh"))
 	}
 
-	outs = append(outs, build(jm.dir, "/", jm.name, ".run.cp.jar.cplst"), build(jm.dir, "/", jm.name, ".tar"))
+	outs = append(outs, build(jm.dir, "/", jm.name, ".run.cp.jar.cplst"))
+
+	if d.taredClasspath {
+		outs = append(outs, build(jm.dir, "/", jm.name, ".tar"))
+	}
 
 	for _, s := range d.generateScripts {
 		for _, gs := range javaGenerateScripts(s) {
@@ -241,7 +249,10 @@ func (ctx *GenCtx) javaEmitRunnable(jm *JavaModule) {
 			b.deps = append(b.deps, ref)
 		}
 
-		b.cmd(append(b.python(buildScriptsFindAndTarPy), tarball.any()), cpDir)
+		if d.taredClasspath {
+			b.cmd(append(b.python(buildScriptsFindAndTarPy), tarball.any()), cpDir)
+		}
+
 		b.javaScriptgenScripts(jm, globals, closure, jdk)
 		b.outputs = append(b.outputs, lateOuts...)
 		b.setKV(pkUJ, pcNone, false)
@@ -298,7 +309,11 @@ func (ctx *GenCtx) javaEmitRunnable(jm *JavaModule) {
 	}
 
 	b.cmd(append(mk, strYaEndCommandFile.any()), 0)
-	b.cmd(append(b.python(buildScriptsFindAndTarPy), tarball.any()), cpDir)
+
+	if d.taredClasspath {
+		b.cmd(append(b.python(buildScriptsFindAndTarPy), tarball.any()), cpDir)
+	}
+
 	b.javaScriptgenScripts(jm, globals, closure, jdk)
 	b.outputs = append(b.outputs, lateOuts...)
 	b.closure(closure, ctx.javaManagedLen(jm))

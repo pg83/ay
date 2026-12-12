@@ -391,6 +391,7 @@ var (
 	envSTRIP                                  = internEnv("STRIP")
 	envSbomGenerationAllowed                  = internEnv("SBOM_GENERATION_ALLOWED")
 	envSbrUIDExt                              = internEnv("SBR_UID_EXT")
+	envTaredClasspath                         = internEnv("TARED_CLASSPATH")
 	envSdcInstallKinds                        = internEnv("SDC_INSTALL_KINDS")
 	envSdcPackageName                         = internEnv("SDC_PACKAGE_NAME")
 	envSdcPlatform                            = internEnv("SDC_PLATFORM")

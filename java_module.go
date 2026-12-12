@@ -319,6 +319,7 @@ type JavaData struct {
 	externalDeps           []string
 	addDLLs                bool
 	disableScriptgen       bool
+	taredClasspath         bool
 	enablePreview          bool
 	unittestDir            string
 	unittestMod            string

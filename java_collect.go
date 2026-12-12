@@ -234,6 +234,9 @@ func collectJavaData(ctx *GenCtx, jm *JavaModule, stmts []Stmt, env Environment)
 	}
 	d.peerRules.transparent = d.peerRules.requireDM && env.is(envDependencyManagementTransparent, strYes)
 	d.sbrUIDExt = env.string(envSbrUIDExt)
+	// _JAR_RUNNABLE (build/conf/java.conf) puts TAR_CLASSPATH into LINK_JAR_PROGRAM when
+	// TARED_CLASSPATH is yes after the module is read.
+	d.taredClasspath = env.is(envTaredClasspath, strYes)
 
 	// The style check of a Java module uses the latest JDK: the plugin peers to the
 	// variable JDK_LATEST_PEERDIR and the dart field JDK_LATEST_VERSION is the variable of
