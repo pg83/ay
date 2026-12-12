@@ -188,7 +188,13 @@ func (e *EmitContext) collectModuleGlobalSource(src ANY) bool {
 	return true
 }
 
+// TModule::FinalizeConfig (devtools/ymake/module_state.cpp) sets UseGlobalCmd only for a module
+// with .GLOBAL_CMD; the GLOBAL inputs of any other one stay its own.
 func (d *ModuleData) useGlobalCmd(p *Platform) bool {
+	if d.confModule != nil && p.conf.moduleGlobalCommand(d.confModule) == "" {
+		return false
+	}
+
 	switch d.unit.Type {
 	case tokPy2Library, tokPy3Library, tokPy23Library:
 		return true
