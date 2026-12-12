@@ -426,6 +426,39 @@ func relativePath(path, root string) string {
 	return strings.Join(append(parts, p[common:]...), "/")
 }
 
+// baseValue is the value a variable takes inside its own definition. TCommands::GetVariableDefinition
+// (devtools/ymake/command_store.cpp) follows TYVar::BaseVal once for each definition of the
+// variable being inlined; the value a module sets has the value of the configuration as its base
+// (TVars::SetValue, devtools/ymake/vars.h, with the configuration the base of the module
+// variables in module_state.cpp), and the configuration value has none.
+func (ev *CmdEval) baseValue(id ENV, name STR) STR {
+	depth := 0
+
+	for _, e := range ev.expanding {
+		if e == id {
+			depth++
+		}
+	}
+
+	kind, value := ev.vars.s.lookup(id)
+
+	if depth == 1 && ev.instance.Platform != nil {
+		base := ev.instance.Platform.ifEnv
+
+		if baseKind, baseValue := base.s.lookup(id); baseKind != envAbsent && (baseKind != kind || baseValue != value) {
+			if baseKind != envStr {
+				baseValue = internStr(base.string(id))
+			}
+
+			return baseValue
+		}
+	}
+
+	ev.unsupported("variable $" + name.string() + " that refers to itself")
+
+	return 0
+}
+
 func (ev *CmdEval) unsupported(what string) {
 	throwFmt("%s: %s in the command template is not supported yet", ev.name.string(), what)
 }
@@ -692,7 +725,9 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	}
 
 	if slices.Contains(ev.expanding, id) {
-		ev.unsupported("variable $" + t.name.string() + " that refers to itself")
+		if value = ev.baseValue(id, t.name); value == 0 || value == strEmpty {
+			return out
+		}
 	}
 
 	fragment := ev.ctx.cmdFragment(value)
@@ -1780,7 +1815,9 @@ func (ev *CmdEval) inlineScript(t CmdTerm) bool {
 		}
 
 		if slices.Contains(ev.expanding, id) {
-			ev.unsupported("variable $" + t.name.string() + " that refers to itself")
+			if value = ev.baseValue(id, t.name); value == 0 || value == strEmpty {
+				return true
+			}
 		}
 
 		ev.expanding = append(ev.expanding, id)
