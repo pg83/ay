@@ -281,6 +281,11 @@ func (ctx *GenCtx) javaRegisterOutputs(jm *JavaModule, frame *ModuleFrame) {
 
 	if jm.unit.kind == juJar {
 		ctx.javaRegisterSwigJsrcs(jm)
+	}
+
+	// RUN_JAVA_PROGRAM (build/conf/java.conf) is a macro of every Java module that does
+	// not ignore it, EXTERNAL_JAVA_LIBRARY among them.
+	if jm.unit.kind == juJar || jm.unit.kind == juExternal {
 		ctx.javaRegisterRunPrograms(jm)
 	}
 

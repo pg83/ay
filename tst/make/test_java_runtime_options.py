@@ -31,6 +31,18 @@ class JavaRuntimeOptionsTest(MakeTest):
         self.assertIn("Generator", args)
         self.assertNotIn("ADD_SRCS_TO_CLASSPATH", args)
 
+    def test_external_library_takes_the_jar_its_program_generates(self):
+        # RUN_JAVA_PROGRAM (build/conf/java.conf) is a macro of EXTERNAL_JAVA_LIBRARY too: the
+        # jar it generates is an input of the library (.EXTS=.jsrc .java .jar .mf).
+        self.generator()
+        self.write("ya.make", f"EXTERNAL_JAVA_LIBRARY()\nJDK_VERSION(17)\nRUN_JAVA_PROGRAM(Generator -o generated.jar CLASSPATH {PROJECT}/tool OUT generated.jar)\nEND()\n")
+        graph = self.graph()
+        generated = self.node(graph, "generated.jar")
+        self.assertIn(f"$(B)/{PROJECT}/tool/generator.run.cp.jar", generated["inputs"])
+        library = self.node(graph, f"{self.project_name}.jar")
+        self.assertIn(f"$(B)/{PROJECT}/generated.jar", library["inputs"])
+        self.assertIn(generated["uid"], library["deps"])
+
     def test_relative_generator_cwd_keeps_the_requested_path(self):
         self.generator()
         self.write("ya.make", f"JAVA_LIBRARY(answer)\nJDK_VERSION(17)\nRUN_JAVA_PROGRAM(Generator ${{BINDIR}}/Generated.java CLASSPATH {PROJECT}/tool CWD work OUT Generated.java)\nEND()\n")
