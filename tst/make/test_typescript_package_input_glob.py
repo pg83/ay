@@ -72,6 +72,17 @@ class TypescriptPackageInputGlobTest(MakeTest):
         self.assertEqual(self.check_files(self.graph("-t"), "test-results/ts_lint_check/meta.json"),
                          ["src/a.ts", "src/nested/with space.ts", "src/z.ts"])
 
+    def test_package_keeps_unknown_variables_in_source_names(self):
+        self.package(macros="TS_LINT(check node --check)")
+        names = ["src/a.ts", "src/routes/tickets.$ticketKey.tsx"]
+        for name in names:
+            self.write(name, "export {};\n")
+
+        node = self.node(self.graph(), "output.tar")
+        self.assertEqual(self.selected_inputs(node, set(names)), names)
+        self.assertEqual(self.check_files(self.graph("-t"), "test-results/ts_lint_check/meta.json"),
+                         [*names, "ya.make"])
+
     def test_library_check_orders_module_relative_files(self):
         self.package("TS_LIBRARY", "TS_BUILD_SCRIPT(nots:build)\nTS_BUILD_OUTPUTS(dist)\n"
                     "WITH_NODE_MODULES()\nTS_LINT(typecheck node --check)")

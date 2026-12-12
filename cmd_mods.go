@@ -91,3 +91,17 @@ func (fn CmdFunc) name() string {
 
 	return "?"
 }
+
+// cmdFnMustPreevaluate tells the modifiers with MustPreevaluate
+// (devtools/ymake/commands/mods/io.cpp).
+func cmdFnMustPreevaluate(fn CmdFunc) bool {
+	switch fn {
+	case cmdFnTool, cmdFnResult, cmdFnInput, cmdFnOutput, cmdFnTmp, cmdFnOutputInclude, cmdFnOutInclsFromInput,
+		cmdFnInducedDeps, cmdFnContext, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir,
+		cmdFnNoTransformRelativeBuildDir, cmdFnDirAllowed, cmdFnAddToIncl, cmdFnGlobal, cmdFnMain,
+		cmdFnAddToModOutputs:
+		return true
+	}
+
+	return false
+}

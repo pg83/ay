@@ -302,8 +302,18 @@ func (u *NotsUnit) value(name string) string {
 	return value
 }
 
+// subst is unit.get_subst: TModuleWrapper::GetSubst (devtools/ymake/module_wrapper.h) expands
+// a value that holds a $ with TCommandInfo::SubstVarDeeply, which leaves a variable no scope
+// defines as it is written (TCommandInfo::SubstData, devtools/ymake/macro_processor.cpp), and
+// strips the result.
 func (u *NotsUnit) subst(name string) string {
-	return u.env.expand(u.value(name))
+	value := u.value(name)
+
+	if !strings.ContainsRune(value, '$') {
+		return value
+	}
+
+	return strings.TrimSpace(expandConfigMacroBody(value, u.env))
 }
 
 func (u *NotsUnit) is(name, want string) bool {

@@ -106,6 +106,9 @@ type CmdEval struct {
 	// The paths the outputs the arguments name read as, set while the command is rendered
 	// again because its main output is not the first it collects (mainFirstRenames).
 	renames [][2]VFS
+	// The body of a transformation with an input, output or other modifier that ymake
+	// evaluates ahead is being rendered (TRefReducer, devtools/ymake/commands/preeval_reducer.h).
+	preeval int
 }
 
 func (ctx *GenCtx) takeCmdEval() *CmdEval {
@@ -367,6 +370,7 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
 	ev.induced, ev.lateOuts = ev.induced[:0], ev.lateOuts[:0]
 	ev.kv = KV{}
+	ev.preeval = 0
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
 }
@@ -645,6 +649,11 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	case envAbsent:
 		ev.syntactic++
 
+		// TRefReducer::Evaluate keeps a variable no scope defines as it is written.
+		if ev.preeval > 0 {
+			return append(out, internStr("$"+t.name.string()).any())
+		}
+
 		if name := t.name.string(); name == "B" || name == "S" {
 			return append(out, internStr("$"+name).any())
 		}
@@ -823,7 +832,19 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 
 	mark := len(out)
 
+	// TRefReducer::ReduceCmd evaluates the body of a transformation ahead when one of its
+	// modifiers must be preevaluated.
+	preeval := slices.ContainsFunc(x.mods, func(mod CmdMod) bool { return cmdFnMustPreevaluate(mod.fn) })
+
+	if preeval {
+		ev.preeval++
+	}
+
 	out = ev.termWords(x.body, out)
+
+	if preeval {
+		ev.preeval--
+	}
 
 	for i := len(x.mods) - 1; i >= 0; i-- {
 		out = ev.applyMod(&x.mods[i], out, mark)
