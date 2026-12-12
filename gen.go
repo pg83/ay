@@ -2845,12 +2845,15 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	// The files of a submodule only the configuration declares are named from its
 	// configuration: the archive as TModuleDef::InitFromConf (devtools/ymake/module_loader.cpp)
 	// names a module, by MODULE_SUFFIX, and the objects by the OBJ_SUF the compile commands
-	// put before .o.
-	if d.confSubmodule {
+	// put before .o (${output;suf=${OBJ_SUF}.o:SRC}, build/ymake.core.conf). A makefile that
+	// sets OBJ_SUF names the objects of its module so, an empty value included.
+	if set := d.setVars.has(envOBJ_SUF.str()); d.confSubmodule || set {
 		env := Environment{s: &e.frame.ifEnv}
 
 		if suffix := strings.TrimPrefix(env.expand(env.string(envOBJ_SUF)), "."); suffix != "" {
 			d.unit.ObjSuf = internStr(suffix)
+		} else if set {
+			d.unit.ObjSuf = 0
 		}
 	}
 
