@@ -1886,6 +1886,12 @@ func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, 
 		return true
 	}
 
+	if v, ok := s.(*SrcsStmt); ok {
+		if call := d.aliasedSrcs(platform, v); call != nil {
+			s = call
+		}
+	}
+
 	statement := platform.conf.statementKey(platform.conf.moduleAlias(d.confModule, stmtMacroNameID(s)))
 
 	if statement.parse {
@@ -1907,6 +1913,27 @@ func (d *ModuleData) deferStmt(ctx *GenCtx, modulePath string, kind ModuleKind, 
 	d.pending = append(d.pending, PendingStmt{key: key, seq: seq, name: statement.name, file: ctx.statementFile(), macro: platform.conf.alias(statement.name), stmt: derefStmt(d.bindBody(ctx, modulePath, kind, language, s, env, onWarn, platform), env)})
 
 	return true
+}
+
+// The macros modules name for SRCS in .ALIASES whose statements ay ports by hand (collectStmts):
+// the sources of a Python, a Go, a docs and a JNI module and the files of a union.
+var portedSrcsAliases = map[STR]bool{
+	internStr("PY_SRCS"): true, internStr("_GO_SRCS"): true, internStr("_DOCS_SRCS"): true,
+	internStr("_JNI_CPP_SWIG_SRCS"): true, internStr("_JNI_JAVA_SWIG_SRCS"): true, kwFILES: true,
+}
+
+// TMakefileReader::Statement (devtools/ymake/makefile_loader.cpp) adds a statement of the makefile
+// under the name the module gives it in .ALIASES (MacroAliases), and the module runs that macro:
+// a SRCS of a module that names a macro of the configuration for it is a call of that macro, and
+// the SRCS of its body is the builtin one, as the aliases name only statements of the makefile.
+func (d *ModuleData) aliasedSrcs(platform *Platform, v *SrcsStmt) *UnknownStmt {
+	alias := platform.conf.moduleAlias(d.confModule, kwSRCS)
+
+	if alias == kwSRCS || portedSrcsAliases[alias] || platform.conf.alias(alias) == nil {
+		return nil
+	}
+
+	return &UnknownStmt{Name: internTokMaybeSTR(kwSRCS), Raw: kwSRCS, Args: v.Sources, Line: v.Line}
 }
 
 func (d *ModuleData) bindBody(ctx *GenCtx, modulePath string, kind ModuleKind, language Language, s Stmt, env Environment, onWarn func(Warn), platform *Platform) Stmt {
