@@ -125,16 +125,6 @@ type chkPeersBucketOwners struct {
 	final    bool
 }
 
-// The first bucket of an include closure, which holds the files of the build root
-// (closureBucketIndex), or nil.
-func closureGeneratedBucket(closure Closure) []VFS {
-	if buckets := closure.bucketList(); len(buckets) != 0 && buckets[0][0].isBuild() {
-		return buckets[0]
-	}
-
-	return nil
-}
-
 // The modules that generate the files the include closures of the module reach, each bucket
 // once.
 func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
@@ -155,17 +145,21 @@ func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
 			}
 		}
 
-		bucket := closureGeneratedBucket(closure)
-
-		if bucket == nil {
-			continue
+		for _, bucket := range closure.bucketList() {
+			e.eachBucketOwner(bucket, visit, fn)
 		}
+	}
+}
 
+func (e *EmitContext) eachBucketOwner(bucket []VFS, visit uint32, fn func(VFS)) {
+	ctx := e.ctx
+
+	{
 		key := chkPeersBucketKey{data: uintptr(unsafe.Pointer(unsafe.SliceData(bucket))), n: len(bucket)}
 		state := ctx.chkPeersBuckets[key]
 
 		if state.visit == visit {
-			continue
+			return
 		}
 
 		state.visit = visit
@@ -175,6 +169,10 @@ func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
 			final := true
 
 			for _, v := range bucket {
+				if !v.isBuild() {
+					continue
+				}
+
 				info := e.codegen.lookup(v)
 
 				if info == nil || info.InputsOnly {
@@ -197,7 +195,7 @@ func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
 
 				ctx.chkPeersOwners = ctx.chkPeersOwners[:start]
 
-				continue
+				return
 			}
 
 			state.final, state.start, state.n = true, uint32(start), uint32(len(ctx.chkPeersOwners)-start)
@@ -257,9 +255,11 @@ func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
 			consider(closure.self)
 		}
 
-		for _, v := range closureGeneratedBucket(closure) {
-			consider(v)
-		}
+		closure.each(func(v VFS) {
+			if v.isBuild() {
+				consider(v)
+			}
+		})
 	}
 
 	slices.SortFunc(used, func(a, b VFS) int { return strings.Compare(a.relString(), b.relString()) })

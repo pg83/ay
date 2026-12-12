@@ -25,7 +25,6 @@ type TarjanCtx struct {
 	emitHasDiagnostics bool
 	emitBuf            []VFS
 	childFn            func(VFS)
-	spliceFn           func(VFS)
 	emitFn             func([]VFS) (int, bool)
 }
 
@@ -118,7 +117,6 @@ func (tc *TarjanCtx) runSCC(g ClosureSink, root VFS) uint64 {
 
 	if tc.childFn == nil {
 		tc.childFn = tc.visitChild
-		tc.spliceFn = tc.spliceChild
 		tc.emitFn = tc.emitMembers
 	}
 
@@ -169,42 +167,50 @@ func (tc *TarjanCtx) spliceChild(ch VFS) {
 	}
 }
 
+// The list of an include loop is the one TJSONVisitor (devtools/ymake/json_visitor.cpp) gathers
+// from the file of the loop the walk enters first: the files in the order the walk visits
+// them, each file of the loop followed by the lists of the files out of it that it includes.
 func (tc *TarjanCtx) emitMembers(block []VFS) (int, bool) {
 	members := tc.emitMembersSlice()
-	k := 0
 
 	tc.emitHasDiagnostics = false
 
 	for _, u := range members {
 		tc.emitHasDiagnostics = tc.emitHasDiagnostics || tc.g.hasOwnDiagnostics(u)
-
-		if !tc.closure.has(u) {
-			tc.closure.add(u)
-			block[k] = u
-			k++
-		}
-	}
-
-	for _, u := range members {
-		if main := tc.g.mainOut(u); main != 0 {
-			k = tc.closure.spliceOne(main, block, k)
-		}
-
-		for _, input := range tc.g.opaqueInputs(u) {
-			k = tc.closure.spliceOne(input, block, k)
-		}
 	}
 
 	tc.emitBuf = block
-	tc.emitK = k
-
-	for _, u := range members {
-		tc.g.forEachChild(u, tc.spliceFn)
-	}
-
+	tc.emitK = 0
+	tc.visitMember(members[0])
 	tc.emitBuf = nil
 
 	return tc.emitK, tc.emitHasDiagnostics
+}
+
+func (tc *TarjanCtx) visitMember(u VFS) {
+	if tc.closure.has(u) {
+		return
+	}
+
+	tc.emitK = tc.closure.spliceOne(u, tc.emitBuf, tc.emitK)
+
+	for _, input := range tc.g.opaqueInputs(u) {
+		tc.emitK = tc.closure.spliceOne(input, tc.emitBuf, tc.emitK)
+	}
+
+	tc.g.forEachChild(u, func(ch VFS) {
+		switch {
+		case ch == u:
+		case tc.scratch.onStackHas(ch):
+			tc.visitMember(ch)
+		default:
+			tc.spliceChild(ch)
+		}
+	})
+
+	if main := tc.g.mainOut(u); main != 0 {
+		tc.emitK = tc.closure.spliceOne(main, tc.emitBuf, tc.emitK)
+	}
 }
 
 func (tc *TarjanCtx) emitMembersSlice() []VFS {

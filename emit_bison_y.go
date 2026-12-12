@@ -82,7 +82,13 @@ func (e *EmitContext) emitBisonProducer(meta SrcMeta) {
 			}
 		}
 
-		inputs := na.inputs.alloc(3 + len(bisonCppSkeletonInputs)*closureBuckets)[:0]
+		bound := 3
+
+		for _, view := range views {
+			bound += len(view.bucketList())
+		}
+
+		inputs := na.inputs.alloc(bound)[:0]
 
 		dedupers.with(func(deduper *DeDuper) {
 			tools := na.vfsList(bldContribToolsBisonBison, bldContribToolsM4M4)

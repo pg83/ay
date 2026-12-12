@@ -4,20 +4,13 @@ import (
 	"unsafe"
 )
 
+// An include closure is the list of the files TJSONVisitor (devtools/ymake/json_visitor.cpp)
+// gathers for a file: the file, then the lists of the files it includes, in the order of the
+// include edges, each file once. It is kept as chunks other closures share.
 const (
-	closureSourceBuckets = 8
-	closureBuckets       = 1 + closureSourceBuckets
+	closureMaxChunks   = 16
+	closureSharedChunk = 32
 )
-
-func closureBucketIndex(v VFS) int {
-	x := uint32(v)
-
-	if x&1 != 0 {
-		return 0
-	}
-
-	return 1 + int((x>>1)&(closureSourceBuckets-1))
-}
 
 func bucketListHash(buckets [][]VFS) (uint64, uint64) {
 	h1 := uint64(0x9e3779b97f4a7c15) ^ uint64(len(buckets))
@@ -64,9 +57,9 @@ type BucketCache struct {
 	listOverflow *bucketCells[BucketListVal]
 	h1Mismatches int
 	overflowed   int
-	scratch      [closureBuckets][]VFS
+	order        [][]VFS
+	fresh        []VFS
 	bucketEpoch  uint32
-	selfBucket   int
 }
 
 func newBucketCache() *BucketCache {
@@ -204,12 +197,9 @@ func (c *BucketCache) clearBucketEpochs() {
 	}
 }
 
-func (c *BucketCache) resetScratch(self VFS) {
-	for r := range c.scratch {
-		c.scratch[r] = c.scratch[r][:0]
-	}
-
-	c.selfBucket = closureBucketIndex(self)
+func (c *BucketCache) resetScratch() {
+	c.order = c.order[:0]
+	c.fresh = c.fresh[:0]
 	c.bucketEpoch++
 
 	if c.bucketEpoch == 0 {
@@ -218,6 +208,7 @@ func (c *BucketCache) resetScratch(self VFS) {
 	}
 }
 
+// A file the closure reaches next, unless it has it already.
 func (c *BucketCache) spliceOne(seen *IdSet, v VFS) {
 	id := v.strID()
 
@@ -226,84 +217,128 @@ func (c *BucketCache) spliceOne(seen *IdSet, v VFS) {
 	}
 
 	idSetCells.gen.s[id] = seen.epoch
-
-	r := closureBucketIndex(v)
-
-	c.scratch[r] = append(c.scratch[r], v)
+	c.fresh = append(c.fresh, v)
 }
 
-//go:noinline
-func (c *BucketCache) spliceBucketSlow(seen *IdSet, bucket []VFS) {
-	gen := unsafe.SliceData(idSetCells.gen.s)
-	epoch := seen.epoch
-	r := closureBucketIndex(bucket[0])
-	dst := c.scratch[r]
+// The files gathered since the last chunk, as chunks of files of one root each: a chunk holds
+// either files of the build root or of the source root.
+func (c *BucketCache) flushFresh() {
+	c.order = c.appendRuns(c.order, c.fresh)
+	c.fresh = c.fresh[:0]
+}
 
-	for _, v := range bucket {
-		id := v.strID()
-		cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
+func (c *BucketCache) appendRuns(order [][]VFS, files []VFS) [][]VFS {
+	for len(files) > 0 {
+		n := 1
 
-		if *cell == epoch {
-			continue
+		for n < len(files) && files[n].isBuild() == files[0].isBuild() {
+			n++
 		}
 
-		*cell = epoch
-		dst = append(dst, v)
+		order = append(order, c.internBucket(files[:n]))
+		files = files[n:]
 	}
 
-	c.scratch[r] = dst
+	return order
 }
 
+// The files of a chunk of a closure the closure reaches next, in its order: the chunk itself
+// when the closure has none of them yet, the ones it lacks otherwise. A chunk visited before
+// holds nothing new.
 func (c *BucketCache) spliceBucket(seen *IdSet, bucket []VFS) {
 	if !c.firstBucketVisit(bucket) {
 		return
 	}
 
-	r := closureBucketIndex(bucket[0])
+	gen := unsafe.SliceData(idSetCells.gen.s)
+	epoch := seen.epoch
 
-	if len(c.scratch[r]) == 0 && r != c.selfBucket {
-		gen := unsafe.SliceData(idSetCells.gen.s)
-		epoch := seen.epoch
+	for i, v := range bucket {
+		cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(v.strID())*unsafe.Sizeof(epoch)))
 
-		for _, v := range bucket {
-			id := v.strID()
-			cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(id)*unsafe.Sizeof(epoch)))
-
+		if *cell != epoch {
 			*cell = epoch
+
+			continue
 		}
 
-		c.scratch[r] = append(c.scratch[r], bucket...)
+		c.fresh = append(c.fresh, bucket[:i]...)
+
+		for _, v := range bucket[i+1:] {
+			cell := (*uint16)(unsafe.Add(unsafe.Pointer(gen), uintptr(v.strID())*unsafe.Sizeof(epoch)))
+
+			if *cell != epoch {
+				*cell = epoch
+				c.fresh = append(c.fresh, v)
+			}
+		}
 
 		return
 	}
 
-	c.spliceBucketSlow(seen, bucket)
+	c.flushFresh()
+	c.order = append(c.order, bucket)
 }
 
 func (c *BucketCache) storeScratch(self VFS) Closure {
-	buckets := c.chunks.alloc(closureBuckets)[:0]
+	c.flushFresh()
 
-	for r := 0; r < closureBuckets; r++ {
-		if len(c.scratch[r]) == 0 {
-			continue
-		}
-
-		buckets = append(buckets, c.internBucket(c.scratch[r]))
+	if len(c.order) > closureMaxChunks {
+		c.coalesce()
 	}
+
+	buckets := c.chunks.alloc(len(c.order))[:0]
+
+	buckets = append(buckets, c.order...)
 
 	list := c.internBucketList(buckets)
 
 	return Closure{self: self, buckets: list}
 }
 
-func (c *BucketCache) storeBuckets(self VFS, rest []VFS) Closure {
-	c.resetScratch(self)
+// Runs of small chunks of one root become one chunk, and all the runs of one root when that is
+// not enough.
+func (c *BucketCache) coalesce() {
+	c.order = c.mergeRuns(closureSharedChunk)
 
-	for _, v := range rest {
-		r := closureBucketIndex(v)
-
-		c.scratch[r] = append(c.scratch[r], v)
+	if len(c.order) > closureMaxChunks {
+		c.order = c.mergeRuns(0)
 	}
+}
+
+func (c *BucketCache) mergeRuns(shared int) [][]VFS {
+	out := c.order[:0]
+	merged := c.fresh[:0]
+
+	for _, b := range c.order {
+		if shared > 0 && len(b) >= shared || len(merged) > 0 && merged[0].isBuild() != b[0].isBuild() {
+			if len(merged) > 0 {
+				out = append(out, c.internBucket(merged))
+				merged = merged[:0]
+			}
+
+			if shared > 0 && len(b) >= shared {
+				out = append(out, b)
+
+				continue
+			}
+		}
+
+		merged = append(merged, b...)
+	}
+
+	if len(merged) > 0 {
+		out = append(out, c.internBucket(merged))
+	}
+
+	c.fresh = merged[:0]
+
+	return out
+}
+
+func (c *BucketCache) storeBuckets(self VFS, rest []VFS) Closure {
+	c.resetScratch()
+	c.fresh = append(c.fresh, rest...)
 
 	return c.storeScratch(self)
 }

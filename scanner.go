@@ -821,9 +821,38 @@ func (sc *ScanCtx) forEachResolvedChildID(abs VFS, fn func(VFS)) {
 
 	defer func() { sc.parser, sc.cfg = previousParser, previousConfig }()
 
-	for _, id := range sc.resolvedChildren(abs).Paths {
+	children := includeEdgeOrder(sc.resolvedChildren(abs).Paths)
+
+	for _, id := range children {
 		fn(id)
 	}
+
+	vfsScratches.put(children)
+}
+
+// TYMake::SortAllEdges (devtools/ymake/ymake.cpp) orders the include edges of a file by the
+// names of the files they lead to (TNodeEdgesComparator, TFileView::operator<=>: the build root
+// before the source root), and the JSON walk visits them in that order.
+func includeEdgeOrder(children []VFS) []VFS {
+	sorted := append(vfsScratches.get(), children...)
+
+	if len(sorted) > 1 {
+		slices.SortStableFunc(sorted, includeNameCompare)
+	}
+
+	return sorted
+}
+
+func includeNameCompare(a, b VFS) int {
+	if a.isBuild() != b.isBuild() {
+		if a.isBuild() {
+			return -1
+		}
+
+		return 1
+	}
+
+	return strings.Compare(a.relString(), b.relString())
 }
 
 func (sc *ScanCtx) dfs(abs VFS) {
@@ -844,10 +873,13 @@ func (sc *ScanCtx) dfs(abs VFS) {
 
 	defer s.dfsActive.remove(uint32(abs))
 
+	before, _ := s.closure(abs)
 	resolved := sc.resolvedChildren(abs)
-	children := resolved.Paths
+	children := includeEdgeOrder(resolved.Paths)
 	hasDiagnostics := resolved.Diagnostics != nil
 	incomplete := resolved.Deferred && !sc.readOnly
+
+	defer vfsScratches.put(children)
 
 	for _, ch := range children {
 		if ch == abs {
@@ -857,9 +889,15 @@ func (sc *ScanCtx) dfs(abs VFS) {
 		sc.ensureClosure(ch)
 	}
 
+	// The file is in an include loop, which has one list, the one of the file of the loop the
+	// walk reached first (TJSONVisitor::GetNodeIncludedInputs, LoopsIncludedInputs).
+	if after, _ := s.closure(abs); after != before {
+		return
+	}
+
 	sc.tjc.closure.reset(vfsBound())
 	sc.tjc.closure.add(abs)
-	s.buckets.resetScratch(abs)
+	s.buckets.resetScratch()
 
 	for _, input := range sc.opaqueInputs(abs) {
 		s.buckets.spliceOne(&sc.tjc.closure, input)
