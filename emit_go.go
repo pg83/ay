@@ -1088,7 +1088,7 @@ func (e *EmitContext) resolveGoBuildFromDeps(node *NodeSpec, inputs InputChunks)
 	node.DepRefs = sources.DepRefs
 }
 
-func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, objOuts []VFS, peerArchiveRefs []NodeRef, peerArchivePaths []VFS, peerGlobalRefs []NodeRef, peerGlobalPaths []VFS, peerSbomRefs []NodeRef, peerSbomPaths []VFS, ownSbomRef *NodeRef, ownSbomPath *VFS, resourceGlobals []ResourceDecl) (NodeRef, VFS) {
+func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, objOuts []VFS, inputRefs []NodeRef, inputOuts []VFS, peerArchiveRefs []NodeRef, peerArchivePaths []VFS, peerGlobalRefs []NodeRef, peerGlobalPaths []VFS, peerSbomRefs []NodeRef, peerSbomPaths []VFS, ownSbomRef *NodeRef, ownSbomPath *VFS, resourceGlobals []ResourceDecl) (NodeRef, VFS) {
 	ctx, instance, d := e.ctx, e.instance, e.d
 	na := ctx.na
 	dir := instance.Path.relString()
@@ -1210,9 +1210,10 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 
 	vet := e.goVet()
 	peerIncluded, peerIncludedRefs := e.peerIncludedDeps(peerArchivePaths)
-	inputs := na.inputList(ownSourceInputs, ownBuildInputs, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds, peerIncluded)
+	inputs := na.inputList(ownSourceInputs, ownBuildInputs, inputOuts, goToolScriptInputsChunk, vet.inputs, embedInputs, peerArchivePaths, peerGlobalPaths, extraSources, extraBuilds, peerIncluded)
 	objBuildRefs := na.objectBuildRefs(objRefs, objOuts)
-	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged + len(peerIncludedRefs) + len(vet.tools))
+	inputBuildRefs := na.objectBuildRefs(inputRefs, inputOuts)
+	depBlock := na.noderefs.alloc(1 + len(objBuildRefs) + len(inputBuildRefs) + len(peerArchiveRefs) + len(peerGlobalRefs) + merged + len(peerIncludedRefs) + len(vet.tools))
 	ndep := 0
 
 	if goRes.SymabisRef != 0 {
@@ -1221,6 +1222,7 @@ func (e *EmitContext) emitGoPackage(resolved []ResolvedPeer, objRefs []NodeRef, 
 	}
 
 	ndep += copy(depBlock[ndep:], objBuildRefs)
+	ndep += copy(depBlock[ndep:], inputBuildRefs)
 	ndep += copy(depBlock[ndep:], peerArchiveRefs)
 	ndep += copy(depBlock[ndep:], peerGlobalRefs)
 	ndep += copy(depBlock[ndep:], mergedSbomRefs[:merged])

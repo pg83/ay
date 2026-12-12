@@ -116,13 +116,18 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 	case srcExtGztProto:
 		e.emitLibraryGztProtoCompile(src)
 
+		// The .proto the converter writes is an output of _SRC("gztproto")
+		// (build/ymake.core.conf), which the module processes by its extension.
 		if !isPythonProtoModule(e.d) {
 			meta.Source = e.gztGenProto(src.string()).any()
+			meta.Auto = true
 
 			e.enqueueSrc(meta)
 		}
 	case srcExtProto:
-		if isGoModuleType(e.d.unit.Type) {
+		// _GO_PROCESS_SRCS (build/plugins/gobuild.py) gives the Go protoc command to the .proto
+		// files of the SRCS of a Go module (_GO_SRCS); any other one goes through _SRC("proto").
+		if isGoModuleType(e.d.unit.Type) && !meta.Auto && !meta.Direct {
 			e.emitGoProtoSource(meta)
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)

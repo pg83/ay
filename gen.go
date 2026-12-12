@@ -3273,7 +3273,17 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			ownSbomRef, ownSbomPath = e.emitSbomComponent(rel[strings.LastIndexByte(rel, '/')+1:])
 		}
 
-		goRef, goPath := e.emitGoPackage(resolved, local.refs, local.outs, peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths, peerSbomRefs, peerSbomPaths, ownSbomRef, ownSbomPath, resourceGlobalsClosure)
+		// TActionGraphEncoder::AttachModuleInput (devtools/ymake/model/action_graph.cpp) builds a GLOBAL
+		// input in the module unless its .GLOBAL has SRCS: it is an input of the module node,
+		// which $_GO_SRCS_VALUE of the command (build/conf/go.conf) does not name.
+		var inputRefs []NodeRef
+		var inputOuts []VFS
+
+		if !e.exportsSrcs() {
+			inputRefs, inputOuts = globalRefs, globalOutputs
+		}
+
+		goRef, goPath := e.emitGoPackage(resolved, local.refs, local.outs, inputRefs, inputOuts, peerArchiveRefs, peerArchivePaths, peerGlobalRefs, peerGlobalPaths, peerSbomRefs, peerSbomPaths, ownSbomRef, ownSbomPath, resourceGlobalsClosure)
 
 		arRef = goRef
 		arPath = ptr(goPath)

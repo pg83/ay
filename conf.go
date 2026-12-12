@@ -4341,6 +4341,7 @@ type confCommandDirs struct {
 	peerIDs    []ANY
 	addinclANY []ANY
 	addinclSTR []ANY
+	outputExts []string
 }
 
 type confRawValue struct {
@@ -4388,6 +4389,8 @@ func (c *Conf) commandDirs(name string, env Environment) *confCommandDirs {
 	}
 
 	walk = func(text string, depth int) {
+		memo.outputExts = appendCommandOutputExts(memo.outputExts, text)
+
 		scanCommandRefs(text, func(ident string, isCall bool) {
 			switch {
 			case isCall:
@@ -4417,6 +4420,71 @@ func (c *Conf) commandDirs(name string, env Environment) *confCommandDirs {
 	c.dirs[name] = append(memos, memo)
 
 	return memo
+}
+
+// The extensions of the files a command writes: TModuleBuilder::QueueCommandOutputs
+// (devtools/ymake/module_builder.cpp) gives every output that is not tmp back to the module
+// as a source (AddSource), which processes it by its extension unless it is noauto.
+func appendCommandOutputExts(exts []string, text string) []string {
+	if !strings.Contains(text, "output") {
+		return exts
+	}
+
+	var command func(CmdCommand)
+
+	term := func(t CmdTerm) {
+		switch t.kind {
+		case cmdTermXfm:
+			if ext := cmdOutputExt(t.xfm); ext != "" && !slices.Contains(exts, ext) {
+				exts = append(exts, ext)
+			}
+		case cmdTermCall:
+			command(t.call.args)
+		}
+	}
+
+	command = func(args CmdCommand) {
+		for _, arg := range args {
+			for _, t := range arg {
+				term(t)
+			}
+		}
+	}
+
+	for _, cmd := range parseCmdTemplate(text).script {
+		command(cmd)
+	}
+
+	return exts
+}
+
+// The extension of the output a transformation names: the one of its suffix, or the one of the
+// name it writes.
+func cmdOutputExt(x *CmdXfm) string {
+	output, name := false, ""
+
+	for _, mod := range x.mods {
+		switch mod.fn {
+		case cmdFnOutput:
+			output = true
+		case cmdFnTmp, cmdFnNoAutoSrc:
+			return ""
+		case cmdFnSuf:
+			if len(mod.args) == 1 && len(mod.args[0]) == 1 && mod.args[0][0].kind == cmdTermText {
+				name = mod.args[0][0].text.string()
+			}
+		}
+	}
+
+	if !output {
+		return ""
+	}
+
+	if name == "" && x.body.kind == cmdTermText {
+		name = x.body.text.string()
+	}
+
+	return strings.TrimPrefix(path.Ext(name), ".")
 }
 
 func (m *confCommandDirs) read(name string, env Environment, seen map[string]bool) string {

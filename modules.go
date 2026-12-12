@@ -508,6 +508,7 @@ type SrcMeta struct {
 	Stmt       int
 	Global     bool
 	Auto       bool
+	Direct     bool
 	Conf       *ConfCall
 	Compile    CompileSpec
 	CompileRef NodeRef
@@ -1324,13 +1325,9 @@ func collectModuleInto(ctx *GenCtx, instance ModuleInstance, stmts []Stmt, env E
 }
 
 func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *Platform) (peers []ANY, addincls []ANY) {
-	if isGoModuleType(d.unit.Type) {
-		return nil, nil
-	}
-
 	var seen []string
 
-	command := func(name string) {
+	command := func(name string) *confCommandDirs {
 		dirs := platform.conf.commandDirs(name, env)
 
 		for _, peer := range dirs.peerIDs {
@@ -1340,18 +1337,35 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 		}
 
 		addincls = append(addincls, dirs.addinclANY...)
+
+		return dirs
 	}
 
-	apply := func(source ANY) {
-		ext := strings.TrimPrefix(filepath.Ext(source.relOrSelf().string()), ".")
+	// The outputs of the command go back to the module (TModuleBuilder::QueueCommandOutputs,
+	// devtools/ymake/module_builder.cpp): an input of the module by its .EXTS stays one
+	// (TModuleBuilder::AddSource), any other one is processed by its extension in turn.
+	var byExt func(ext string, output bool)
 
+	byExt = func(ext string, output bool) {
 		if ext == "" || slices.Contains(seen, ext) {
 			return
 		}
 
+		if output && d.confModule != nil {
+			if input, _ := platform.conf.isModuleInput(d.confModule, "."+ext, false); input {
+				return
+			}
+		}
+
 		seen = append(seen, ext)
 
-		command("_SRC:" + ext)
+		for _, out := range command("_SRC:" + ext).outputExts {
+			byExt(out, true)
+		}
+	}
+
+	apply := func(source ANY) {
+		byExt(strings.TrimPrefix(filepath.Ext(source.relOrSelf().string()), "."), false)
 	}
 
 	generated := func(outputs []ANY, stdout *ANY, noAuto bool) {
@@ -1362,6 +1376,18 @@ func (d *ModuleData) sourceCommandDirs(moduleID STR, env Environment, platform *
 		if stdout != nil && !noAuto {
 			apply(*stdout)
 		}
+	}
+
+	// The SRCS of a Go module go to _GO_SRCS (.ALIASES of _GO_BASE_UNIT, build/conf/go.conf),
+	// not to the _SRC macros of their extensions; those a macro body calls do.
+	if isGoModuleType(d.unit.Type) {
+		for _, meta := range d.srcs {
+			if meta.Direct {
+				apply(meta.Source)
+			}
+		}
+
+		return peers, addincls
 	}
 
 	for _, stmt := range d.runPrograms {
@@ -3219,8 +3245,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				}
 			}
 		case *GlobalSrcsStmt:
+			// GLOBAL_SRCS calls SRCS from its body (build/ymake.core.conf), which the .ALIASES of
+			// the module do not redirect: TDirParser::Statement (devtools/ymake/makefile_loader.cpp)
+			// applies them to the statements of the makefile only.
 			for _, src := range expandStmtTokens(v.Sources, env) {
-				d.srcs = append(d.srcs, SrcMeta{Source: src, Prio: stmtPrioSrcs, Seq: d.nextDeclSeq(), Global: true})
+				d.srcs = append(d.srcs, SrcMeta{Source: src, Prio: stmtPrioSrcs, Seq: d.nextDeclSeq(), Global: true, Direct: true})
 			}
 		case *GenerateEnumSerializationStmt:
 			if enumSerializationSkipped(d, language, env, v) {
