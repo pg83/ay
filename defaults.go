@@ -16,7 +16,7 @@ func (e *EmitContext) confSelfPeerInstances() []ModuleInstance {
 		return nil
 	}
 
-	shapes := multimoduleShapes[d.confModule.owner]
+	shapes := instance.Platform.conf.portedShapes(d.confModule.owner)
 	ignored := strings.Fields(Environment{s: &e.frame.ifEnv}.string(envIgnorePeerdirSelf))
 	variants := instance.Platform.conf.peerVariants(d.confModule.owner)
 

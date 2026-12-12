@@ -273,7 +273,7 @@ func (ctx *GenCtx) peerTagSet(tags STR) []STR {
 func (e *EmitContext) peerTagsAllow(env Environment, peer VFS, result *ModuleEmitResult) bool {
 	consumerTag := env.string(envMODULE_TAG)
 
-	if consumerTag == "" || multimoduleShapes[multimoduleOwner(e.ctx.dirDeclaration(peer, e.instance.Platform))] != nil {
+	if consumerTag == "" || e.instance.Platform.conf.portedShapes(multimoduleOwner(e.ctx.dirDeclaration(peer, e.instance.Platform))) != nil {
 		return true
 	}
 

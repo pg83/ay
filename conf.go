@@ -2488,6 +2488,7 @@ func (t *confTables) plan(module *confModule) *confModule {
 type Conf struct {
 	defined       map[ENV]bool
 	shapes        map[STR]map[STR]variantShape
+	multimodules  map[STR]TOK
 	guardStmts    map[STR]*MacroGuardStmt
 	state         *ConfState
 	program       *confProgram
@@ -2873,11 +2874,12 @@ func (c *Conf) module(name STR, tag string) *confModule {
 }
 
 // TDirParser::ModuleStatement (devtools/ymake/makefile_loader.cpp) declares a module for every
-// name the configuration defines as one, and the module gets its configuration by
-// TModuleConf::Inherit (devtools/ymake/config/config.cpp): the properties and the body of the
-// parent, its own on top. A module the configuration derives from a module type ay knows
-// (module ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {...}) is that type with its own
-// configuration; the result is 0 for any other name.
+// name the configuration defines as one (TDirParser::DeclStatement), and the module gets its
+// configuration by TModuleConf::Inherit (devtools/ymake/config/config.cpp): the properties and
+// the body of the parent, its own on top. A module the configuration derives from a module type
+// ay knows (module ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {...}) is that type with its own
+// configuration; a multimodule is the one ay knows that it is built like
+// (Conf.derivedMultimodule). The result is 0 for any other name.
 func (c *Conf) derivedModuleType(name STR) TOK {
 	if stmtKindOf(name) == stmtKindProgram {
 		return 0
@@ -2893,7 +2895,71 @@ func (c *Conf) derivedModuleType(name STR) TOK {
 		module, _ = c.tables.modules.get(module.parent)
 	}
 
-	return 0
+	return c.derivedMultimodule(name)
+}
+
+// A multimodule of the configuration that ay has no port of, built of the same submodules as
+// one it has: every submodule of the two has the same tag and the same parent. TDirParser
+// configures each submodule from its own block (TModuleConf::Inherit), so what differs between
+// the two is what their blocks set, which the port reads from the configuration; the result is
+// the multimodule ay has, 0 when there is none.
+func (c *Conf) derivedMultimodule(name STR) TOK {
+	if _, known := multimoduleShapes[name]; known {
+		return 0
+	}
+
+	if base, ok := c.multimodules[name]; ok {
+		return base
+	}
+
+	tags := c.submoduleTags(name)
+	base := TOK(0)
+
+	for _, known := range sortedPortedMultimodules {
+		if len(tags) > 0 && c.sameSubmodules(name, known, tags) {
+			base = internTokSTR(known)
+
+			break
+		}
+	}
+
+	if c.multimodules == nil {
+		c.multimodules = map[STR]TOK{}
+	}
+
+	c.multimodules[name] = base
+
+	return base
+}
+
+func (c *Conf) sameSubmodules(name, known STR, tags []STR) bool {
+	if len(c.submoduleTags(known)) != len(tags) {
+		return false
+	}
+
+	for _, tag := range tags {
+		own, other := c.module(name, tag.string()), c.module(known, tag.string())
+
+		if own == nil || other == nil || own.owner != name || other.owner != known || own.parent != other.parent {
+			return false
+		}
+	}
+
+	return true
+}
+
+// The submodules ay ports for the multimodule: those of the multimodule itself, or of the one
+// the configuration builds it like (Conf.derivedMultimodule).
+func (c *Conf) portedShapes(owner STR) map[STR]variantShape {
+	if shapes := multimoduleShapes[owner]; shapes != nil {
+		return shapes
+	}
+
+	if base := c.derivedMultimodule(owner); base != 0 {
+		return multimoduleShapes[base.str()]
+	}
+
+	return nil
 }
 
 // The module properties TModuleConf::Inherit (devtools/ymake/config/config.cpp) takes from

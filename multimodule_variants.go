@@ -83,6 +83,9 @@ func notsShapes(build string) map[STR]variantShape {
 	return shapeTable(map[string]variantShape{build: shapeLibCPP, "TS_PREPARE_DEPS": {kind: KindLib, language: LangTSPrepare}})
 }
 
+// The multimodules ay ports, in the order Conf.derivedMultimodule tries them.
+var sortedPortedMultimodules = slices.SortedFunc(maps.Keys(multimoduleShapes), func(a, b STR) int { return strings.Compare(a.string(), b.string()) })
+
 func multimoduleOwner(stmt *ModuleStmt) STR {
 	if stmt == nil {
 		return 0
@@ -123,7 +126,7 @@ const maxSubmoduleAlt = 3
 // (ROS_COMPONENT_BINARY: PROGRAM in MLAUNCH_COMPONENT, PY2_FBS: PY2_LIBRARY in FBS_LIBRARY)
 // has no shape in ay.
 func (c *Conf) submoduleShapes(owner STR) map[STR]variantShape {
-	known := multimoduleShapes[owner]
+	known := c.portedShapes(owner)
 
 	if known == nil {
 		return nil

@@ -194,5 +194,5 @@ func moduleNodeName(instance ModuleInstance, result *ModuleEmitResult, decl *Mod
 func (ctx *GenCtx) plainModuleDir(dir VFS) bool {
 	evaluation := ctx.dirs.get(dir, ctx.target)
 
-	return evaluation != nil && evaluation.module != nil && multimoduleShapes[multimoduleOwner(evaluation.module)] == nil
+	return evaluation != nil && evaluation.module != nil && ctx.target.conf.portedShapes(multimoduleOwner(evaluation.module)) == nil
 }
