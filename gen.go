@@ -2825,10 +2825,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		}
 	}
 
-	ownCFlags := d.cFlags
-	ownCFlagsGlobalSelf := ownCompilerFlagArgs(effectiveCFlagsGlobal, d.cFlagsGlobal)
-	ownCXXFlagsGlobalSelf := ownCompilerFlagArgs(effectiveCXXFlagsGlobal, d.cxxFlagsGlobal)
-	ownCOnlyFlagsGlobalSelf := ownCompilerFlagArgs(effectiveCOnlyFlagsGlobal, d.cOnlyFlagsGlobal)
 	addInclScratch := vfsScratches.get()
 	dedupedAddIncl := dedupInto(addInclScratch, d.addIncl, d.addInclGlobal)
 
@@ -2849,20 +2845,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	arNameFn = func(dir string) string { return e.arName(dir, d.unit.ARPrefix, archiveName) }
 
-	// The files of a submodule only the configuration declares are named from its
-	// configuration: the archive as TModuleDef::InitFromConf (devtools/ymake/module_loader.cpp)
-	// names a module, by MODULE_SUFFIX, and the objects by the OBJ_SUF the compile commands
-	// put before .o (${output;suf=${OBJ_SUF}.o:SRC}, build/ymake.core.conf). A makefile that
-	// sets OBJ_SUF names the objects of its module so, an empty value included.
-	if set := d.setVars.has(envOBJ_SUF.str()); d.confSubmodule || set {
-		env := Environment{s: &e.frame.ifEnv}
-
-		if suffix := strings.TrimPrefix(env.expand(env.string(envOBJ_SUF)), "."); suffix != "" {
-			d.unit.ObjSuf = internStr(suffix)
-		} else if set {
-			d.unit.ObjSuf = 0
-		}
-	}
+	e.applyObjSuf()
 
 	if d.cowProtoModule() || d.confSubmodule {
 		arNameFn = func(dir string) string { return e.cowArchiveName(e.arName(dir, d.unit.ARPrefix, archiveName)) }
@@ -2878,69 +2861,20 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	// directory that is both the module's own and exported by a peer is passed twice.
 	peerAddInclList := ctx.na.vfsList(peerAddInclGlobal...)
 
-	// GEN_PCH_FILE puts the flag of the header it generates in $_PCH_FLAGS with
-	// SET_APPEND_WITH_GLOBAL (build/internal/conf/project_specific/sdc/sdc.conf) and
-	// $_C_CPP_WRAPPER passes $_PCH_FLAGS_GLOBAL to the compiler wrapper
-	// (build/conf/compilers/gnu_compiler.conf), so the flags of the module come from that
-	// variable, rendered as the wrapper renders it, and a module that clears the variable
-	// compiles without them.
-	if value := (Environment{s: &frame.ifEnv}).str(envPchFlagsGlobal); value != 0 && value != strEmpty {
-		pchFlagsGlobal = append(pchFlagsGlobal, e.renderFragment(envPchFlagsGlobal.str(), value).args...)
-	}
+	pchFlagsGlobal = e.modulePchFlags(pchFlagsGlobal)
 
-	pchFlagsGlobal = ctx.argSlices.internCopy(dedup(pchFlagsGlobal))
-
-	d.cc = ModuleCompileEnv{
-		CompilerEnv: Environment{s: &frame.ifEnv},
-		CFlagValues: effectiveCFlagsGlobal, CXXFlagValues: effectiveCXXFlagsGlobal, COnlyFlagValues: effectiveCOnlyFlagsGlobal,
-		FlagResourceUses:     [3][]STR{d.compilerFlagUses[compilerFlagsCommon].Private, d.compilerFlagUses[compilerFlagsCxx].Private, d.compilerFlagUses[compilerFlagsCOnly].Private},
-		StaticAnalyzer:       e.cppStaticAnalyzer(resourceGlobalsClosure),
-		PchFlagsGlobal:       pchFlagsGlobal,
-		InclArgs:             ctx.inclArgs,
-		Flags:                d.flags,
-		AddIncl:              dedupedAddIncl,
-		PeerAddInclGlobal:    peerAddInclList,
-		ProtoInclude:         effectiveProtoInclude,
-		ProtoIncludePeers:    peerProtoInclude,
-		SwigInclude:          moduleSwigInclude,
-		CFlags:               ownCFlags,
-		CXXFlags:             d.cxxFlags,
-		CXXFlagsVar:          d.cxxFlagsVar,
-		COnlyFlags:           d.cOnlyFlags,
-		ClangWarnings:        userWarnings(env, d.clangWarnings),
-		OwnCFlagsGlobal:      ownCFlagsGlobalSelf,
-		OwnCXXFlagsGlobal:    ownCXXFlagsGlobalSelf,
-		OwnCOnlyFlagsGlobal:  ownCOnlyFlagsGlobalSelf,
-		PeerCFlagsGlobal:     peerCFlagsGlobal,
-		PeerCXXFlagsGlobal:   peerCXXFlagsGlobal,
-		PeerCOnlyFlagsGlobal: peerCOnlyFlagsGlobal,
-		ModuleScopeCFlags:    d.moduleScopeCFlags,
-		NoBaseUnit:           instance.Language == LangFbsJavaNative,
-		SFlags:               d.sFlags,
-		SrcDirs:              d.srcDirs,
-		FS:                   ctx.fs,
-		ObjSuf:               d.unit.ObjSuf,
-		ObjectSuffixStem: func() *string {
-			if d.unit.ObjectSuffixStem != "" {
-				return &d.unit.ObjectSuffixStem
-			}
-
-			if isYqlUdfStaticModule(d.moduleStmt.Name) {
-				return ptr("udfs")
-			}
-
-			return nil
-		}(),
-		ModuleTag:   perModuleCCTag,
-		Ragel6Flags: d.ragel6Flags,
-		BisonGenExt: d.bisonGenExt.string(),
-		NoOptimize:  d.noOptimize,
-		TC:          d.tc,
-
-		ForceConsistentDebug: isGoModuleType(d.moduleStmt.Name),
-	}
-
-	d.cc.CCBlocks = composeCCModuleArgBlocks(ctx.na, instance.Platform, &d.cc)
+	d.cc = e.moduleCompileEnv(moduleCompileScope{
+		cFlagValues: effectiveCFlagsGlobal, cxxFlagValues: effectiveCXXFlagsGlobal, cOnlyFlagValues: effectiveCOnlyFlagsGlobal,
+		resourceGlobals:  resourceGlobalsClosure,
+		pchFlagsGlobal:   pchFlagsGlobal,
+		addIncl:          dedupedAddIncl,
+		peerAddIncl:      peerAddInclList,
+		protoInclude:     effectiveProtoInclude,
+		protoIncludePeer: peerProtoInclude,
+		swigInclude:      moduleSwigInclude,
+		peerCFlagsGlobal: peerCFlagsGlobal, peerCXXFlagsGlobal: peerCXXFlagsGlobal, peerCOnlyFlagsGlobal: peerCOnlyFlagsGlobal,
+		moduleTag: perModuleCCTag,
+	})
 
 	var modulePeers []VFS
 

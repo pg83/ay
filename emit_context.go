@@ -21,6 +21,8 @@ type EmitContext struct {
 	moduleIncludeRoots []VFS
 	cythonTools        map[VFS]*cythonToolBinding
 	compiledSources    []VFS
+	// The descriptors of a DESC_PROTO submodule.
+	desc *descProtoState
 	// The include closures of the sources the module compiles, which checkMissingPeerdirs reads.
 	includeClosures    []Closure
 	declaredHeaders    []VFS

@@ -198,6 +198,16 @@ func (p *PendingEmit) pendingEmitter() pendingEmitter {
 	return p.emitter
 }
 
+// Releases what the emit holds without running it.
+func (p *PendingEmit) drop() {
+	if p == nil || p.fn == nil && p.emitter == nil {
+		return
+	}
+
+	p.fn, p.emitter = func() {}, nil
+	p.fire()
+}
+
 func (p *PendingEmit) fire() {
 	if p == nil || p.fn == nil && p.emitter == nil {
 		return

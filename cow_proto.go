@@ -177,11 +177,19 @@ func (e *EmitContext) protoCmdConfigured() bool {
 	}
 
 	switch env.string(envProtoCmdline) {
-	case "$_CPP_PROTO_CMDLINE", "$_DOCS_PROTO_CMDLINE":
+	case "$_CPP_PROTO_CMDLINE", "$_DOCS_PROTO_CMDLINE", descProtoCmdline:
 		return false
 	}
 
 	return true
+}
+
+// _DESC_PROTO (build/conf/proto.conf) names $_PROTO_DESC_CMDLINE in _PROTO_CMDLINE and
+// _EVLOG_CMDLINE; ay ports that command by hand (emitDescProtoSource).
+const descProtoCmdline = "$_PROTO_DESC_CMDLINE"
+
+func (e *EmitContext) descProtoCmd(name ENV) bool {
+	return e.desc != nil && (Environment{s: &e.frame.ifEnv}).string(name) == descProtoCmdline
 }
 
 // The command is rendered from the configuration, and the outputs that the module compiles

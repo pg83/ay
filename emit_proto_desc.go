@@ -148,6 +148,18 @@ func descProtoOutputRel(instancePath, srcRel, resolvedRel string) string {
 	return instancePath + "/" + composeSrcDirOutputRel(instancePath, resolvedRel) + ".desc"
 }
 
+// The descriptors of the .proto and .ev sources of a DESC_PROTO submodule, which the merge of the
+// module takes as its inputs (.EXTS=.desc .rawproto of _DESC_PROTO).
+type descProtoState struct {
+	mid          []ANY
+	hash         string
+	protocRef    NodeRef
+	protocBinary VFS
+	seen         map[VFS]bool
+	refs         []NodeRef
+	descs, raws  []VFS
+}
+
 func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 	ctx, instance, d := e.ctx, e.instance, e.d
 
@@ -161,65 +173,25 @@ func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 	cppOutRoot := protoNamespaceText(d)
 	mid := descProtocIncludes(ctx.na, concat(dedup(d.protoIncludeLocal), span.includes), cppOutRoot)
 
-	mid = ctx.na.anyList(appendAnyLists(mid, d.protocFlags)...)
-
-	hash := moddirHash(instance.Path.relString())
-
-	var producerRefs []NodeRef
-	var descOutputs []VFS
-	var rawprotoOutputs []VFS
-	var protocLDRef NodeRef
-	var protocBinary VFS
-
-	srcs := slices.Clone(d.srcs)
-	eventSources := e.codegen.moduleSourceInputs(ctx.ownedBy(instance.Path, instance.Platform), instance.Path, ".ev")
-
-	for _, event := range eventSources {
-		srcs = append(srcs, SrcMeta{Source: event.any()})
+	e.desc = &descProtoState{
+		mid:  ctx.na.anyList(appendAnyLists(mid, d.protocFlags)...),
+		hash: moddirHash(instance.Path.relString()),
+		seen: map[VFS]bool{},
 	}
 
-	for _, meta := range d.srcs {
-		if srcExtClassOf(meta.Source) == srcExtGztProto {
-			source := e.resolveModuleSourceVFS(meta.Source, d.srcDirs)
+	// TModuleBuilder (devtools/ymake/module_builder.cpp) runs the statements of the submodule and
+	// gives each source to the _SRC macro of its extension (.ALIASES=SRCS=_SRCS_NO_GLOBAL of
+	// _DESC_PROTO, build/conf/proto.conf): a .proto or an .ev to $_PROTO_DESC_CMDLINE, which
+	// _PROTO_CMDLINE and _EVLOG_CMDLINE name, any other one to its command, whose outputs come
+	// back to the submodule by their extensions.
+	e.frame.peerCtx = PeerContext{ResourceGlobals: span.globals, ProtoInclude: span.includes}
+	e.peers = &e.frame.peerCtx
+	d.cc = e.ownCompileEnv(protoInclude)
 
-			meta.Source = ctx.gztProtoSource(instance, source, d.scanCtx, protoInclude).any()
-			srcs = append(srcs, meta)
-		}
-	}
+	e.emit()
 
-	seen := make(map[VFS]bool)
-
-	for _, meta := range srcs {
-		src := meta.Source
-
-		if srcExtClassOf(src) != srcExtProto && srcExtClassOf(src) != srcExtEv {
-			continue
-		}
-
-		if protocBinary == 0 {
-			protocLDRef, protocBinary = e.tool(argContribToolsProtoc)
-		}
-
-		protoVFS := resolveSourceOrGeneratedANY(ctx, instance, src, d.srcDirs)
-
-		if seen[protoVFS] {
-			continue
-		}
-
-		seen[protoVFS] = true
-
-		protoRelPath := protoVFS.relString()
-		imports := e.scanner.walkClosure(protoVFS, d.scanCtx, scanDomainProto)
-		descOut := build(descProtoOutputRel(instance.Path.relString(), src.string(), protoRelPath))
-		rawprotoOut := build(protoRelPath, ".", hash, ".rawproto")
-
-		ref := e.emitProtoDescProducer(protoVFS, descOut, rawprotoOut,
-			protocLDRef, protocBinary, mid, imports)
-
-		producerRefs = append(producerRefs, ref)
-		descOutputs = append(descOutputs, descOut)
-		rawprotoOutputs = append(rawprotoOutputs, rawprotoOut)
-	}
+	st := e.desc
+	producerRefs, descOutputs, rawprotoOutputs := st.refs, st.descs, st.raws
 
 	prj := e.descriptorName()
 	selfProtodesc := build(instance.Path.relString(), "/", prj, ".self.protodesc")
@@ -247,6 +219,34 @@ func (e *EmitContext) emitDescProtoSubmodule() *ModuleEmitResult {
 		ProtoInclude:            dedup(d.protoAddInclGlobal, span.includes),
 		ResourceGlobalClosure:   span.globals,
 	}
+}
+
+// _PROTO_DESC_RAWPROTO_CMD (build/conf/proto.conf) for a .proto or an .ev source of the module:
+// its descriptor and its raw source, inputs of the module.
+func (e *EmitContext) emitDescProtoSource(meta SrcMeta) {
+	instance, d, st := e.instance, e.d, e.desc
+
+	if st.protocBinary == 0 {
+		st.protocRef, st.protocBinary = e.tool(argContribToolsProtoc)
+	}
+
+	protoVFS := e.sourceForEmission(meta)
+
+	if st.seen[protoVFS] {
+		return
+	}
+
+	st.seen[protoVFS] = true
+
+	protoRelPath := protoVFS.relString()
+	imports := e.scanner.walkClosure(protoVFS, d.scanCtx, scanDomainProto)
+	descOut := build(descProtoOutputRel(instance.Path.relString(), meta.Source.string(), protoRelPath))
+	rawprotoOut := build(protoRelPath, ".", st.hash, ".rawproto")
+	ref := e.emitProtoDescProducer(protoVFS, descOut, rawprotoOut, st.protocRef, st.protocBinary, st.mid, imports)
+
+	st.refs = append(st.refs, ref)
+	st.descs = append(st.descs, descOut)
+	st.raws = append(st.raws, rawprotoOut)
 }
 
 func descProtocIncludes(na *NodeArenas, peerProtoAddIncl []VFS, cppOutRoot string) []ANY {

@@ -28,6 +28,9 @@ type sharedEntry struct {
 	ref   NodeRef
 	order int
 	scope *SharedCompileScope
+	// The command of a submodule that does not build from the object, while no module that
+	// does has added it: it waits with the frame of its submodule held.
+	waiting *PendingEmit
 }
 
 // The order of the submodule among those of its multimodule, or false for a module that is
@@ -60,7 +63,14 @@ func (e *EmitContext) renderScope() *SharedCompileScope {
 // The node of an object this submodule compiles: the one a sibling submodule added first, if
 // any. A later submodule assembles its command in place, with the scope of the first one; an
 // earlier one leaves the command of the later one (skip).
-func (e *EmitContext) sharedCompile(out VFS, in *ModuleCCInputs, reserved NodeRef) (ref NodeRef, skip bool) {
+//
+// A submodule whose .EXTS leave the object out (TModuleBuilder::AddSource,
+// devtools/ymake/module_builder.cpp: an output that is not an input of the module is only
+// processed by its extension) still adds the node, and assembles its command when it is the
+// later one; but the JSON walk reaches the node only through a module that builds from it, so
+// the scope is always that of such a module. Until one adds the node, the command of the latest
+// submodule that does not waits.
+func (e *EmitContext) sharedCompile(src, out VFS, in *ModuleCCInputs, reserved NodeRef) (ref NodeRef, skip bool) {
 	order, ok := e.submoduleOrder()
 
 	if !ok {
@@ -69,6 +79,7 @@ func (e *EmitContext) sharedCompile(out VFS, in *ModuleCCInputs, reserved NodeRe
 
 	key := sharedEntryKey{platform: e.instance.Platform, out: out}
 	entry := e.ctx.sharedEntries[key]
+	builds := e.moduleInput(out.relString())
 
 	if entry == nil {
 		if reserved == 0 {
@@ -79,13 +90,49 @@ func (e *EmitContext) sharedCompile(out VFS, in *ModuleCCInputs, reserved NodeRe
 			e.ctx.sharedEntries = map[sharedEntryKey]*sharedEntry{}
 		}
 
-		e.ctx.sharedEntries[key] = &sharedEntry{ref: reserved, order: order, scope: e.renderScope()}
+		entry = &sharedEntry{ref: reserved, order: order}
+		e.ctx.sharedEntries[key] = entry
+
+		if !builds {
+			entry.waiting = e.waitSharedCompile(entry, src, out, *in)
+
+			return reserved, true
+		}
+
+		entry.scope = e.renderScope()
 
 		return reserved, false
 	}
 
 	if reserved != 0 && reserved != entry.ref {
 		return reserved, false
+	}
+
+	if entry.scope == nil {
+		if !builds {
+			if entry.order < order {
+				entry.waiting.drop()
+				entry.order = order
+				entry.waiting = e.waitSharedCompile(entry, src, out, *in)
+			}
+
+			return entry.ref, true
+		}
+
+		waiting := entry.waiting
+
+		entry.scope, entry.waiting = e.renderScope(), nil
+
+		if entry.order > order {
+			waiting.fire()
+
+			return entry.ref, true
+		}
+
+		waiting.drop()
+		entry.order = order
+
+		return entry.ref, false
 	}
 
 	if entry.order > order {
@@ -98,6 +145,14 @@ func (e *EmitContext) sharedCompile(out VFS, in *ModuleCCInputs, reserved NodeRe
 	}
 
 	return entry.ref, false
+}
+
+// The command of a submodule that does not build from a shared object, assembled with the scope
+// of the module that first builds from it.
+func (e *EmitContext) waitSharedCompile(entry *sharedEntry, src, out VFS, in ModuleCCInputs) *PendingEmit {
+	return e.pendingEmit(func() {
+		e.composeCompile(src, out, e.inScope(in, entry.scope), entry.ref)
+	})
 }
 
 // The inputs of a compile with the include directories and global variables of the module the

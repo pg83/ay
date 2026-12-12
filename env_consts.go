@@ -338,6 +338,7 @@ var (
 	envPnpmRoot                               = internEnv("PNPM_ROOT")
 	envPrimaryOutputValue                     = internEnv("_PRIMARY_OUTPUT_VALUE")
 	envProtoCmdline                           = internEnv("_PROTO_CMDLINE")
+	envEvlogCmdline                           = internEnv("_EVLOG_CMDLINE")
 	envProtoInclude                           = internEnv("_PROTO__INCLUDE")
 	envProtoNamespace                         = internEnv("PROTO_NAMESPACE")
 	envProtobufIncludePath                    = internEnv("PROTOBUF_INCLUDE_PATH")

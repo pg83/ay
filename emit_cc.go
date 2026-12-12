@@ -157,7 +157,7 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 		out, _ = composeCCPaths(e.instance, srcRel, srcVFS, in, ccObjectSuffix(e.instance, in))
 	}
 
-	reserved, skip := e.sharedCompile(out, &in, reserved)
+	reserved, skip := e.sharedCompile(srcVFS, out, &in, reserved)
 
 	if skip {
 		// The module still depends on the shared object, and on the files it includes.
@@ -181,6 +181,13 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 
 		return reserved, out, true
 	}
+
+	return e.composeCompile(srcVFS, out, in, reserved)
+}
+
+// The node of the compile of a source, at the reserved ref when there is one.
+func (e *EmitContext) composeCompile(srcVFS, out VFS, in ModuleCCInputs, reserved NodeRef) (NodeRef, VFS, bool) {
+	ctx := e.ctx
 
 	if e.instance.Language == LangFbsJavaNative {
 		ref, out := e.bindFbsNativeSource(srcVFS, out, in, reserved)
