@@ -36,12 +36,16 @@ func (e *EmitContext) emitCopyFileStmt(entry CopyFileEntry) {
 
 	st, info := e.registerCopyFile(entry)
 	demanded := !e.producersOnly()
+	input := e.moduleInput(entry.Dst)
 
-	if demanded && e.moduleInput(entry.Dst) {
+	if demanded && input {
 		e.collectObj(st.ref, st.dstVFS, SrcMeta{Prio: stmtPrioDefault})
 	}
 
-	if entry.Auto && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
+	// TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp): a file the module takes
+	// as an input by its .EXTS is an input and nothing more; only a macro call (SRC) runs
+	// the command of its extension on it.
+	if entry.Auto && !input && isSourceEligibleForCopyAuto(st.dstVFS.relString()) {
 		e.enqueueSrc(SrcMeta{Source: st.dstVFS.any(), Prio: stmtPrioDefault, Auto: true})
 	}
 
