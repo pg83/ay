@@ -292,6 +292,7 @@ var tokName = [...]STR{
 	tokNoYmakePython:                            internStr("NO_YMAKE_PYTHON"),
 	tokNoYmakePython3:                           internStr("NO_YMAKE_PYTHON3"),
 	tokNotsBundleRunner:                         internStr("NOTS_BUNDLE_RUNNER"),
+	tokBareUnit:                                 internStr("_BARE_UNIT"),
 	tokOnlyTags:                                 kwONLY_TAGS,
 	tokOpensourceExportReplacement:              internStr("OPENSOURCE_EXPORT_REPLACEMENT"),
 	tokOpensourceExportReplacementByOs:          internStr("OPENSOURCE_EXPORT_REPLACEMENT_BY_OS"),
@@ -703,6 +704,7 @@ const (
 	tokNoYmakePython
 	tokNoYmakePython3
 	tokNotsBundleRunner
+	tokBareUnit
 	tokOnlyTags
 	tokOpensourceExportReplacement
 	tokOpensourceExportReplacementByOs

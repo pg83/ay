@@ -2878,8 +2878,9 @@ func (c *Conf) module(name STR, tag string) *confModule {
 // configuration by TModuleConf::Inherit (devtools/ymake/config/config.cpp): the properties and
 // the body of the parent, its own on top. A module the configuration derives from a module type
 // ay knows (module ABI_ARCHIVE: YQL_INTERNALIZED_LIBRARY_FAT {...}) is that type with its own
-// configuration; a multimodule is the one ay knows that it is built like
-// (Conf.derivedMultimodule). The result is 0 for any other name.
+// configuration, and one with no such parent is _BARE_UNIT, the base of every module of
+// build/ymake.core.conf, with its own configuration; a multimodule is the one ay knows that it is
+// built like (Conf.derivedMultimodule). The result is 0 for any other name.
 func (c *Conf) derivedModuleType(name STR) TOK {
 	if stmtKindOf(name) == stmtKindProgram {
 		return 0
@@ -2887,12 +2888,18 @@ func (c *Conf) derivedModuleType(name STR) TOK {
 
 	module, _ := c.tables.modules.get(name)
 
-	for module != nil && module.parent != 0 {
-		if stmtKindOf(module.parent) == stmtKindProgram {
-			return internTokSTR(module.parent)
+	if module != nil && module.owner == 0 {
+		for at := module; at.parent != 0; {
+			if stmtKindOf(at.parent) == stmtKindProgram {
+				return internTokSTR(at.parent)
+			}
+
+			if at, _ = c.tables.modules.get(at.parent); at == nil {
+				break
+			}
 		}
 
-		module, _ = c.tables.modules.get(module.parent)
+		return tokBareUnit
 	}
 
 	return c.derivedMultimodule(name)

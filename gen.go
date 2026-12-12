@@ -1960,6 +1960,17 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		return e.genModuleCommand()
 	}
 
+	// What ay ports of _BARE_UNIT is the command of the module (.CMD, which TModuleBuilder
+	// renders with the variables of the module); the sources a module adds and the peers it
+	// builds from are ported for the module types ay knows only.
+	if d.moduleStmt.Name == tokBareUnit {
+		if len(d.srcs) > 0 || d.conf.moduleUsesPeers(d.confModule) {
+			throwFmt("gen: %s: module %s has sources or builds from its peers, which ay does not port for a module of the configuration", instance.Path.relString(), d.moduleStmt.Conf.string())
+		}
+
+		return e.genModuleCommand()
+	}
+
 	if d.moduleStmt.Name == tokPrebuiltProgram {
 		env.setString(envMODULE_SUFFIX, instance.Platform.programSuffix())
 

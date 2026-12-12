@@ -2648,8 +2648,11 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			}
 
 			_, prjName := env.s.lookup(envREALPRJNAME)
+			// TDirParser::ProcessModuleCall (devtools/ymake/module_loader.h): the arguments
+			// parser and the name generator of the module configuration name it.
+			confNamed := d.nots != nil || v.Name == tokBareUnit
 
-			if d.nots != nil && platform.conf.argsParser(d.confModule) == "Raw" {
+			if confNamed && platform.conf.argsParser(d.confModule) == "Raw" {
 				env.setString(envModuleArgsRaw, strings.Join(anyStrs(v.Args), " "))
 			}
 
@@ -2657,9 +2660,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 			d.syncPythonVersion(env)
 
 			if _, conf := env.s.lookup(envREALPRJNAME); conf == prjName {
-				if arg := moduleRealPrjNameArg(v); arg != 0 && (d.nots == nil || platform.conf.argsParser(d.confModule) != "Raw") {
+				if arg := moduleRealPrjNameArg(v); arg != 0 && (!confNamed || platform.conf.argsParser(d.confModule) != "Raw") {
 					env.setANY(envREALPRJNAME, arg)
-				} else if d.nots != nil {
+				} else if confNamed {
 					env.setString(envREALPRJNAME, platform.conf.defaultName(d.confModule, modulePath))
 				} else {
 					env.setString(envREALPRJNAME, moduleDerivedPrjName(modulePath, d.unit))

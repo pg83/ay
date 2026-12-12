@@ -236,7 +236,14 @@ func (e *EmitContext) genModuleCommand() *ModuleEmitResult {
 
 	targets := [1]ANY{target.any()}
 
-	ev.peers = concat(closure.archivePaths, closure.sbomPaths)
+	// TModuleRestorer::UpdateLocalVarsFromModule (devtools/ymake/module_restorer.cpp) gives the
+	// command the outputs of the peers only for a module that builds from them
+	// (.PEERDIR_POLICY=as_build_from); one that takes them as includes, as _BARE_UNIT does,
+	// has none.
+	if d.conf.moduleUsesPeers(d.confModule) {
+		ev.peers = concat(closure.archivePaths, closure.sbomPaths)
+	}
+
 	ev.locals = []confMacroBinding{{name: strTARGET, values: targets[:], bound: true}}
 	ev.renderModuleCommand(e, internStr(text))
 
