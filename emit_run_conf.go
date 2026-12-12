@@ -59,7 +59,19 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 	node := produced.node
 	ref := e.ctx.emit.reserve()
 	main := node.Outputs[0]
-	pending := e.pendingEmit(func() { e.emitReservedNode(node, ref) })
+	pending := e.pendingEmit(func() {
+		if user := e.ctx.currentEmit(); user != nil && user.instance.Path != e.instance.Path {
+			node = e.renderInDirsOf(user, func() *ConfProduced {
+				e.foreignCmdTools = true
+
+				defer func() { e.foreignCmdTools = false }()
+
+				return e.renderConfCall(&ConfCall{macro: macro, args: globWordsVerbatim(args)})
+			}).node
+		}
+
+		e.emitReservedNode(node, ref)
+	})
 	generators := e.ctx.na.refList(produced.toolRefs...)
 
 	// The outputs carry the OUTPUT_INCLUDES of the call and inherit the induced
@@ -124,6 +136,35 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 			e.addOutputSource(ref, output.path, output.noauto, output.global, declSeq)
 		}
 	}
+}
+
+// The render walk renders a node from the module it first reaches the node from (Node2Module,
+// TJSONVisitor::PrepareLeaving, devtools/ymake/json_visitor.cpp), and TMakeModuleState
+// (devtools/ymake/mkcmd.cpp) takes BINDIR and CURDIR from that module: an output that the
+// module of the call does not take and another module uses first gets the directories of that
+// one, while the outputs stay where the call declared them.
+func (e *EmitContext) renderInDirsOf(user *EmitContext, render func() *ConfProduced) *ConfProduced {
+	env := Environment{s: &e.frame.ifEnv}
+	ids := [...]ENV{envCURDIR, envBINDIR}
+
+	var kinds [len(ids)]EnvKind
+
+	var values [len(ids)]STR
+
+	for i, id := range ids {
+		kinds[i], values[i] = env.s.lookup(id)
+	}
+
+	defer func() {
+		for i, id := range ids {
+			env.s.kind[id], env.s.val[id] = kinds[i], values[i]
+		}
+	}()
+
+	env.setVFS(envCURDIR, user.instance.Path)
+	env.setVFS(envBINDIR, user.instance.Path.rel().build())
+
+	return render()
 }
 
 // TModuleBuilder::AddSource (devtools/ymake/module_builder.cpp) for an output of an action
