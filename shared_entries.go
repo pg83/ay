@@ -28,9 +28,12 @@ type sharedEntry struct {
 	ref   NodeRef
 	order int
 	scope *SharedCompileScope
-	// The command of a submodule that does not build from the object, while no module that
-	// does has added it: it waits with the frame of its submodule held.
-	waiting *PendingEmit
+	// Whether the scope is that of a module that builds from the object.
+	built bool
+	// The command of the latest submodule that does not build from the object, while no module
+	// that does has added it: kept, with the frame of its submodule, to be assembled again in
+	// the scope of such a module.
+	recompose *PendingEmit
 }
 
 // The order of the submodule among those of its multimodule, or false for a module that is
@@ -66,10 +69,9 @@ func (e *EmitContext) renderScope() *SharedCompileScope {
 //
 // A submodule whose .EXTS leave the object out (TModuleBuilder::AddSource,
 // devtools/ymake/module_builder.cpp: an output that is not an input of the module is only
-// processed by its extension) still adds the node, and assembles its command when it is the
-// later one; but the JSON walk reaches the node only through a module that builds from it, so
-// the scope is always that of such a module. Until one adds the node, the command of the latest
-// submodule that does not waits.
+// processed by its extension) still adds the node with its command, which the module that
+// builds from the object, when one comes, renders in its own scope: the JSON walk reaches the
+// object through that module (TJSONVisitor::FindModule, devtools/ymake/json_visitor.cpp).
 func (e *EmitContext) sharedCompile(src, out VFS, in *ModuleCCInputs, reserved NodeRef) (ref NodeRef, skip bool) {
 	order, ok := e.submoduleOrder()
 
@@ -90,16 +92,12 @@ func (e *EmitContext) sharedCompile(src, out VFS, in *ModuleCCInputs, reserved N
 			e.ctx.sharedEntries = map[sharedEntryKey]*sharedEntry{}
 		}
 
-		entry = &sharedEntry{ref: reserved, order: order}
+		entry = &sharedEntry{ref: reserved, order: order, scope: e.renderScope(), built: builds}
 		e.ctx.sharedEntries[key] = entry
 
 		if !builds {
-			entry.waiting = e.waitSharedCompile(entry, src, out, *in)
-
-			return reserved, true
+			entry.recompose = e.recomposeSharedCompile(entry, src, out, *in)
 		}
-
-		entry.scope = e.renderScope()
 
 		return reserved, false
 	}
@@ -108,28 +106,18 @@ func (e *EmitContext) sharedCompile(src, out VFS, in *ModuleCCInputs, reserved N
 		return reserved, false
 	}
 
-	if entry.scope == nil {
-		if !builds {
-			if entry.order < order {
-				entry.waiting.drop()
-				entry.order = order
-				entry.waiting = e.waitSharedCompile(entry, src, out, *in)
-			}
+	if builds && !entry.built {
+		recompose := entry.recompose
 
-			return entry.ref, true
-		}
-
-		waiting := entry.waiting
-
-		entry.scope, entry.waiting = e.renderScope(), nil
+		entry.scope, entry.built, entry.recompose = e.renderScope(), true, nil
 
 		if entry.order > order {
-			waiting.fire()
+			recompose.fire()
 
 			return entry.ref, true
 		}
 
-		waiting.drop()
+		recompose.drop()
 		entry.order = order
 
 		return entry.ref, false
@@ -141,15 +129,21 @@ func (e *EmitContext) sharedCompile(src, out VFS, in *ModuleCCInputs, reserved N
 
 	if entry.order < order {
 		entry.order = order
+
+		if !builds && !entry.built {
+			entry.recompose.drop()
+			entry.recompose = e.recomposeSharedCompile(entry, src, out, *in)
+		}
+
 		*in = e.inScope(*in, entry.scope)
 	}
 
 	return entry.ref, false
 }
 
-// The command of a submodule that does not build from a shared object, assembled with the scope
-// of the module that first builds from it.
-func (e *EmitContext) waitSharedCompile(entry *sharedEntry, src, out VFS, in ModuleCCInputs) *PendingEmit {
+// The command of a submodule that does not build from a shared object, assembled again in the
+// scope of the module that first builds from it.
+func (e *EmitContext) recomposeSharedCompile(entry *sharedEntry, src, out VFS, in ModuleCCInputs) *PendingEmit {
 	return e.pendingEmit(func() {
 		e.composeCompile(src, out, e.inScope(in, entry.scope), entry.ref)
 	})
