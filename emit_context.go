@@ -21,6 +21,8 @@ type EmitContext struct {
 	moduleIncludeRoots []VFS
 	cythonTools        map[VFS]*cythonToolBinding
 	compiledSources    []VFS
+	// The include closures of the sources the module compiles, which checkMissingPeerdirs reads.
+	includeClosures    []Closure
 	declaredHeaders    []VFS
 	moduleGlobals      []VFS
 	moduleGlobalInputs []VFS
@@ -173,6 +175,7 @@ func newEmitContextIn(frame *ModuleFrame, ctx *GenCtx, instance ModuleInstance, 
 		resources: d.resources[:k:k],
 
 		ccPending:         scrub(prev.ccPending),
+		includeClosures:   scrub(prev.includeClosures),
 		filePending:       scrub(prev.filePending),
 		srcs:              prev.srcs[:0],
 		refs:              prev.refs[:0],

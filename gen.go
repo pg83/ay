@@ -75,7 +75,7 @@ var acknowledgedTokSet = func() BitSet {
 	return b
 }()
 
-var dirLoopsReported, makeFilesReported bool
+var dirLoopsReported, makeFilesReported, chkPeersReported bool
 
 const (
 	variantDemandShift   = 5
@@ -161,6 +161,7 @@ type ModuleEmitResult struct {
 	InducedTyped                    []TypedInclude
 	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
+	peerReach                       *PeerReach
 	// MODULE_TAG of the module, which an explicit PEERDIR from a tagged module checks
 	// against its PEERDIR_TAGS.
 	ModuleTag STR
@@ -254,6 +255,7 @@ type GenCtx struct {
 	scannerTarget       *IncludeScanner
 	scannerHost         *IncludeScanner
 	buckets             *BucketCache
+	chkPeersBuckets     map[chkPeersBucketKey][]VFS
 	sharedEntries       map[sharedEntryKey]*sharedEntry
 	otherSubmodules     []otherSubmodules
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]
@@ -2743,6 +2745,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			// TModuleState (devtools/ymake/module_state.cpp): IsStartTarget is
 			// $START_TARGET != "no".
 			noStartTarget:                   env.string(envStartTarget) == "no",
+			peerReach:                       e.peerReach(resolved),
 			TestSuites:                      e.styleSuites(resourceGlobalsClosure),
 			ModuleVariants:                  d.moduleVariants,
 			IncludedDeps:                    ownIncludedDeps,
@@ -3009,6 +3012,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	e.emitMlaunch(resolved, peerArchivePaths, effectiveMlaunchDeps)
 	e.emit()
+	e.checkMissingPeerdirs(resolved)
 	ownIncludedDeps = e.publishOwnModuleIncludedDeps()
 	e.emitLDPlugins()
 	e.collectPeerModuleGlobals()

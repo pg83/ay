@@ -222,6 +222,7 @@ func cmdMake(g GlobalFlags, args []string) int {
 	}
 
 	dirLoopsReported, makeFilesReported = slices.Contains(mf.warningModes, "dirloops"), mf.outputs.context != ""
+	chkPeersReported = slices.Contains(mf.warningModes, "ChkPeers")
 
 	onWarn := warnHandler(mf.keepGoing, mf.verbose, errs, func(line string) {
 		errs.addLog(line)

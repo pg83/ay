@@ -160,6 +160,11 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 	reserved, skip := e.sharedCompile(out, &in, reserved)
 
 	if skip {
+		// The module still depends on the shared object, and on the files it includes.
+		if chkPeersReported {
+			e.includeClosures = append(e.includeClosures, e.scanner.walkClosure(srcVFS, e.d.scanCtx, scanDomainCC))
+		}
+
 		return reserved, out, true
 	}
 
@@ -185,6 +190,10 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 
 	in.IncludeView = e.scanner.walkClosure(srcVFS, e.d.scanCtx, scanDomainCC)
 	e.compiledSources = append(e.compiledSources, srcVFS)
+
+	if chkPeersReported {
+		e.includeClosures = append(e.includeClosures, in.IncludeView)
+	}
 
 	if in.MainOutInducedInputs {
 		in.IncludeInputs = e.mainOutInducedInputs(ctx.na, in.IncludeView)
