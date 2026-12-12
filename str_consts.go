@@ -631,6 +631,7 @@ var (
 	strJava5                                                                                 = internStr("java")
 	strJavaBin                                                                               = internStr("--java-bin")
 	strJavaFbs                                                                               = internStr("JAVA_FBS")
+	strJavaProto                                                                             = internStr("JAVA_PROTO")
 	strJavaFbs2                                                                              = internStr("java_fbs")
 	strJavaModule                                                                            = internStr("JAVA_MODULE")
 	strJavaOutBJavaOut                                                                       = internStr("--java_out=$(B)/java_out")

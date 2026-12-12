@@ -189,7 +189,7 @@ func (e *EmitContext) emitCCWith(srcVFS, out VFS, in ModuleCCInputs, reserved No
 func (e *EmitContext) composeCompile(srcVFS, out VFS, in ModuleCCInputs, reserved NodeRef) (NodeRef, VFS, bool) {
 	ctx := e.ctx
 
-	if e.instance.Language == LangFbsJavaNative {
+	if e.instance.Language == LangJavaNative && e.d.unit.Tag == strJavaFbs {
 		ref, out := e.bindFbsNativeSource(srcVFS, out, in, reserved)
 
 		return ref, out, true

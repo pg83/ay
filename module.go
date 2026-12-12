@@ -31,7 +31,9 @@ const (
 	LangPackage
 	LangPy2
 	LangProtoDescriptions
-	LangFbsJavaNative
+	// The native part of the Java submodule of a multimodule (JAVA_FBS, JAVA_PROTO): the sources
+	// the Java part gives no command of its own.
+	LangJavaNative
 	LangRustHost
 )
 

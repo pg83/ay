@@ -244,7 +244,7 @@ func (e *EmitContext) srcPosition(meta SrcMeta) ([]VFS, []VFS) {
 
 		e.prodVFS = append(e.prodVFS, build(input.relString(), ".h"))
 	case srcExtFbs, srcExtFbs64:
-		if class == srcExtFbs && (isGoModuleType(d.unit.Type) || e.instance.Language == LangFbsJavaNative) {
+		if class == srcExtFbs && (isGoModuleType(d.unit.Type) || e.instance.Language == LangJavaNative) {
 			break
 		}
 

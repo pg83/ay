@@ -2140,8 +2140,14 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 		peerVFS := p.source()
 		kind := peerKinds[i]
 
-		if instance.Language == LangFbsJavaNative {
-			parent := JavaModule{dir: instance.Path.relString(), instance: instance, owned: frame.owned, unit: javaUnitFbs, data: &JavaData{peerdirTags: javaTags(instance.Platform.conf, env, envPeerdirTags), moduleTag: internStr(javaUnitFbs.confTag(instance.Platform.conf, tokFbsLibrary))}}
+		if instance.Language == LangJavaNative {
+			unit, owner := javaUnitFbs, tokFbsLibrary
+
+			if d.unit.Tag == strJavaProto {
+				unit, owner = javaUnitProto, tokProtoLibrary
+			}
+
+			parent := JavaModule{dir: instance.Path.relString(), instance: instance, owned: frame.owned, unit: unit, data: &JavaData{peerdirTags: javaTags(instance.Platform.conf, env, envPeerdirTags), moduleTag: internStr(unit.confTag(instance.Platform.conf, owner))}}
 
 			if result := ctx.javaPeerResult(&parent, p, slices.Contains(d.explicitPeers, p.any())); result != nil {
 				resolved = append(resolved, ResolvedPeer{path: p, result: result, kind: kind})
@@ -2960,13 +2966,13 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	if instance.Language == LangCPP && d.multimodule == tokFbsLibrary && d.moduleVariants&(1<<LangJava) != 0 {
 		native := instance
 
-		native.Language = LangFbsJavaNative
+		native.Language = LangJavaNative
 		native.Kind = KindLib
 		native.Demand = demandSelf
 		genModule(ctx, native)
 	}
 
-	if instance.Kind == KindForeignDescent && instance.Demand == demandNone || instance.Language == LangFbsJavaNative {
+	if instance.Kind == KindForeignDescent && instance.Demand == demandNone || instance.Language == LangJavaNative {
 		result := newResult()
 
 		if len(d.cythonAddInclGlobal) > 0 || len(frame.peerCtx.CythonInclude) > 0 {

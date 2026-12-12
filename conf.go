@@ -3238,6 +3238,19 @@ func (c *Conf) setsModuleLang(module *confModule) bool {
 	return module.lang == 2
 }
 
+// The language the last SET(MODULE_LANG) of the module gives, or 0.
+func (c *Conf) setModuleLang(module *confModule) STR {
+	lang := STR(0)
+
+	for _, step := range c.tables.plan(module).steps {
+		if step.variable == envMODULE_LANG && !step.expand && !step.appended {
+			lang = step.value
+		}
+	}
+
+	return lang
+}
+
 func (c *Conf) moduleTag(name STR) STR {
 	module := c.tables.module(name, "")
 

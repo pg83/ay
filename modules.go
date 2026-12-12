@@ -1719,6 +1719,11 @@ func pyModuleTypeUsesPython3(name TOK) bool {
 }
 
 func moduleConfTag(conf *Conf, owner STR, kind ModuleKind, language Language, d *ModuleData) string {
+	// The native part of the Java submodule (LangJavaNative) is that submodule.
+	if language == LangJavaNative {
+		kind, language = KindJavaMain, LangJava
+	}
+
 	if sub := conf.submoduleSub(owner, kind, language, max(d.alt, altOf(d.yqlCurrent))); sub != 0 {
 		return sub.string()
 	}
@@ -2830,9 +2835,9 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 				d.moduleVariants = 1<<LangCPP | 1<<LangGo | 1<<LangJava | 1<<LangPy
 				env.setStringID(envMODULE_TAG, d.unit.Tag)
 				env.setBool(envCppFbs, language == LangCPP)
-				env.setBool(envJavaFbs, language == LangJava || language == LangFbsJavaNative)
+				env.setBool(envJavaFbs, language == LangJava || language == LangJavaNative)
 
-				if language == LangFbsJavaNative {
+				if language == LangJavaNative {
 					collectStmts(ctx, modulePath, kind, language, []Stmt{&UnknownStmt{Name: tokNoRuntime, Raw: tokNoRuntime.str()}}, env, d, onWarn, platform)
 				}
 
@@ -2890,6 +2895,8 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					env.setBool(envDescProto, true)
 				} else if language == LangDocsProto {
 					env.setString(envDocsProto, "yes")
+				} else if language == LangJavaNative {
+					env.setBool(envJavaProto, true)
 				} else {
 					env.setStringID(envMODULE_TAG, strCPPProto)
 					env.setStringID(envCPP_PROTO, strCPPProto)
@@ -2913,6 +2920,12 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 
 			if d.usePython2 {
 				moduleLang = moduleLangTokenPy2
+			}
+
+			// The native part of the Java submodule has the language of that submodule, which
+			// its configuration sets (SET(MODULE_LANG JAVA), build/conf/java.conf).
+			if language == LangJavaNative && d.confModule != nil {
+				moduleLang = platform.conf.setModuleLang(d.confModule)
 			}
 
 			// A prebuilt Python UDF module keeps the C++ language of its parents: the
@@ -3943,7 +3956,7 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 	case tokYqlUdfYdb:
 		return ModuleUnit{Type: name, Tag: strYqlUdfStatic, CCTag: tagYqlUdfStatic, HashTag: strYqlUdfStatic, ARPrefix: "lib", GlobalARTag: tagYqlUdfStaticGlobal, SbomLang: unitSbomCpp}
 	case tokFbsLibrary:
-		if language == LangFbsJavaNative {
+		if language == LangJavaNative {
 			return ModuleUnit{Type: tokJarLibrary, Tag: strJavaFbs, CCTag: strJavaFbs2, NoStartTarget: true}
 		}
 
@@ -3959,6 +3972,10 @@ func resolveModuleUnitBare(name TOK, kind ModuleKind, language Language) ModuleU
 	case tokProtoLibrary:
 		if language == LangProtoDescriptions {
 			return resolveModuleUnitBare(tokProtoDescriptions, kind, language)
+		}
+
+		if language == LangJavaNative {
+			return ModuleUnit{Type: tokExternalJavaLibrary, Tag: strJavaProto, HashTag: strJavaProto, NoStartTarget: true}
 		}
 
 		if language == LangGo {

@@ -735,7 +735,7 @@ func (e *EmitContext) enqueueBodySrc(meta SrcMeta, produced bool) {
 }
 
 func (e *EmitContext) producersOnly() bool {
-	return e.instance.Demand == demandNone && (e.instance.Kind == KindForeignDescent || e.instance.Language == LangFbsJavaNative)
+	return e.instance.Demand == demandNone && (e.instance.Kind == KindForeignDescent || e.instance.Language == LangJavaNative)
 }
 
 func (e *EmitContext) register(info GeneratedFileSpec) *GeneratedFileInfo {

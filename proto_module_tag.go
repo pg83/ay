@@ -9,5 +9,10 @@ func protoModuleTag(conf *Conf, language Language, schema bool, alt uint8) STR {
 		owner = strProtoSchema
 	}
 
+	// The native part of the Java submodule (LangJavaNative) is that submodule.
+	if language == LangJavaNative {
+		return conf.submoduleSub(owner, KindJavaMain, LangJava, alt)
+	}
+
 	return conf.submoduleSub(owner, KindLib, language, alt)
 }

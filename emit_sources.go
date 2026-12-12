@@ -64,7 +64,13 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		}
 	}
 
-	switch srcExtClassOf(src.relOrSelf().any()) {
+	class := srcExtClassOf(src.relOrSelf().any())
+
+	if e.instance.Language == LangJavaNative && javaSubmoduleSource(class) {
+		return
+	}
+
+	switch class {
 	case srcExtRos:
 		e.emitRosSource(meta)
 	case srcExtHeader:
@@ -143,10 +149,6 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 	case srcExtFbs64:
 		e.emitLibraryFlatcSource(meta, &flatcVariantFL64)
 	case srcExtFbs:
-		if e.instance.Language == LangFbsJavaNative {
-			return
-		}
-
 		if isGoModuleType(e.d.unit.Type) {
 			e.emitGoFlatcSource(meta)
 		} else {
@@ -342,4 +344,15 @@ func (na *NodeArenas) objectBuildRefs(refs []NodeRef, paths []VFS) []NodeRef {
 	}
 
 	return refs
+}
+
+// The sources the Java submodule of a multimodule gives its own commands, which its Java part
+// emits: its native part compiles the rest.
+func javaSubmoduleSource(class SrcExtClass) bool {
+	switch class {
+	case srcExtFbs, srcExtProto, srcExtEv, srcExtGztProto:
+		return true
+	}
+
+	return false
 }

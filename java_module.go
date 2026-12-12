@@ -521,7 +521,7 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 
 		native := instance
 
-		native.Language = LangFbsJavaNative
+		native.Language = LangJavaNative
 		native.Kind = KindLib
 		native.Demand = demandSelf
 		genModule(ctx, native)
@@ -533,6 +533,15 @@ func genJavaModule(ctx *GenCtx, instance ModuleInstance, moduleName TOK, stmts [
 		ctx.memoPut(instance, r)
 
 		return r
+	}
+
+	if unit.proto {
+		native := instance
+
+		native.Language = LangJavaNative
+		native.Kind = KindLib
+		native.Demand = demandSelf
+		genModule(ctx, native)
 	}
 
 	ctx.recordConfiguration(instance, nil, jm.data.test.depends)
@@ -860,7 +869,7 @@ func (ctx *GenCtx) javaPeerLoop(dir string) {
 }
 
 func (ctx *GenCtx) reportIncompatibleJavaPeer(parent *JavaModule, dir STR) {
-	if parent.instance.Language != LangFbsJavaNative || ctx.rootPaths[parent.instance.Path] {
+	if parent.instance.Language != LangJavaNative || ctx.rootPaths[parent.instance.Path] {
 		ctx.onWarn(javaIncompatiblePeer(parent, dir))
 	}
 }

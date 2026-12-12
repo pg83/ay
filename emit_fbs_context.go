@@ -42,7 +42,7 @@ func (e *EmitContext) fbsNativeContext(in ModuleCCInputs) fbsNativeContext {
 		noOptimize:         d.cc.NoOptimize,
 		noCompilerWarnings: d.flags.NoCompilerWarnings,
 		noWShadow:          d.flags.NoWShadow,
-		noBaseUnit:         e.instance.Language == LangFbsJavaNative,
+		noBaseUnit:         e.instance.Language == LangJavaNative,
 	}
 }
 

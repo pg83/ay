@@ -45,7 +45,7 @@ func (e *EmitContext) moduleCompileEnv(s moduleCompileScope) ModuleCompileEnv {
 		PeerCXXFlagsGlobal:   s.peerCXXFlagsGlobal,
 		PeerCOnlyFlagsGlobal: s.peerCOnlyFlagsGlobal,
 		ModuleScopeCFlags:    d.moduleScopeCFlags,
-		NoBaseUnit:           instance.Language == LangFbsJavaNative,
+		NoBaseUnit:           instance.Language == LangJavaNative,
 		SFlags:               d.sFlags,
 		SrcDirs:              d.srcDirs,
 		FS:                   ctx.fs,
