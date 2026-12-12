@@ -1,9 +1,6 @@
 package main
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 // CPP_COW_PROTO is the submodule build/internal/conf/project_specific/apphost.conf adds to
 // PROTO_LIBRARY: a consumer that calls USE_COW_PROTO() peers it through PEERDIR_TAGS, and
@@ -60,108 +57,10 @@ func (ctx *GenCtx) cowSiblingOnly(path STR, platform *Platform) bool {
 	return ctx.cowSibling.Alt == 1 && ctx.cowSibling.Path.rel() == path && ctx.cowSibling.Platform == platform
 }
 
-// What a submodule gives the objects that a later submodule of the same makefile adds again:
-// CPP_PROTO to CPP_COW_PROTO, PY3_BIN_LIB to PY3_BIN. TModule::AddEntry
-// (devtools/ymake/module_state.cpp) puts such an output into the shared entries of the
-// makefile, so it is one node, and its command is assembled by the last module that adds it
-// (TNodeAddCtx::AddOutput with SetReassemble, devtools/ymake/add_node_context_inline.h): the
-// local variables of the compile -- CFLAGS, CLANG_WARNINGS, the wrapper -- are those of the
-// later submodule. The include directories and the global variables are substituted when the
-// graph is rendered, from the module of the walk (TJSONVisitor::AddAddincls and
-// AddGlobalVars, devtools/ymake/json_visitor.cpp), which is the earlier submodule, the one
-// that reaches them first.
-type SharedCompileScope struct {
-	addIncl, peerAddInclGlobal                                   []VFS
-	pchFlagsGlobal                                               []ANY
-	peerCFlagsGlobal, ownCFlagsGlobal, peerCXXFlagsGlobal        []ANY
-	ownCXXFlagsGlobal, peerCOnlyFlagsGlobal, ownCOnlyFlagsGlobal []ANY
-	objects                                                      map[VFS]NodeRef
-}
-
 var strCppProtoSub = internStr("CPP_PROTO")
 
 func (d *ModuleData) cppProtoModule() bool {
 	return d.confModule != nil && d.confModule.sub == strCppProtoSub && d.moduleStmt != nil && d.moduleStmt.Name == tokProtoLibrary
-}
-
-func (e *EmitContext) sharedCompileScope(objects ...CollectedObjs) *SharedCompileScope {
-	cc := &e.d.cc
-	scope := &SharedCompileScope{
-		addIncl: cc.AddIncl, peerAddInclGlobal: cc.PeerAddInclGlobal,
-		pchFlagsGlobal:   slices.Clone(cc.PchFlagsGlobal),
-		peerCFlagsGlobal: slices.Clone(cc.PeerCFlagsGlobal), ownCFlagsGlobal: slices.Clone(cc.OwnCFlagsGlobal),
-		peerCXXFlagsGlobal: slices.Clone(cc.PeerCXXFlagsGlobal), ownCXXFlagsGlobal: slices.Clone(cc.OwnCXXFlagsGlobal),
-		peerCOnlyFlagsGlobal: slices.Clone(cc.PeerCOnlyFlagsGlobal), ownCOnlyFlagsGlobal: slices.Clone(cc.OwnCOnlyFlagsGlobal),
-	}
-
-	for _, collected := range objects {
-		for i, out := range collected.outs {
-			if scope.objects == nil {
-				scope.objects = map[VFS]NodeRef{}
-			}
-
-			scope.objects[out] = collected.refs[i]
-		}
-	}
-
-	return scope
-}
-
-// The submodule of the same makefile that adds the objects of this one before it:
-// OrderSubModules (devtools/ymake/config/config.cpp) puts the .PEERDIRSELF targets of a
-// submodule before it. CPP_PROTO for CPP_COW_PROTO, which has .PEERDIRSELF=CPP_PROTO
-// (build/internal/conf/project_specific/apphost.conf), and PY3_BIN_LIB for PY3_BIN, which
-// has .PEERDIRSELF=PY3_BIN_LIB (PY3_PROGRAM, build/conf/python.conf).
-func (e *EmitContext) earlierSubmodule() (ModuleInstance, bool) {
-	instance := e.instance
-
-	switch {
-	case e.d.cowProtoModule():
-		return ModuleInstance{Path: instance.Path, Kind: instance.Kind, Language: instance.Language, Platform: instance.Platform}, true
-	case e.d.unit.Tag == unitTagPy3Bin:
-		return ModuleInstance{Path: instance.Path, Kind: KindLib, Language: instance.Language, Platform: instance.Platform}, true
-	}
-
-	return ModuleInstance{}, false
-}
-
-// The object the earlier submodule has already added under the same output: this module
-// assembles its command in place, in the scope of the earlier one.
-func (e *EmitContext) sharedObject(out VFS, in ModuleCCInputs) (NodeRef, ModuleCCInputs, bool) {
-	if !e.sharedScopeLoaded {
-		e.sharedScopeLoaded = true
-
-		if sibling, ok := e.earlierSubmodule(); ok {
-			if result := e.ctx.memoGet(sibling); result != nil {
-				e.sharedScope = result.sharedScope
-			}
-		}
-	}
-
-	scope := e.sharedScope
-
-	if scope == nil {
-		return 0, in, false
-	}
-
-	ref, ok := scope.objects[out]
-
-	if !ok {
-		return 0, in, false
-	}
-
-	env := *in.ModuleCompileEnv
-
-	env.CFlags = in.CFlags
-	env.AddIncl, env.PeerAddInclGlobal, env.PchFlagsGlobal = scope.addIncl, scope.peerAddInclGlobal, scope.pchFlagsGlobal
-	env.PeerCFlagsGlobal, env.OwnCFlagsGlobal = scope.peerCFlagsGlobal, scope.ownCFlagsGlobal
-	env.PeerCXXFlagsGlobal, env.OwnCXXFlagsGlobal = scope.peerCXXFlagsGlobal, scope.ownCXXFlagsGlobal
-	env.PeerCOnlyFlagsGlobal, env.OwnCOnlyFlagsGlobal = scope.peerCOnlyFlagsGlobal, scope.ownCOnlyFlagsGlobal
-	env.CCBlocks = composeCCModuleArgBlocks(e.ctx.na, e.instance.Platform, &env)
-
-	in.ModuleCompileEnv, in.AddIncl, in.CCBlocks = &env, env.AddIncl, &env.CCBlocks
-
-	return ref, in, true
 }
 
 // _APPHOST_COW_PROTO_SRCS(Files...) appends ${ext=.proto:Files} to _APPHOST_COW_PROTO_FILES.

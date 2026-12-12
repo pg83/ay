@@ -77,7 +77,6 @@ type EmitContext struct {
 	prodVFS            []VFS
 	ccWrappers         map[VFS]*renderedFragment
 	sharedScope        *SharedCompileScope
-	sharedScopeLoaded  bool
 	directPeerOutputs  []VFS
 	cvScratch          []Closure
 	peerScratch        []string

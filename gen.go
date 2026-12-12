@@ -161,7 +161,6 @@ type ModuleEmitResult struct {
 	InducedTyped                    []TypedInclude
 	peerFromRules                   []peerLocalRule
 	noStartTarget                   bool
-	sharedScope                     *SharedCompileScope
 	// MODULE_TAG of the module, which an explicit PEERDIR from a tagged module checks
 	// against its PEERDIR_TAGS.
 	ModuleTag STR
@@ -255,6 +254,7 @@ type GenCtx struct {
 	scannerTarget       *IncludeScanner
 	scannerHost         *IncludeScanner
 	buckets             *BucketCache
+	sharedEntries       map[sharedEntryKey]*sharedEntry
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]
 	tools               DenseMap[ARG, *ModuleEmitResult]
 	toolsBuilding       []ARG
@@ -3301,10 +3301,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 	result.SbomComponentRef = ownSbomRef
 	result.SbomComponentPath = ownSbomPath
 	result.ResourceGlobalClosure = resourceGlobalsClosure
-
-	if (d.cppProtoModule() && instance.Alt == 0) || d.unit.Tag == unitTagPy3BinLib {
-		result.sharedScope = e.sharedCompileScope(local, global)
-	}
 
 	result.cowPartial = d.cowPartial
 
