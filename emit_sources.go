@@ -127,6 +127,9 @@ func (e *EmitContext) emitOneSource(meta SrcMeta) {
 		} else if isPythonProtoModule(e.d) && !meta.Auto && !meta.Global {
 			e.emitPyProtoSource(src, e.sourceForEmission(meta), meta.Stmt, 0)
 			e.emitPyProtoGroupResources(meta.Stmt)
+		} else if e.protoCmdConfigured() {
+			e.emitProtoCmd(e.sourceForEmission(meta), meta.Seq)
+			e.markProtoPendingAR()
 		} else {
 			e.emitCppProtoFamilySource(meta, cppProtoSpec)
 		}

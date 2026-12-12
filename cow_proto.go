@@ -150,8 +150,7 @@ func (d *ModuleData) applyBaseMacros(platform *Platform, modulePath string, name
 
 // PROTO_CMD(SRC) of build/conf/proto.conf is $_PROTO_CMDLINE, which the submodule sets to
 // $_APPHOST_COW_PROTO_CMD($SRC): protoc with the apphost_cow plugin, writing the outputs
-// $CPP_PROTO_OUTS names. The command is rendered from the configuration, and the outputs
-// that the module compiles go to its sources.
+// $CPP_PROTO_OUTS names.
 func (e *EmitContext) emitCowProto(stmt CowProtoStmt) {
 	src := e.moduleSourceVFS(stmt.Source)
 
@@ -161,6 +160,33 @@ func (e *EmitContext) emitCowProto(stmt CowProtoStmt) {
 		return
 	}
 
+	e.emitProtoCmd(src, stmt.DeclSeq)
+}
+
+// _SRC("proto") runs PROTO_CMD (build/conf/proto.conf), whose command is $_PROTO_CMDLINE.
+// ay builds two of them by hand: the protoc command of $_CPP_PROTO_CMDLINE, which _BASE_UNIT
+// (build/ymake.core.conf) selects for a C++ module (emitCppProtoFamilySource), and the
+// documentation command of $_DOCS_PROTO_CMDLINE, which _DOCS_PROTO selects
+// (emitDocsProtoSubmodule). A module that selects another one has it rendered from the
+// configuration.
+func (e *EmitContext) protoCmdConfigured() bool {
+	env := Environment{s: &e.frame.ifEnv}
+
+	if kind, _ := env.s.lookup(envProtoCmdline); kind == envAbsent {
+		return false
+	}
+
+	switch env.string(envProtoCmdline) {
+	case "$_CPP_PROTO_CMDLINE", "$_DOCS_PROTO_CMDLINE":
+		return false
+	}
+
+	return true
+}
+
+// The command is rendered from the configuration, and the outputs that the module compiles
+// go to its sources.
+func (e *EmitContext) emitProtoCmd(src VFS, seq int) {
 	produced := e.renderConfCall(&ConfCall{macro: internStr("PROTO_CMD"), args: []ANY{src.any()}, main: src})
 
 	if len(produced.outputs) == 0 {
@@ -199,7 +225,7 @@ func (e *EmitContext) emitCowProto(stmt CowProtoStmt) {
 		e.register(spec)
 
 		if !output.noauto && generatedOutputAutoCompiles(output.path.relString()) {
-			e.enqueueSrc(SrcMeta{Source: output.path.any(), Prio: stmtPrioDefault, Seq: stmt.DeclSeq})
+			e.enqueueSrc(SrcMeta{Source: output.path.any(), Prio: stmtPrioDefault, Seq: seq})
 		}
 	}
 }
