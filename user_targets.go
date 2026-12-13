@@ -88,25 +88,21 @@ func resolveMakeTargets(fs *Tree, srcRoot, base string, args []string) MakeTarge
 // directory with a module is a start target already; anything else that is not an output
 // is "not a buildable target" and skipped; an output adds its producer to the results.
 func (ctx *GenCtx) initUserTargets(targets []string) {
+	// The paths the targets that are no directory ask about: the graph is walked once for
+	// them, not indexed whole.
+	var asked []VFS
+
+	for _, target := range targets {
+		if _, isDir := ctx.fs.existsRel(target); !isDir {
+			asked = append(asked, source(target), build(target))
+		}
+	}
+
 	var sources map[VFS]bool
 
 	sourceNode := func(path VFS) bool {
 		if sources == nil {
-			sources = map[VFS]bool{}
-
-			for _, node := range ctx.emit.nodes.s {
-				if node == nil {
-					continue
-				}
-
-				for _, chunk := range node.Inputs {
-					for _, input := range chunk {
-						if !input.isBuild() {
-							sources[input] = true
-						}
-					}
-				}
-			}
+			sources = ctx.graphSourcesOf(asked)
 		}
 
 		return sources[path]
@@ -117,19 +113,7 @@ func (ctx *GenCtx) initUserTargets(targets []string) {
 	// An output of the graph that no generated file record names, the object of a compile.
 	outputNode := func(path VFS) (NodeRef, bool) {
 		if outputs == nil {
-			outputs = map[VFS]NodeRef{}
-
-			for _, node := range ctx.emit.nodes.s {
-				if node == nil {
-					continue
-				}
-
-				for _, output := range node.Outputs {
-					if _, seen := outputs[output]; !seen {
-						outputs[output] = node.Ref
-					}
-				}
-			}
+			outputs = ctx.graphOutputsOf(asked)
 		}
 
 		ref, ok := outputs[path]
@@ -171,4 +155,61 @@ func (ctx *GenCtx) initUserTargets(targets []string) {
 
 		ctx.onWarn(Warn{Kind: WarnMisconfiguration, Error: "Target '" + target + "' not found"})
 	}
+}
+
+// A set of the few paths the targets ask about.
+func askedSet(asked []VFS) func(VFS) bool {
+	if len(asked) <= 16 {
+		return func(path VFS) bool { return slices.Contains(asked, path) }
+	}
+
+	set := make(map[VFS]bool, len(asked))
+
+	for _, path := range asked {
+		set[path] = true
+	}
+
+	return func(path VFS) bool { return set[path] }
+}
+
+// The paths of asked that are source inputs of a node of the graph.
+func (ctx *GenCtx) graphSourcesOf(asked []VFS) map[VFS]bool {
+	has := askedSet(asked)
+	sources := map[VFS]bool{}
+
+	for _, node := range ctx.emit.nodes.s {
+		if node == nil {
+			continue
+		}
+
+		for _, chunk := range node.Inputs {
+			for _, input := range chunk {
+				if !input.isBuild() && has(input) {
+					sources[input] = true
+				}
+			}
+		}
+	}
+
+	return sources
+}
+
+// The first node of the graph that outputs each path of asked.
+func (ctx *GenCtx) graphOutputsOf(asked []VFS) map[VFS]NodeRef {
+	has := askedSet(asked)
+	outputs := map[VFS]NodeRef{}
+
+	for _, node := range ctx.emit.nodes.s {
+		if node == nil {
+			continue
+		}
+
+		for _, output := range node.Outputs {
+			if _, seen := outputs[output]; !seen && has(output) {
+				outputs[output] = node.Ref
+			}
+		}
+	}
+
+	return outputs
 }
