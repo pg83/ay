@@ -315,7 +315,6 @@ func canonContent(node *RawNode, refGraph bool) (map[string]any, refLinkInputs) 
 		"inputs":       inputs,
 		"kv":           normRec(orVal(node.Kv, map[string]any{})),
 		"outputs":      normStringsKeepOrder(node.Outputs),
-		"platform":     normPath(node.Platform),
 		"requirements": normRec(orVal(node.Requirements, map[string]any{})),
 	}
 
@@ -353,7 +352,6 @@ type RawNode struct {
 	Deps         []NodeID `json:"deps"`
 	Inputs       []string `json:"inputs"`
 	Outputs      []string `json:"outputs"`
-	Platform     string   `json:"platform"`
 	Cmds         any      `json:"cmds"`
 	Env          any      `json:"env"`
 	Kv           any      `json:"kv"`

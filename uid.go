@@ -269,7 +269,6 @@ func (c *CanonBuf) writeNode(n *Node, inputs InputChunks) {
 	c.writeRefUIDs(n.ForeignDepRefs)
 	c.writeVFSChunks(inputs)
 	c.writeVFSSlice(n.Outputs)
-	c.writeBytes(string(n.Platform.Target))
 
 	if salt := n.uidSalt(); salt != 0 {
 		c.writeSTR(salt)

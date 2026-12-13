@@ -402,12 +402,8 @@ func graphFromEmitter(e *StreamingEmitter) *Graph {
 	}
 }
 
-func finalize(e *StreamingEmitter, rank func(*Platform) int) *Graph {
+func finalize(e *StreamingEmitter) *Graph {
 	e.finish()
 
-	g := graphFromEmitter(e)
-
-	g.mergeIdenticalNodes(e.nodes.s, rank)
-
-	return g
+	return graphFromEmitter(e)
 }
