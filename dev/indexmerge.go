@@ -14,8 +14,9 @@ import (
 
 const usage = `usage: indexmerge --out <merged.indexed> <slice.indexed>...
   the union of .indexed archives (dev/index.go): a path present in several
-  inputs must agree on kind, mode and size and is taken from the first one;
-  an empty file is a slice placeholder and yields to a non-empty one
+  inputs must agree on kind, size and the mode bits the tree reads and is
+  taken from the first one; an empty file is a slice placeholder and yields
+  to a non-empty one
 `
 
 const (
@@ -26,7 +27,22 @@ const (
 	kindDangling = 3
 	modeSymlink  = 1 << 16
 	align        = 4096
+	modeRead     = 0o400
+	modeSearch   = 0o100
 )
+
+// The tree (fs_indexed.go) reads the owner's read bit and the link bit of a mode, and the
+// owner's search bit of a directory only, so slices packed under another umask or without
+// the execute bits of their files agree.
+func sameMode(a, b uint32, isDir bool) bool {
+	used := uint32(modeRead | modeSymlink)
+
+	if isDir {
+		used |= modeSearch
+	}
+
+	return a&used == b&used
+}
 
 var magic = []byte("AYIDX\x00\x00\x01")
 
@@ -204,7 +220,7 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 				into.children[c.name] = child{file: m.fileRef(i, c.a, c.b), mode: c.mode}
 			case have.file == nil:
 				die("%s: %s disagrees with an earlier input", in.path, at)
-			case c.b == 0 || have.file.size == c.b && have.mode == c.mode:
+			case c.b == 0 || have.file.size == c.b && sameMode(have.mode, c.mode, false):
 			default:
 				die("%s: %s disagrees with an earlier input", in.path, at)
 			}
@@ -224,7 +240,7 @@ func (m *merger) walk(i int, in *input, index int, into *dir, where string, alia
 		case !ok:
 			have = child{dir: newDir(c.mode), mode: c.mode}
 			into.children[c.name] = have
-		case have.dir == nil || have.mode != c.mode:
+		case have.dir == nil || !sameMode(have.mode, c.mode, true):
 			die("%s: %s disagrees with an earlier input", in.path, at)
 		}
 
@@ -354,7 +370,7 @@ func main() {
 				continue
 			}
 
-			if have.dir != target || have.mode != a.mode {
+			if have.dir != target || !sameMode(have.mode, a.mode, true) {
 				die("%s: link %s disagrees with an earlier input", in.path, a.name)
 			}
 		}
