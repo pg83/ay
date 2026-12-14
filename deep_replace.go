@@ -43,7 +43,8 @@ func deepReplaceArgs(sig *ConfMacroSignature, args []string) []string {
 
 		taken++
 
-		if keyword.deep != 0 {
+		// A value that is ignored or must not be replaced replaces nothing.
+		if keyword.deep != 0 && !deepReplaceIgnored(arg) && mustDeepReplace(arg) {
 			scripts = append(scripts, scriptArg{value: arg, deep: keyword.deep})
 		}
 	}
@@ -54,31 +55,28 @@ func deepReplaceArgs(sig *ConfMacroSignature, args []string) []string {
 
 	slices.SortStableFunc(scripts, func(a, b scriptArg) int { return len(b.value) - len(a.value) })
 
-	out := slices.Clone(args)
+	var out []string
 
-	for _, script := range scripts {
-		if deepReplaceIgnored(script.value) {
-			continue
-		}
+	// An argument takes the first value, longest first, that occurs in it bounded; a value
+	// longer than the argument does not occur in it.
+	for _, i := range orig {
+		arg := args[i]
+		first, _ := slices.BinarySearchFunc(scripts, len(arg), func(script scriptArg, n int) int { return n - len(script.value) })
 
-		for k := 0; k < len(orig); {
-			arg := args[orig[k]]
+		for _, script := range scripts[first:] {
 			at := strings.Index(arg, script.value)
 			end := at + len(script.value)
 
-			if at >= 0 && (at == 0 || deepReplaceBoundary(arg[at-1])) && (end == len(arg) || deepReplaceBoundary(arg[end])) && mustDeepReplace(script.value) {
-				out[orig[k]] = arg[:at] + "${" + script.deep.string() + `"` + script.value + `"}` + arg[end:]
-				orig = slices.Delete(orig, k, k+1)
+			if at >= 0 && (at == 0 || deepReplaceBoundary(arg[at-1])) && (end == len(arg) || deepReplaceBoundary(arg[end])) {
+				if out == nil {
+					out = slices.Clone(args)
+				}
 
-				continue
+				out[i] = arg[:at] + "${" + script.deep.string() + `"` + script.value + `"}` + arg[end:]
+
+				break
 			}
-
-			k++
 		}
-	}
-
-	if slices.Equal(out, args) {
-		return nil
 	}
 
 	return out
