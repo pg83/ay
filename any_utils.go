@@ -30,6 +30,21 @@ func appendANYText(b []byte, a ANY) []byte {
 	return append(b, v.prefix()[:vfsPrefixLen-1]...)
 }
 
+// Whether the text of the value ends with the suffix, without building the text of a path.
+func anyHasSuffix(a ANY, suffix string) bool {
+	v := a.vfs()
+
+	if v == 0 {
+		return strings.HasSuffix(a.str().string(), suffix)
+	}
+
+	if rel := v.relString(); rel != "" && len(suffix) <= len(rel) {
+		return strings.HasSuffix(rel, suffix)
+	}
+
+	return strings.HasSuffix(v.string(), suffix)
+}
+
 func strStrings(ids []STR) []string {
 	out := make([]string, 0, len(ids))
 

@@ -1092,7 +1092,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		kept := words[:0]
 
 		for _, w := range words {
-			if strings.HasSuffix(w.string(), ext) {
+			if anyHasSuffix(w, ext) {
 				kept = append(kept, w)
 			}
 		}
