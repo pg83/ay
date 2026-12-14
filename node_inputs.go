@@ -21,11 +21,14 @@ type InputSpec struct {
 	// by the configured command of a module): the generated headers and sources it would
 	// take as inputs are left out (searchLinkInputOmitted).
 	link bool
-	// Outputs of peers the node reaches through other peers, not by a BuildFrom edge of its
-	// own: they bring their included deps but not their included inputs (the
-	// DumpInputsInJSON branch of TJSONVisitor::PrepareLeaving, devtools/ymake/json_visitor.cpp,
-	// takes the included inputs of a file on an EDT_BuildFrom edge only). Sorted.
-	transitive []VFS
+	// The first chunk of the inputs of a link is the outputs of the peers of the closure
+	// (composeLDInputs), and directPeerOutputs those of its direct peers. It reaches the
+	// others through other peers, not by a BuildFrom edge of its own: they bring their
+	// included deps but not their included inputs (the DumpInputsInJSON branch of
+	// TJSONVisitor::PrepareLeaving, devtools/ymake/json_visitor.cpp, takes the included
+	// inputs of a file on an EDT_BuildFrom edge only).
+	peerChunk         bool
+	directPeerOutputs []VFS
 }
 
 type NodeSpec struct {

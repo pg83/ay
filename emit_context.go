@@ -486,7 +486,10 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 		}
 	}
 
-	for _, chunk := range node.input.roots {
+	for i, chunk := range node.input.roots {
+		// The outputs of the peers of a link come first (InputSpec.peerChunk).
+		peers := i == 0 && node.input.peerChunk
+
 		for _, input := range chunk {
 			if slices.Contains(node.input.tools, input) {
 				continue
@@ -532,12 +535,10 @@ func (e *EmitContext) includeNodeInputs(node *NodeSpec) {
 			}
 
 			// A peer output the node reaches through other peers brings its included deps
-			// (the included build inputs above) and not what its inputs include.
-			if _, transitive := slices.BinarySearch(node.input.transitive, input); transitive {
-				continue
-			}
-
-			if info != nil || input.isSource() && !text {
+			// (the included build inputs above) and not what its inputs include. The output
+			// of a module is no generated file of its own (InputsOnly), so the direct peers
+			// are looked through only for one that would be expanded.
+			if (info != nil || input.isSource() && !text) && !(peers && !slices.Contains(node.input.directPeerOutputs, input)) {
 				cl := e.inputClosure(input)
 
 				if !e.d.dontResolveIncludes {
