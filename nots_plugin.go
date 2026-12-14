@@ -987,19 +987,7 @@ func (u *NotsUnit) protoAutoPrepareDepsConfigure() {
 
 		outs = append(outs, bRooted(path.Join(p.module, notsNodeModulesLayer)))
 
-		for _, meta := range u.pm().notsPackagesMeta(joinRel(deps, notsLockfileName), nil, nil) {
-			resources = append(resources, meta.uri())
-		}
-
-		slices.Sort(resources)
-
-		quoted := make([]string, 0, len(resources))
-
-		for _, uri := range resources {
-			quoted = append(quoted, `${resource:"`+uri+`"}`)
-		}
-
-		u.set("_PREPARE_DEPS_RESOURCES", strings.Join(quoted, " "))
+		u.set("_PREPARE_DEPS_RESOURCES", u.protoAutoQuoted(deps, resources))
 		u.set("_PREPARE_DEPS_USE_RESOURCES_FLAG", "--resource-root $(RESOURCE_ROOT)")
 	}
 
@@ -1021,6 +1009,45 @@ func (u *NotsUnit) protoAutoPrepareDepsConfigure() {
 
 	u.set("_PREPARE_DEPS_TS_PROTO_AUTO_FLAG", flag)
 	u.setAppend("_PREPARE_DEPS_INOUTS", "${hide:PEERS} ${hide:PEERS_LATE_OUTS}")
+}
+
+// The resource references of the packages of the lockfile of the dependencies directory, with
+// those the package manager gave, sorted and quoted. Those of the lockfile alone are the same for
+// every TS proto module that names the directory, so they are made once.
+func (u *NotsUnit) protoAutoQuoted(deps string, resources []string) string {
+	pm := u.pm()
+
+	if len(resources) == 0 {
+		if quoted, ok := pm.notsProtoAutoQuoted[deps]; ok {
+			return quoted
+		}
+	}
+
+	own := len(resources)
+
+	for _, meta := range pm.notsPackagesMeta(joinRel(deps, notsLockfileName), nil, nil) {
+		resources = append(resources, meta.uri())
+	}
+
+	slices.Sort(resources)
+
+	quoted := make([]string, 0, len(resources))
+
+	for _, uri := range resources {
+		quoted = append(quoted, `${resource:"`+uri+`"}`)
+	}
+
+	joined := strings.Join(quoted, " ")
+
+	if own == 0 {
+		if pm.notsProtoAutoQuoted == nil {
+			pm.notsProtoAutoQuoted = map[string]string{}
+		}
+
+		pm.notsProtoAutoQuoted[deps] = joined
+	}
+
+	return joined
 }
 
 func (u *NotsUnit) bundleNeeded(module string) bool {

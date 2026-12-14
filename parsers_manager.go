@@ -116,6 +116,11 @@ type IncludeParserManager struct {
 	addinclIndexed  BitSet
 	addinclArena    *BumpAllocator[VFS]
 	registry        IncludeDirectiveParserRegistry
+	// The packages of a lockfile read for no platform, and the resource references the TS proto
+	// modules of a dependencies directory make of them: the tree does not change, so they are
+	// the same for every module that asks.
+	notsMetas           map[string][]NotsLockMeta
+	notsProtoAutoQuoted map[string]string
 }
 
 func newIncludeParserManagerFS(fs *Tree, cache *SharedParseCache) *IncludeParserManager {

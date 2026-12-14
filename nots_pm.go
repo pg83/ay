@@ -1114,6 +1114,13 @@ func (pm *IncludeParserManager) notsPackageMeta(p *NotsLockPackage) (NotsLockMet
 }
 
 func (pm *IncludeParserManager) notsPackagesMeta(rel string, platform []string, supported any) []NotsLockMeta {
+	// With no platform the packages are filtered by nothing but the lockfile.
+	if len(platform) == 0 {
+		if out, ok := pm.notsMetas[rel]; ok {
+			return out
+		}
+	}
+
 	var out []NotsLockMeta
 
 	exc := try(func() {
@@ -1172,6 +1179,16 @@ func (pm *IncludeParserManager) notsPackagesMeta(rel string, platform []string, 
 
 	if exc != nil {
 		throwFmt("Unable to process some lockfiles:\n%s: %s", pm.notsAbsolute(rel), exc.error())
+	}
+
+	out = out[:len(out):len(out)]
+
+	if len(platform) == 0 {
+		if pm.notsMetas == nil {
+			pm.notsMetas = map[string][]NotsLockMeta{}
+		}
+
+		pm.notsMetas[rel] = out
 	}
 
 	return out
