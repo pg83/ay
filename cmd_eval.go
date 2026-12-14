@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 var cmdWriterSubst substPolicy
@@ -1361,13 +1362,46 @@ func (ev *CmdEval) applyModPrefix(prefix string, out []ANY, mark int) []ANY {
 	words := out[mark:]
 
 	if strings.ContainsAny(prefix, " \t") {
+		// The words of the prefix come before each value (strings.Fields), the last of them
+		// joined to the value unless the prefix ends with a space: a value without a space
+		// is a word of its own.
+		head := strings.Fields(prefix)
+		tail := ""
+
+		if strings.TrimRightFunc(prefix, unicode.IsSpace) == prefix {
+			head, tail = head[:len(head)-1], head[len(head)-1]
+		}
+
+		heads := make([]ANY, len(head))
+
+		for i, field := range head {
+			heads[i] = internStr(field).any()
+		}
+
 		prefixed := slices.Clone(words)
 
 		out = out[:mark]
 
 		for _, w := range prefixed {
-			for field := range strings.FieldsSeq(prefix + w.string()) {
-				out = append(out, internStr(field).any())
+			text := w.string()
+
+			if at, _ := separatedBySpace.index(text); at >= 0 {
+				for field := range strings.FieldsSeq(prefix + text) {
+					out = append(out, internStr(field).any())
+				}
+
+				continue
+			}
+
+			out = append(out, heads...)
+
+			switch {
+			case tail != "":
+				out = append(out, internV(tail, text).any())
+			case w.vfs() == 0 && text != "":
+				out = append(out, w)
+			case text != "":
+				out = append(out, internStr(text).any())
 			}
 		}
 
