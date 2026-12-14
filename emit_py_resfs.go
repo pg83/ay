@@ -288,6 +288,17 @@ func pyPackGroups(items []PyPackItem, size int) [][]PyPackItem {
 func appendPyJSONString(b []byte, s string) []byte {
 	b = append(b, '"')
 
+	plain := true
+
+	for i := 0; i < len(s) && plain; i++ {
+		c := s[i]
+		plain = c >= 0x20 && c < 0x80 && c != '"' && c != '\\'
+	}
+
+	if plain {
+		return append(append(b, s...), '"')
+	}
+
 	for _, r := range s {
 		switch {
 		case r == '"':
@@ -338,8 +349,9 @@ func appendPyJSONList(b []byte, values ...string) []byte {
 	return append(b, ']')
 }
 
-func pyPackName(flags []string, group []PyPackItem, records []string) string {
-	b := appendPyJSONList([]byte{'['}, flags...)
+// The name of a pack: the hash of its JSON text, built in buf, which is given back.
+func pyPackName(buf []byte, flags []string, group []PyPackItem, records []string) (string, []byte) {
+	b := appendPyJSONList(append(buf[:0], '['), flags...)
 
 	b = append(b, ',', ' ', '[')
 
@@ -356,7 +368,7 @@ func pyPackName(flags []string, group []PyPackItem, records []string) string {
 
 	sum := md5.Sum(b)
 
-	return enchex.EncodeToString(sum[:])[:16]
+	return enchex.EncodeToString(sum[:])[:16], b
 }
 
 func (e *EmitContext) pyNamespaceRecords(namespaces []pyNamespaceEntry) []string {
@@ -418,7 +430,10 @@ func (e *EmitContext) emitPyPackItems(items []PyPackItem, records []string, sele
 
 		args := make([]ANY, 0, 5+len(flags)+3*len(items)+len(records))
 
-		args = append(args, internV("pyres_", pyPackName(flags, items, records), ".pyres").any())
+		name, buf := pyPackName(e.ctx.resHashBuf, flags, items, records)
+
+		e.ctx.resHashBuf = buf
+		args = append(args, internV("pyres_", name, ".pyres").any())
 
 		if len(flags) > 0 {
 			args = append(args, strFlags2.any())
