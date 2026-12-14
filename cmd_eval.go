@@ -818,7 +818,17 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 // An argument value with a deep replacement, rendered as the command syntax it is.
 func (ev *CmdEval) renderDeepArg(value ANY, out []ANY) []ANY {
-	for _, command := range parseCmdTemplate(value.string()).script {
+	var tpl *CmdTemplate
+
+	// The same values come again (the arguments of a macro of the configuration a module calls
+	// for each of its sources): their parse is kept as the fragments of the configuration are.
+	if value.vfs() == 0 {
+		tpl = ev.ctx.cmdFragment(value.str())
+	} else {
+		tpl = parseCmdTemplate(value.string())
+	}
+
+	for _, command := range tpl.script {
 		for _, arg := range command {
 			out = ev.renderArg(arg, out)
 		}
