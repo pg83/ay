@@ -55,14 +55,14 @@ func (p *Platform) directPeerAllowed(from, to STR, overrides, provider []peerLoc
 		return true
 	}
 
-	for _, rule := range overrides {
-		if rule.pattern.matches(to.string()) {
+	for i := range overrides {
+		if rule := &overrides[i]; rule.pattern.matches(to.string()) {
 			return rule.allow
 		}
 	}
 
-	for _, rule := range provider {
-		if rule.pattern.matches(from.string()) {
+	for i := range provider {
+		if rule := &provider[i]; rule.pattern.matches(from.string()) {
 			return rule.allow
 		}
 	}

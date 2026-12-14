@@ -313,7 +313,9 @@ type PeerPolicies struct {
 	priority int
 	from     peerPolicySide
 	to       peerPolicySide
-	errors   []string
+	// The rules that take any directory on both sides.
+	anyBoth []int
+	errors  []string
 }
 
 func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
@@ -410,6 +412,12 @@ func (pm *IncludeParserManager) peerPolicies(value string) *PeerPolicies {
 
 	policies.from = from.side()
 	policies.to = to.side()
+
+	for _, index := range policies.from.any {
+		if policies.to.anySet.has(uint32(index)) {
+			policies.anyBoth = append(policies.anyBoth, index)
+		}
+	}
 	pm.cache.peerPolicies.put(key, policies)
 
 	return policies
@@ -486,37 +494,68 @@ func (p *PeerPolicies) match(from, to STR, fallback bool) (allow, matched bool) 
 		return false, false
 	}
 
+	if index := p.firstMatch(from, to, lo, hi); index >= 0 {
+		return p.rules[index].allow, true
+	}
+
+	return false, false
+}
+
+// The first rule in [lo, hi) that matches the pair, -1 for none: one whose patterns match
+// the two directories, or take any directory. A pair matches a few patterns on each side
+// and a few dozen rules take any directory on one side, so the rules the consumer matches
+// are looked up among the ones the provider does, and the rules that take any consumer
+// among the ones the provider matches by pattern.
+func (p *PeerPolicies) firstMatch(from, to STR, lo, hi int) int {
 	froms := p.from.matching(p.rules, from, ruleFrom)
 	tos := p.to.matching(p.rules, to, ruleTo)
-	anyTo := p.to.any
+	first := hi
 
-	for len(tos) > 0 || len(anyTo) > 0 {
-		var index int
-
-		if len(anyTo) == 0 || len(tos) > 0 && tos[0] < anyTo[0] {
-			index, tos = tos[0], tos[1:]
-		} else {
-			index, anyTo = anyTo[0], anyTo[1:]
+	for _, index := range froms {
+		if index >= first {
+			break
 		}
 
 		if index < lo {
 			continue
 		}
 
-		if index >= hi {
+		if _, ok := slices.BinarySearch(tos, index); ok || p.to.anySet.has(uint32(index)) {
+			first = index
+
 			break
-		}
-
-		if p.from.anySet.has(uint32(index)) {
-			return p.rules[index].allow, true
-		}
-
-		if _, ok := slices.BinarySearch(froms, index); ok {
-			return p.rules[index].allow, true
 		}
 	}
 
-	return false, false
+	for _, index := range tos {
+		if index >= first {
+			break
+		}
+
+		if index >= lo && p.from.anySet.has(uint32(index)) {
+			first = index
+
+			break
+		}
+	}
+
+	for _, index := range p.anyBoth {
+		if index >= first {
+			break
+		}
+
+		if index >= lo {
+			first = index
+
+			break
+		}
+	}
+
+	if first == hi {
+		return -1
+	}
+
+	return first
 }
 
 // The first rule of each tier that matches the pair, -1 for none: the priority rules come
@@ -529,26 +568,12 @@ func (p *PeerPolicies) firstInTiers(from, to STR) (priority, fallback int) {
 		return
 	}
 
-	froms := p.from.matching(p.rules, from, ruleFrom)
-	tos := p.to.matching(p.rules, to, ruleTo)
-	anyTo := p.to.any
-
-	for len(tos) > 0 || len(anyTo) > 0 {
-		var index int
-
-		if len(anyTo) == 0 || len(tos) > 0 && tos[0] < anyTo[0] {
-			index, tos = tos[0], tos[1:]
-		} else {
-			index, anyTo = anyTo[0], anyTo[1:]
-		}
-
-		if _, found := slices.BinarySearch(froms, index); found || p.from.anySet.has(uint32(index)) {
-			if index < p.priority {
-				return index, -1
-			}
-
-			return -1, index
-		}
+	switch index := p.firstMatch(from, to, 0, len(p.rules)); {
+	case index < 0:
+	case index < p.priority:
+		priority = index
+	default:
+		fallback = index
 	}
 
 	return
