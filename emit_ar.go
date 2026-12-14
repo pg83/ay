@@ -180,7 +180,7 @@ func (e *EmitContext) composeArchive(instance ModuleInstance, archivePath VFS, t
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto = nil, false
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

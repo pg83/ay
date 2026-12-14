@@ -54,6 +54,25 @@ func (a *BumpAllocator[T]) alloc(n int) []T {
 	return a.chunk
 }
 
+// Gives back what was allocated since mark, a copy of the arena taken before, so that the
+// allocations that follow reuse it. An arena that took a new chunk since stays in it: going
+// back to the old chunk would drop the new one, and the next allocation that does not fit
+// would take another.
+func (a *BumpAllocator[T]) rewind(mark BumpAllocator[T]) {
+	if chunkEnd(a.chunk) == chunkEnd(mark.chunk) {
+		*a = mark
+	}
+}
+
+// The last element of the array a chunk is a tail of, which identifies the chunk.
+func chunkEnd[T any](s []T) *T {
+	if cap(s) == 0 {
+		return nil
+	}
+
+	return &s[:cap(s)][cap(s)-1]
+}
+
 func (a *BumpAllocator[T]) commit(k int) {
 	a.open = false
 	a.chunk = a.chunk[k:]

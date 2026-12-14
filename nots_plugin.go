@@ -1984,7 +1984,7 @@ func (e *EmitContext) emitNotsModule() *ModuleEmitResult {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals = nil
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

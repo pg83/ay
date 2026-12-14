@@ -166,7 +166,8 @@ func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings, ev.renames = arena, nil
+		ev.bindings.rewind(arena)
+		ev.renames = nil
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)
 	}()
 
@@ -228,7 +229,7 @@ func (e *EmitContext) genModuleCommand() *ModuleEmitResult {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals = nil
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

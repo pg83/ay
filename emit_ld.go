@@ -286,7 +286,7 @@ func (e *EmitContext) renderLinkCommand(target VFS, dir string, locals []confMac
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto = nil, false
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

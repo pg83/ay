@@ -232,7 +232,7 @@ func (e *EmitContext) renderProtoOpts(protoVFS VFS, name STR) *ProtoOpts {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto = nil, false
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)
@@ -291,7 +291,7 @@ func (e *EmitContext) renderProtoOuts(protoVFS VFS, name STR) []VFS {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto = nil, false
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

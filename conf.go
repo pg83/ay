@@ -3912,7 +3912,10 @@ func (sig *ConfMacroSignature) bind(args []ANY, arena *BumpAllocator[confMacroBi
 		n++
 	}
 
+	// The arena gives back the bindings of a command once it is rendered: they are bound anew.
 	locals := arena.alloc(n)[:n:n]
+
+	clear(locals)
 
 	defer arena.commit(n)
 

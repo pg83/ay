@@ -16,7 +16,7 @@ func (e *EmitContext) renderFragment(name, text STR, locals ...confMacroBinding)
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto = nil, false
 
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)

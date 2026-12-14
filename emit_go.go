@@ -110,7 +110,7 @@ func (e *EmitContext) goVet() *GoVet {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.auto = false
 
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)

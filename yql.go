@@ -205,7 +205,7 @@ func (e *EmitContext) genYqlInternalizedArchive(archiveName string, result *Modu
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals = nil
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)
@@ -613,7 +613,7 @@ func (e *EmitContext) genYqlInternalizedFat(archiveName string, local CollectedO
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals = nil
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)

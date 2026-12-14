@@ -43,7 +43,7 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals, ev.auto, ev.inline, ev.textWords, ev.renames = nil, false, false, nil, nil
 
 		e.ctx.cmdEvals = append(e.ctx.cmdEvals, ev)

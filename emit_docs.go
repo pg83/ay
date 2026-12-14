@@ -239,7 +239,7 @@ func (e *EmitContext) docsRender(out VFS, peers []VFS, book bool) NodeRef {
 	arena := ev.bindings
 
 	defer func() {
-		ev.bindings = arena
+		ev.bindings.rewind(arena)
 		ev.locals = nil
 
 		ctx.cmdEvals = append(ctx.cmdEvals, ev)
