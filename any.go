@@ -104,11 +104,8 @@ func (a ANY) textSTR() STR {
 }
 
 func (a ANY) relOrSelf() STR {
-	if v := a.vfs(); v != 0 {
-		return v.rel()
-	}
-
-	return a.str()
+	// A path keeps the id of its text relative to the root above its root bit.
+	return STR(uint32(a) >> (1 + uint32(a)&1))
 }
 
 func pathAny(s STR) ANY {

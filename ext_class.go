@@ -253,7 +253,7 @@ func extSuffixCells(ext string) (*ExtCells, bool) {
 func (c *ExtCells) has(a ANY) bool {
 	cell := srcExtCell(a.relOrSelf()) &^ srcExtTemplate
 
-	return c[cell>>6]&(1<<(cell&63)) != 0
+	return c[cell>>6&1]&(1<<(cell&63)) != 0
 }
 
 func extHas(p string, flag ExtFlags) bool {
