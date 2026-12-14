@@ -1039,9 +1039,12 @@ func (ev *CmdEval) applyPreExt(pre, ext *CmdMod, out []ANY, mark int) ([]ANY, bo
 
 	suffix := ev.modText(ext.args[0])
 	kept := out[mark:mark]
+	// A prefix without a dot holds no part of an extension, which starts with one.
+	cells, byCell := extSuffixCells(suffix)
+	byCell = byCell && !strings.Contains(prefix, ".")
 
 	for _, w := range out[mark:] {
-		if prefixedHasSuffix(prefix, w, suffix) {
+		if byCell && cells.has(w) || !byCell && prefixedHasSuffix(prefix, w, suffix) {
 			kept = append(kept, internV(prefix, w.string()).any())
 		}
 	}
@@ -1231,9 +1234,20 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		ext := ev.modText(mod.args[0])
 		kept := words[:0]
 
-		for _, w := range words {
-			if anyHasSuffix(w, ext) {
-				kept = append(kept, w)
+		// A link keeps each kind of its global sources from all of them (TExtFilter,
+		// devtools/ymake/commands/mods/paths.cpp): a value is told by the extension it was
+		// classified by once rather than by its text.
+		if cells, ok := extSuffixCells(ext); ok {
+			for _, w := range words {
+				if cells.has(w) {
+					kept = append(kept, w)
+				}
+			}
+		} else {
+			for _, w := range words {
+				if anyHasSuffix(w, ext) {
+					kept = append(kept, w)
+				}
 			}
 		}
 

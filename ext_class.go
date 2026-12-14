@@ -4,10 +4,20 @@ import "strings"
 
 var (
 	extClassMatcher = buildExtClassMatcher()
-	srcExtClasses   []uint8
+	// The class of a path by its cell.
+	srcExtCellClasses = buildSrcExtCellClasses()
+	// For each extension of extClassMatcher, the cells of the paths that end with it.
+	srcExtSuffixCells = buildSrcExtSuffixCells()
+	// The cell of each path by the id of its text relative to its root: 1 + the place in
+	// extClassMatcher of the longest extension the path ends with, or srcExtNoExt, with
+	// srcExtTemplate for a template; srcExtUnseen before the path is classified.
+	srcExtCells []uint8
 )
 
-const srcExtTemplate = 0x80
+const (
+	srcExtTemplate = 0x80
+	srcExtNoExt    = srcExtTemplate - 1
+)
 
 const (
 	extCxxSource ExtFlags = 1 << iota
@@ -172,6 +182,12 @@ func buildExtClassMatcher() *ExtMatcher[ExtClass] {
 	get(".fbs").flatc = &flatcVariantFL
 	get(".inc")
 
+	// The extensions a link keeps of its global sources (${ext=...:SRCS_GLOBAL},
+	// build/conf/linkers/ld.conf), told from the cells of the paths (ExtCells).
+	for _, ext := range []string{".a", ".ld", ".supp", ".pyplugin", ".pyres", ".sdcmeta"} {
+		get(ext)
+	}
+
 	entries := make([]ExtEntry[ExtClass], 0, len(m))
 
 	for ext, c := range m {
@@ -187,6 +203,57 @@ func buildExtClassMatcher() *ExtMatcher[ExtClass] {
 	}
 
 	return newExtMatcher(entries)
+}
+
+func buildSrcExtCellClasses() (classes [srcExtTemplate]SrcExtClass) {
+	assert(len(extClassMatcher.values) < srcExtNoExt, "ext classes: more extensions than a cell holds")
+
+	for i, c := range extClassMatcher.values {
+		classes[1+i] = c.srcExt
+	}
+
+	classes[srcExtNoExt] = srcExtRegular
+
+	return classes
+}
+
+// The cells of the paths whose text ends with an extension: those of the extensions that end
+// with it, as a path is given the longest extension it ends with. An extension starts with a
+// dot and holds no slash, so the text of a path ends with it exactly when the text relative
+// to the root does.
+type ExtCells [2]uint64
+
+func buildSrcExtSuffixCells() []ExtCells {
+	exts := extClassMatcher.exts
+	cells := make([]ExtCells, len(exts))
+
+	for i, ext := range exts {
+		assert(strings.HasPrefix(ext, ".") && !strings.Contains(ext, "/"), "ext classes: an extension starts with a dot and holds no slash")
+
+		for j, other := range exts {
+			if strings.HasSuffix(other, ext) {
+				cells[i][(1+j)>>6] |= 1 << ((1 + j) & 63)
+			}
+		}
+	}
+
+	return cells
+}
+
+// The cells of the values whose text ends with ext, when ext is an extension of
+// extClassMatcher.
+func extSuffixCells(ext string) (*ExtCells, bool) {
+	if i, ok := extClassMatcher.key(ext); ok && len(extClassMatcher.exts[i]) == len(ext) {
+		return &srcExtSuffixCells[i], true
+	}
+
+	return nil, false
+}
+
+func (c *ExtCells) has(a ANY) bool {
+	cell := srcExtCell(a.relOrSelf()) &^ srcExtTemplate
+
+	return c[cell>>6]&(1<<(cell&63)) != 0
 }
 
 func extHas(p string, flag ExtFlags) bool {
@@ -325,7 +392,7 @@ func extIsCOrHeaderSource(p string) bool {
 type SrcExtClass uint8
 
 func srcExtClassOf(id ANY) SrcExtClass {
-	return SrcExtClass(srcExtCell(id.relOrSelf()) &^ srcExtTemplate)
+	return srcExtCellClasses[srcExtCell(id.relOrSelf())&^srcExtTemplate]
 }
 
 func srcIsTemplate(v VFS) bool {
@@ -333,8 +400,8 @@ func srcIsTemplate(v VFS) bool {
 }
 
 func srcExtCell(rel STR) uint8 {
-	if int(rel) < len(srcExtClasses) {
-		if c := srcExtClasses[rel]; c != uint8(srcExtUnseen) {
+	if int(rel) < len(srcExtCells) {
+		if c := srcExtCells[rel]; c != uint8(srcExtUnseen) {
 			return c
 		}
 	}
@@ -344,14 +411,18 @@ func srcExtCell(rel STR) uint8 {
 
 func classifySrcExtCell(rel STR) uint8 {
 	s := rel.string()
-	c := uint8(classifySrcExt(s))
+	c := uint8(srcExtNoExt)
+
+	if i, ok := extClassMatcher.key(s); ok {
+		c = uint8(1 + i)
+	}
 
 	if extIsTemplateIn(s) {
 		c |= srcExtTemplate
 	}
 
-	for int(rel) >= len(srcExtClasses) {
-		grown := len(srcExtClasses) * 2
+	for int(rel) >= len(srcExtCells) {
+		grown := len(srcExtCells) * 2
 
 		if grown <= int(rel) {
 			grown = int(rel) + 1
@@ -359,11 +430,11 @@ func classifySrcExtCell(rel STR) uint8 {
 
 		next := make([]uint8, grown)
 
-		copy(next, srcExtClasses)
-		srcExtClasses = next
+		copy(next, srcExtCells)
+		srcExtCells = next
 	}
 
-	srcExtClasses[rel] = c
+	srcExtCells[rel] = c
 
 	return c
 }
