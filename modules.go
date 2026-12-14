@@ -7567,7 +7567,7 @@ func appendCompilerFlags(args []ANY, env Environment, name string, allGlobal boo
 	}
 
 	body, origins := compilerFlagForwardingWithoutRoots(name+" "+strings.Join(bound, " "), env, map[string][]ANY{"Flags": ids})
-	words := sourceWordSpans(body, func(r rune) bool { return r == ' ' })
+	words := sourceWordSpans(body, separatedByBlank)
 
 	var globalValues, ownValues []string
 

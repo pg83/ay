@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 var cmdWriterSubst substPolicy
@@ -798,7 +797,7 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 
 		text := value.string()
 
-		for _, span := range appendTrackedWordSpans(nil, text, unicode.IsSpace, &track) {
+		for _, span := range appendTrackedWordSpans(nil, text, separatedBySpace, &track) {
 			word := text[span.Start:span.End]
 
 			if declared[word] {

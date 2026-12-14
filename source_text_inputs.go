@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type SourceTextRange struct{ Start, End int }
@@ -121,7 +122,7 @@ func prepareRunProgramInputArguments(args []ANY, env Environment) ([]ANY, []ANY)
 		value := continueConfigMacroBodyTracked(argText, env, nil, &track)
 		whole := value == argText && (arg.vfs() != 0 || !vfsHasPrefix(argText))
 
-		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, func(r rune) bool { return r == ' ' || r == ',' }, &track) {
+		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, separatedByBlankOrComma, &track) {
 			word := arg
 
 			if !whole || span.Start != 0 || span.End != len(value) {
@@ -159,7 +160,7 @@ func expandSourceInputTokens(args []ANY, env Environment, phase TokenExpansion) 
 
 		value := expandTokenTrackedView(arg.string(), env, phase, &track)
 
-		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, unicode.IsSpace, &track) {
+		for _, span := range appendTrackedWordSpans(spanBuf[:0], value, separatedBySpace, &track) {
 			word := internAny(value[span.Start:span.End])
 
 			if track.contains(span.Start, span.End) {
@@ -238,7 +239,7 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 
 			value := expandTokenTrackedView(text, env, tokenExpandLazy, &track)
 
-			for _, span := range appendTrackedWordSpans(spanBuf[:0], value, unicode.IsSpace, &track) {
+			for _, span := range appendTrackedWordSpans(spanBuf[:0], value, separatedBySpace, &track) {
 				size := span.End - span.Start
 
 				if track.contains(span.Start, span.End) {
@@ -302,15 +303,19 @@ func appendTakesSourceText(args []ANY, env Environment) bool {
 // A tracked range is one declared file: each match of the late glob of DECLARE_IN_DIRS is an
 // element of its own (TModuleBuilder::LateGlobStatement, devtools/ymake/module_builder.cpp),
 // so a separator inside the range belongs to the file name.
-func appendTrackedWordSpans(spans []SourceTextRange, value string, space func(rune) bool, track *SourceTextTracker) []SourceTextRange {
+func appendTrackedWordSpans(spans []SourceTextRange, value string, separators wordSeparators, track *SourceTextTracker) []SourceTextRange {
 	var kept map[int]bool
 
 	if track != nil {
 		for _, r := range track.ranges {
 			start, end := min(r.Start, len(value)), min(r.End, len(value))
 
+			if i, _ := separators.index(value[start:end]); i < 0 {
+				continue
+			}
+
 			for i, c := range value[start:end] {
-				if space(c) {
+				if separators.is(c) {
 					if kept == nil {
 						kept = map[int]bool{}
 					}
@@ -322,13 +327,13 @@ func appendTrackedWordSpans(spans []SourceTextRange, value string, space func(ru
 	}
 
 	if kept == nil {
-		return appendSourceWordSpans(spans, value, space)
+		return appendSourceWordSpans(spans, value, separators)
 	}
 
 	start := -1
 
 	for i, r := range value {
-		if space(r) && !kept[i] {
+		if separators.is(r) && !kept[i] {
 			if start >= 0 {
 				spans = append(spans, SourceTextRange{start, i})
 				start = -1
@@ -345,29 +350,82 @@ func appendTrackedWordSpans(spans []SourceTextRange, value string, space func(ru
 	return spans
 }
 
-func sourceWordSpans(value string, space func(rune) bool) []SourceTextRange {
-	return appendSourceWordSpans(nil, value, space)
+func sourceWordSpans(value string, separators wordSeparators) []SourceTextRange {
+	return appendSourceWordSpans(nil, value, separators)
 }
 
-func appendSourceWordSpans(spans []SourceTextRange, value string, space func(rune) bool) []SourceTextRange {
-	start := -1
+func appendSourceWordSpans(spans []SourceTextRange, value string, separators wordSeparators) []SourceTextRange {
+	for offset := 0; offset < len(value); {
+		i, size := separators.index(value[offset:])
 
-	for i, r := range value {
-		if space(r) {
-			if start >= 0 {
-				spans = append(spans, SourceTextRange{start, i})
-				start = -1
-			}
-		} else if start < 0 {
-			start = i
+		if i < 0 {
+			return append(spans, SourceTextRange{offset, len(value)})
 		}
-	}
 
-	if start >= 0 {
-		spans = append(spans, SourceTextRange{start, len(value)})
+		if i > 0 {
+			spans = append(spans, SourceTextRange{offset, offset + i})
+		}
+
+		offset += i + size
 	}
 
 	return spans
+}
+
+// What separates the words of a value: any white space, as strings.Fields takes it, or
+// the blanks (and the commas) the arguments of a command are split on.
+type wordSeparators uint8
+
+const (
+	separatedBySpace wordSeparators = iota
+	separatedByBlank
+	separatedByBlankOrComma
+)
+
+var asciiSpace = [utf8.RuneSelf]bool{'\t': true, '\n': true, '\v': true, '\f': true, '\r': true, ' ': true}
+
+func (w wordSeparators) is(r rune) bool {
+	switch w {
+	case separatedByBlank:
+		return r == ' '
+	case separatedByBlankOrComma:
+		return r == ' ' || r == ','
+	}
+
+	return unicode.IsSpace(r)
+}
+
+// The place of the first separator of s and its size, or -1. An ASCII byte is never a part
+// of another character, so the blanks and the commas are looked for as bytes.
+func (w wordSeparators) index(s string) (int, int) {
+	switch w {
+	case separatedByBlank:
+		return strings.IndexByte(s, ' '), 1
+	case separatedByBlankOrComma:
+		return strings.IndexAny(s, " ,"), 1
+	}
+
+	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if asciiSpace[c] {
+				return i, 1
+			}
+
+			i++
+
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[i:])
+
+		if unicode.IsSpace(r) {
+			return i, size
+		}
+
+		i += size
+	}
+
+	return -1, 0
 }
 
 func sliceSourceTextRanges(ranges []SourceTextRange, start, end int) []SourceTextRange {
