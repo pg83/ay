@@ -7,6 +7,9 @@ import (
 )
 
 type globMatcher struct {
+	// A pattern led by literal directories matches a path under them by the matcher of the rest.
+	prefix        string
+	rest          *globMatcher
 	words         [][]globWord
 	prog          *syntax.Prog
 	current, next []uint32
@@ -257,6 +260,10 @@ func matchGlobWords(words []globWord, name string) bool {
 }
 
 func (m *globMatcher) match(name string) bool {
+	if m.rest != nil {
+		return strings.HasPrefix(name, m.prefix) && m.rest.match(name[len(m.prefix):])
+	}
+
 	if m.words != nil {
 		for _, words := range m.words {
 			if matchGlobWords(words, name) {

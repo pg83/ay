@@ -112,6 +112,16 @@ func globExcludeMatcher(pattern string) *globMatcher {
 		return matcher
 	}
 
+	// The patterns of a module start with its directory, a literal that the regular expression
+	// matches as it is: the rest is compiled once for all the directories.
+	if prefix, rest := globLiteralPrefix(pattern); prefix != "" {
+		matcher := &globMatcher{prefix: prefix, rest: globExcludeMatcher(rest)}
+
+		globExcludeMemo.put(id, matcher)
+
+		return matcher
+	}
+
 	var b strings.Builder
 
 	b.WriteByte('^')
@@ -147,6 +157,40 @@ func globExcludeMatcher(pattern string) *globMatcher {
 	globExcludeMemo.put(id, matcher)
 
 	return matcher
+}
+
+// The leading directories of a pattern that are literal text in its regular expression, with
+// a slash after them, and the pattern after them; nothing when no such directory leads or
+// nothing follows.
+func globLiteralPrefix(pattern string) (prefix, rest string) {
+	segs := strings.FieldsFunc(pattern, func(c rune) bool { return c == '/' })
+	n := 0
+
+	for n < len(segs)-1 && globLiteralSegment(segs[n]) {
+		n++
+	}
+
+	if n == 0 {
+		return "", ""
+	}
+
+	return strings.Join(segs[:n], "/") + "/", strings.Join(segs[n:], "/")
+}
+
+func globLiteralSegment(seg string) bool {
+	if seg == "**" {
+		return false
+	}
+
+	for i := 0; i < len(seg); i++ {
+		switch c := seg[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-', c == '.', c == '@':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 func globExcluded(excludes []*globMatcher, rel string, isDir bool) bool {
