@@ -93,6 +93,8 @@ type Tree struct {
 	strictReads bool
 	stmtEnds    SparseMap[STR, []StmtEnd]
 	confRuns    []*YmakeConfRun
+	// The matches of the DECLARE_IN_DIRS calls (applyDeclareInDirs).
+	declaredInDirs map[string]declaredInDirs
 }
 
 func newFS(srcRoot string) *Tree {

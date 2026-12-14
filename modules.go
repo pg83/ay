@@ -7088,7 +7088,6 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 
 	prefix := v.Args[0].string()
 	pattern := v.Args[1].string()
-	matcher := newGlobMatcher("^(?:" + globSegmentRegex(pattern, true) + ")$")
 
 	var dirs, excludes []string
 
@@ -7125,6 +7124,45 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 	}
 
 	sourceRoot := srcdir == srcRootDirVFS.string() || strings.HasPrefix(srcdir, srcRootDirVFS.string()+"/")
+
+	// The tree does not change while ay runs, and the modules of a project include the same
+	// fragments with the same calls: the matches are taken once for the arguments, and for
+	// the directory of the module too when the directories are relative to it.
+	key := strings.Join(anyStrs(v.Args[1:]), "\x00")
+
+	if !sourceRoot {
+		key += "\x00\x00" + modulePath
+	}
+
+	declared, ok := fs.declaredInDirs[key]
+
+	if !ok {
+		declared = declareInDirsFiles(fs, modulePath, pattern, srcdir, dirs, excludes, recursive, sourceRoot)
+
+		if fs.declaredInDirs == nil {
+			fs.declaredInDirs = map[string]declaredInDirs{}
+		}
+
+		fs.declaredInDirs[key] = declared
+	}
+
+	id := internEnv(prefix + "_FILES")
+
+	env.setFromString(id, declared.value)
+	env.setTextInputs(id, declared.ranges)
+
+	env.setFromString(internEnv(prefix+"_SRCDIR"), srcdir)
+}
+
+// The files of a DECLARE_IN_DIRS joined into the value of its variable, and the range each
+// takes in it.
+type declaredInDirs struct {
+	value  string
+	ranges []SourceTextRange
+}
+
+func declareInDirsFiles(fs *Tree, modulePath, pattern, srcdir string, dirs, excludes []string, recursive, sourceRoot bool) declaredInDirs {
+	matcher := newGlobMatcher("^(?:" + globSegmentRegex(pattern, true) + ")$")
 
 	rootRel := func(dir string) string {
 		switch {
@@ -7190,11 +7228,6 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 		slices.Sort(files[start:])
 	}
 
-	value := strings.Join(files, " ")
-	id := internEnv(prefix + "_FILES")
-
-	env.setFromString(id, value)
-
 	// Each match is a file of its own (TModuleBuilder::LateGlobStatement,
 	// devtools/ymake/module_builder.cpp), whatever its name holds.
 	ranges := make([]SourceTextRange, 0, len(files))
@@ -7205,9 +7238,7 @@ func applyDeclareInDirs(fs *Tree, modulePath string, v UnknownStmt, env Environm
 		offset += len(file) + 1
 	}
 
-	env.setTextInputs(id, ranges)
-
-	env.setFromString(internEnv(prefix+"_SRCDIR"), srcdir)
+	return declaredInDirs{value: strings.Join(files, " "), ranges: ranges}
 }
 
 func isExpandVarName(s string) bool {
