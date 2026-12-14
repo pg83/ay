@@ -5,17 +5,25 @@ import (
 	"strings"
 )
 
-func (e *EmitContext) resourceHash(items []string, tag STR) string {
-	items = append(slices.Clone(items), joinRel("$S", cleanRel(e.instance.Path.relString())))
+// The name of an output of the packer: the hash of the items and the directory of the
+// module (unitElem), between the prefix and the suffix. The items are hashed sorted, in the
+// scratch of the resource hashes.
+func (e *EmitContext) resourceHashName(prefix string, items []string, unitElem string, tag STR, suffix string) string {
+	ctx := e.ctx
+	scratch := append(append(ctx.resHashScratch[:0], items...), unitElem)
+	hash, buf := resourceHashInto(ctx.resHashBuf, scratch, tag.string())
 
-	hash, _ := resourceHashInto(nil, items, tag.string())
+	clear(scratch)
 
-	return hash
+	ctx.resHashScratch, ctx.resHashBuf = scratch[:0], buf
+
+	return prefix + hash + suffix
 }
 
 func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePack) ([]NodeRef, []VFS) {
 	na := e.ctx.na
 	module := e.instance.Path.relString()
+	unitElem := joinRel("$S", cleanRel(module))
 
 	var asmFiles, cppFiles []string
 
@@ -50,7 +58,7 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 		})
 
 		for _, item := range chunk {
-			label := "ro_" + e.resourceHash([]string{item.Path, item.Key}, p.Tag)
+			label := e.resourceHashName("ro_", []string{item.Path, item.Key}, unitElem, p.Tag, "")
 			output := label + ".rodata"
 
 			if item.Path == "-" {
@@ -70,8 +78,8 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 
 		lo = hi
 
-		asm := e.resourceHash(compressed, p.Tag) + ".yasm"
-		cpp := e.resourceHash(srcHash, p.Tag) + ".auxcpp"
+		asm := e.resourceHashName("", compressed, unitElem, p.Tag, ".yasm")
+		cpp := e.resourceHashName("", srcHash, unitElem, p.Tag, ".auxcpp")
 		compressArgs := []ANY{internStr(asm).any()}
 
 		if e.instance.Platform.OS == OSDarwin || e.instance.Platform.OS == "ios" {
@@ -114,8 +122,8 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 	ccRef := e.ctx.emit.reserve()
 
 	if globalAsm {
-		cppName = e.emitResourceJoin(cppFiles, ".auxcpp", p.Tag, false)
-		asmName = e.emitResourceJoin(asmFiles, ".yasm", p.Tag, true)
+		cppName = e.emitResourceJoin(cppFiles, ".auxcpp", unitElem, p.Tag, false)
+		asmName = e.emitResourceJoin(asmFiles, ".yasm", unitElem, p.Tag, true)
 
 		cppPath := build(module, "/", cppName)
 		asmPath := build(module, "/", asmName)
@@ -149,9 +157,9 @@ func (e *EmitContext) packYasmResourceChunks(items []ResourceItem, p ResourcePac
 	return na.refList(ccRef), na.vfsList(e.ccOutputFor(cppPath, spec))
 }
 
-func (e *EmitContext) emitResourceJoin(files []string, suffix string, tag STR, flat bool) string {
+func (e *EmitContext) emitResourceJoin(files []string, suffix, unitElem string, tag STR, flat bool) string {
 	na := e.ctx.na
-	name := "join_" + e.resourceHash(files, tag) + suffix
+	name := e.resourceHashName("join_", files, unitElem, tag, suffix)
 	out := build(e.instance.Path.relString(), "/", name)
 	script := buildScriptsGenJoinSrcsPy
 	args := []ANY{e.d.tc.Python3, script.any(), out.any(), argYaStartCommandFile.any()}
