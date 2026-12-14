@@ -419,17 +419,26 @@ func (t submoduleTags) excludes(tag STR) bool {
 // the pass of its first submodule; the submodules that pass leaves out are erased before the
 // others are read, so a tag statement a later submodule reaches does not count.
 func (ctx *GenCtx) submoduleTagRules(instance ModuleInstance, owner, tag STR, d *ModuleData, stmts []Stmt) submoduleTags {
-	own := submoduleTags{exclude: d.excludeTags, only: d.onlyTags}
 	first := instance.Platform.conf.firstSubmodule(owner)
 
 	if first == 0 || first == tag || !stmtsMayRefineTags(stmts) {
-		return own
+		return submoduleTags{exclude: d.excludeTags, only: d.onlyTags}
 	}
 
+	if rules, ok := ctx.firstPassTagRules(instance, owner, first, stmts); ok {
+		return rules
+	}
+
+	return submoduleTags{exclude: d.excludeTags, only: d.onlyTags}
+}
+
+// The tag rules the pass of the first submodule over the makefile leaves, or false for a first
+// submodule the configuration gives no shape.
+func (ctx *GenCtx) firstPassTagRules(instance ModuleInstance, owner, first STR, stmts []Stmt) (submoduleTags, bool) {
 	shape, ok := instance.Platform.conf.submoduleShapes(owner)[first]
 
 	if !ok {
-		return own
+		return submoduleTags{}, false
 	}
 
 	sibling := instance
@@ -437,7 +446,7 @@ func (ctx *GenCtx) submoduleTagRules(instance ModuleInstance, owner, tag STR, d 
 	sibling.Kind, sibling.Language, sibling.Alt, sibling.Demand = shape.kind, shape.language, shape.alt, demandNone
 
 	if rules, ok := ctx.firstPassTags[sibling]; ok {
-		return rules
+		return rules, true
 	}
 
 	where := ctx.whereModule
@@ -467,7 +476,40 @@ func (ctx *GenCtx) submoduleTagRules(instance ModuleInstance, owner, tag STR, d 
 
 	ctx.firstPassTags[sibling] = rules
 
-	return rules
+	return rules, true
+}
+
+// Whether the tags of a multimodule leave a submodule out before its makefile is read for it:
+// TDirParser::ProcessStatement (devtools/ymake/makefile_loader.cpp) erases the submodules
+// missing from the tags the first pass leaves -- the configuration's .INCLUDE_TAG ones, refined
+// by ONLY_TAGS, INCLUDE_TAGS and EXCLUDE_TAGS of the makefile, less EXCLUDE_SUBMODULES -- and
+// reads the makefile again only for the rest. Only the makefile names tag statements, so a
+// makefile that names none, and includes no file that may, leaves out the submodules
+// .INCLUDE_TAG=no marks. False when the submodule must be read to tell: the first one, which
+// the first pass reads whatever its tags, and the Java ones and those of a sandbox task, which
+// choose their variants by rules of their own.
+func (ctx *GenCtx) tagsLeaveOut(instance ModuleInstance, name TOK, owner STR) bool {
+	conf := instance.Platform.conf
+	tag := conf.submoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
+	first := conf.firstSubmodule(owner)
+
+	if tag == 0 || first == 0 || first == tag || instance.Language == LangJava || isSandboxPythonTask(name) {
+		return false
+	}
+
+	if conf.excludesSubmodule(tag) {
+		return true
+	}
+
+	stmts := moduleStmts(ctx, instance.Path.relString())
+
+	if !stmtsMayRefineTags(stmts) {
+		return slices.Contains(conf.defaultOffTags(owner), tag)
+	}
+
+	rules, ok := ctx.firstPassTagRules(instance, owner, first, stmts)
+
+	return ok && rules.excludes(tag)
 }
 
 // Whether a makefile may refine the submodules of its multimodule: it names a tag statement

@@ -168,6 +168,7 @@ func (e *EmitContext) inScope(in ModuleCCInputs, scope *SharedCompileScope) Modu
 
 type otherSubmodules struct {
 	first ModuleInstance
+	name  TOK
 	owner STR
 }
 
@@ -189,7 +190,7 @@ func (ctx *GenCtx) configureOtherSubmodules() {
 		ctx.otherSubmodules = nil
 
 		for _, p := range pending {
-			ctx.configureSubmodules(p.first, p.owner)
+			ctx.configureSubmodules(p.first, p.name, p.owner)
 		}
 	}
 }
@@ -223,10 +224,10 @@ func (ctx *GenCtx) noteMultimodule(instance ModuleInstance, declaration *ModuleS
 	first := ctx.rootInstanceForDeclarationVFS(instance.Path, demandNone, declaration)
 
 	first.Platform = instance.Platform
-	ctx.otherSubmodules = append(ctx.otherSubmodules, otherSubmodules{first: first, owner: owner})
+	ctx.otherSubmodules = append(ctx.otherSubmodules, otherSubmodules{first: first, name: declaration.Name, owner: owner})
 }
 
-func (ctx *GenCtx) configureSubmodules(first ModuleInstance, owner STR) {
+func (ctx *GenCtx) configureSubmodules(first ModuleInstance, name TOK, owner STR) {
 	conf := first.Platform.conf
 	shapes := conf.submoduleShapes(owner)
 
@@ -246,7 +247,7 @@ func (ctx *GenCtx) configureSubmodules(first ModuleInstance, owner STR) {
 		sibling.Kind, sibling.Language, sibling.Alt, sibling.Demand = shape.kind, shape.language, shape.alt, demandNone
 		sibling.Peer, sibling.PeerFrom, sibling.PeerTags = 0, 0, 0
 
-		if ctx.memoGet(sibling) == nil {
+		if ctx.memoGet(sibling) == nil && !ctx.tagsLeaveOut(sibling, name, owner) {
 			genSiblingModule(ctx, sibling)
 		}
 	}
