@@ -114,6 +114,10 @@ type CmdEval struct {
 	// The body of a transformation with an input, output or other modifier that ymake
 	// evaluates ahead is being rendered (TRefReducer, devtools/ymake/commands/preeval_reducer.h).
 	preeval int
+	// The places of the inputs and the outputs by path once a command collects more than a
+	// linear search takes cheaply: a command of a generated library collects thousands
+	// (the unique vectors of TMakeCommand::MineInputsAndOutputs, devtools/ymake/mkcmd.cpp).
+	inputAt, outputAt cmdPlaces
 }
 
 func (ctx *GenCtx) takeCmdEval() *CmdEval {
@@ -379,6 +383,8 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.scopes, ev.scope = ev.scopes[:0], -1
 	ev.vars = Environment{s: host.cmdVars(), resourceUses: &ev.resources}
 	ev.expanding, ev.inputs, ev.outputs, ev.tools = ev.expanding[:0], ev.inputs[:0], ev.outputs[:0], ev.tools[:0]
+	ev.inputAt.reset()
+	ev.outputAt.reset()
 	ev.words, ev.args, ev.cmds, ev.cmdEnv = ev.words[:0], ev.args[:0], ev.cmds[:0], ev.cmdEnv[:0]
 	ev.resources, ev.kvExts, ev.reqs, ev.uris, ev.peers, ev.includes = ev.resources[:0], ev.kvExts[:0], ev.reqs[:0], ev.uris[:0], nil, ev.includes[:0]
 	ev.peerRefs = nil
@@ -989,7 +995,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 			path := ev.addOutput(w)
 
 			if mod.fn == cmdFnTmp {
-				ev.outputs[slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })].tmp = true
+				ev.outputs[ev.outputPlace(path)].tmp = true
 			}
 
 			words[j] = ev.renamed(path).any()
@@ -1007,7 +1013,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 	case cmdFnGlobal, cmdFnNoAutoSrc, cmdFnNoRel, cmdFnResolveToBinDir, cmdFnAddToIncl, cmdFnMain, cmdFnAddToModOutputs:
 		for j, w := range words {
 			path := ev.unrenamed(w.vfs())
-			k := slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })
+			k := ev.outputPlace(path)
 
 			if k < 0 {
 				throwFmt("%s: modifier %s must be applied to outputs", ev.name.string(), mod.fn.name())
@@ -1034,7 +1040,10 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 				o.toBinDir = true
 			}
 
-			o.path = ev.outputPath(*o)
+			if o.path = ev.outputPath(*o); o.path != path && ev.outputAt.on {
+				ev.indexOutputs()
+			}
+
 			words[j] = ev.renamed(o.path).any()
 		}
 	case cmdFnCwd:
@@ -1504,16 +1513,91 @@ func cmdKnownPath(text string) VFS {
 	return 0
 }
 
-func (ev *CmdEval) addInput(input CmdInput) {
-	for i := range ev.inputs {
-		if ev.inputs[i].path == input.path {
-			ev.inputs[i].text = ev.inputs[i].text && input.text
+const cmdLinearPlaces = 16
 
-			return
+type cmdPlaces struct {
+	at map[VFS]int32
+	// at holds the first place of every path collected.
+	on bool
+}
+
+func (p *cmdPlaces) reset() {
+	if p.on {
+		clear(p.at)
+		p.on = false
+	}
+}
+
+func (p *cmdPlaces) start() {
+	if p.at == nil {
+		p.at = make(map[VFS]int32)
+	}
+
+	p.on = true
+}
+
+func (p *cmdPlaces) find(path VFS) int {
+	if k, ok := p.at[path]; ok {
+		return int(k)
+	}
+
+	return -1
+}
+
+// The place of the input of the path, -1 when the command has not collected it.
+func (ev *CmdEval) inputPlace(path VFS) int {
+	if ev.inputAt.on {
+		return ev.inputAt.find(path)
+	}
+
+	for i := range ev.inputs {
+		if ev.inputs[i].path == path {
+			return i
 		}
 	}
 
+	return -1
+}
+
+func (ev *CmdEval) addInput(input CmdInput) {
+	if i := ev.inputPlace(input.path); i >= 0 {
+		ev.inputs[i].text = ev.inputs[i].text && input.text
+
+		return
+	}
+
 	ev.inputs = append(ev.inputs, input)
+
+	switch n := len(ev.inputs); {
+	case ev.inputAt.on:
+		ev.inputAt.at[input.path] = int32(n - 1)
+	case n > cmdLinearPlaces:
+		ev.inputAt.start()
+
+		for i := range ev.inputs {
+			ev.inputAt.at[ev.inputs[i].path] = int32(i)
+		}
+	}
+}
+
+// The first place of an output of the path, -1 when the command has not collected one.
+func (ev *CmdEval) outputPlace(path VFS) int {
+	if ev.outputAt.on {
+		return ev.outputAt.find(path)
+	}
+
+	return slices.IndexFunc(ev.outputs, func(output CmdOutput) bool { return output.path == path })
+}
+
+// A modifier that moves an output (noRel, resolve_to_bindir) may give two outputs one path;
+// the index keeps the first place of each, as the linear search finds it.
+func (ev *CmdEval) indexOutputs() {
+	ev.outputAt.reset()
+	ev.outputAt.start()
+
+	for k := len(ev.outputs) - 1; k >= 0; k-- {
+		ev.outputAt.at[ev.outputs[k].path] = int32(k)
+	}
 }
 
 func (ev *CmdEval) outputPath(o CmdOutput) VFS {
@@ -1602,8 +1686,15 @@ func (ev *CmdEval) addOutput(name ANY) VFS {
 
 	o.path = ev.outputPath(o)
 
-	if !slices.ContainsFunc(ev.outputs, func(output CmdOutput) bool { return output.path == o.path }) {
+	if ev.outputPlace(o.path) < 0 {
 		ev.outputs = append(ev.outputs, o)
+
+		switch n := len(ev.outputs); {
+		case ev.outputAt.on:
+			ev.outputAt.at[o.path] = int32(n - 1)
+		case n > cmdLinearPlaces:
+			ev.indexOutputs()
+		}
 	}
 
 	return o.path

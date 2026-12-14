@@ -139,9 +139,8 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 			produced.inputs = append(produced.inputs, input.path)
 		}
 
-		if !slices.Contains(produced.sources, input.path) {
-			produced.sources = append(produced.sources, input.path)
-		}
+		// The inputs are distinct already (addInput).
+		produced.sources = append(produced.sources, input.path)
 	}
 
 	return produced
