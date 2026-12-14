@@ -23,6 +23,8 @@ type PeerReach struct {
 	pass  bool
 	peers []peerReachEdge
 	walk  uint32
+	// The directory the last check queued the module under.
+	walkDir VFS
 }
 
 type peerReachEdge struct {
@@ -82,8 +84,29 @@ func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []V
 		return len(left) == 0
 	}
 
+	// A peer is looked at once, however many of the peers reach it: it is marked when queued.
+	queued := func(result *ModuleEmitResult, dir VFS) bool {
+		if result == nil || result.peerReach == nil {
+			return false
+		}
+
+		if r := result.peerReach; r.walk == stamp && r.walkDir == dir {
+			return true
+		}
+
+		result.peerReach.walk, result.peerReach.walkDir = stamp, dir
+
+		return false
+	}
+
 	for _, peer := range resolved {
-		if reach(peer.path.source()) {
+		dir := peer.path.source()
+
+		if queued(peer.result, dir) {
+			continue
+		}
+
+		if reach(dir) {
 			return nil
 		}
 
@@ -93,13 +116,15 @@ func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []V
 	for i := 0; i < len(queue); i++ {
 		result := queue[i]
 
-		if result == nil || result.peerReach == nil || !result.peerReach.pass || result.peerReach.walk == stamp {
+		if result == nil || result.peerReach == nil || !result.peerReach.pass {
 			continue
 		}
 
-		result.peerReach.walk = stamp
-
 		for _, edge := range result.peerReach.peers {
+			if queued(edge.result, edge.dir) {
+				continue
+			}
+
 			if reach(edge.dir) {
 				return nil
 			}
@@ -152,6 +177,12 @@ func (e *EmitContext) eachClosureOwner(fn func(VFS)) {
 }
 
 func (e *EmitContext) eachBucketOwner(bucket []VFS, visit uint32, fn func(VFS)) {
+	// A chunk holds files of one root (BucketCache.appendRuns, mergeRuns): only the files of
+	// the build root are generated.
+	if len(bucket) == 0 || !bucket[0].isBuild() {
+		return
+	}
+
 	ctx := e.ctx
 
 	{
