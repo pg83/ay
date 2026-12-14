@@ -10,6 +10,7 @@ type GeneratedFileAttributes struct {
 	parsedIncludes     DenseMap[uint32, ParsedIncludeSet]
 	fbsFlatc           SparseMap[uint32, *FbsFlatcRecipe]
 	fbsNative          SparseMap[uint32, *FbsNativeRecipe]
+	inducedIncludes    SparseMap[uint32, []TypedInclude]
 }
 
 func (info *GeneratedFileInfo) gztProto() *GztProtoProducer {
@@ -64,6 +65,27 @@ func (info *GeneratedFileInfo) fbsNative() *FbsNativeRecipe {
 	value, _ := info.attributes.fbsNative.get(info.id)
 
 	return value
+}
+
+// The induced dependencies (INDUCED_DEPS) of the command that produced the file, by type.
+func (info *GeneratedFileInfo) inducedIncludes() []TypedInclude {
+	value, _ := info.attributes.inducedIncludes.get(info.id)
+
+	return value
+}
+
+// ymake keeps the induced dependencies of a command as properties of its node, which every
+// output of the command reads (TUpdIter::GetPropsToUse, devtools/ymake/add_iter.cpp): the
+// record of each output takes the list of its command. An output that a later command of a
+// sibling submodule adds again takes the list of that command, the one ymake reassembles.
+func (r *CodegenRegistry) setInducedIncludes(output VFS, includes []TypedInclude) {
+	if len(includes) == 0 {
+		return
+	}
+
+	if info, ok := r.byRel.get(output.rel()); ok {
+		r.attributes.inducedIncludes.put(info.id, includes)
+	}
 }
 
 func (r *CodegenRegistry) store(dst *GeneratedFileInfo, spec GeneratedFileSpec) {

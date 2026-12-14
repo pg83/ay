@@ -252,11 +252,9 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 	}
 
 	pending := e.pendingEmit(pe)
-	induced := preparedInducedIncludes(stmt.InducedDeps)
+	induced := e.commandInducedIncludes(preparedInducedIncludes(stmt.InducedDeps), snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 	registerPYOutput := func(out VFS, parsed []IncludeDirective) {
-		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
-
 		e.register(GeneratedFileSpec{
 			OutputPath:      out,
 			ProducerRef:     pyRef,
@@ -265,6 +263,7 @@ func (e *EmitContext) emitRunPython(stmt *RunPythonStmt, resourceUses []STR) []A
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, ParsedIncludeSet{parsedIncludesLocal: parsed}),
 			OnUse:           pending,
 		})
+		e.codegen.setInducedIncludes(out, induced)
 	}
 
 	for _, f := range stmt.OUTFiles {

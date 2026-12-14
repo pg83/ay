@@ -744,8 +744,10 @@ func (e *EmitContext) completeProtoFileInputs(input VFS, outputs []VFS, opts *Pr
 		own = opts.induced
 	}
 
+	induced := e.commandInducedIncludes(own, []VFS{input})
+
 	for _, output := range outputs {
-		e.scanner.inheritInducedIncludes(output, own, []VFS{input})
+		e.codegen.setInducedIncludes(output, induced)
 	}
 
 	e.filePending = append(e.filePending, func() {

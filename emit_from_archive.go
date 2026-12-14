@@ -61,13 +61,12 @@ func (e *EmitContext) emitFromArchive(stmt FromArchiveEntry) {
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
 	for i, out := range outputs {
-		e.scanner.inheritInducedIncludes(out, induced, nil)
-
 		e.register(GeneratedFileSpec{
 			OutputPath: out, ProducerRef: ref, OnUse: pending,
 			ParsedIncludes:  ParsedIncludeSet{parsedIncludesLocal: parsed},
 			ProducerMainOut: outputs[0],
 		})
+		e.codegen.setInducedIncludes(out, induced)
 
 		e.addOutputSource(ref, out, i >= len(stmt.OUTFiles), false, stmt.DeclSeq)
 	}

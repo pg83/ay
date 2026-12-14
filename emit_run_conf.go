@@ -83,9 +83,9 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 		local = append(local, IncludeDirective{kind: includeQuoted, outputInclude: true, target: includeTarget(include)})
 	}
 
-	for _, output := range produced.outputs {
-		e.scanner.inheritInducedIncludes(output.path, produced.induced, produced.parsed)
+	inducedDeps := e.commandInducedIncludes(produced.induced, produced.parsed)
 
+	for _, output := range produced.outputs {
 		spec := GeneratedFileSpec{OutputPath: output.path, ProducerRef: ref, GeneratorRefs: generators, OnUse: pending, BuildInputs: produced.sources,
 			ParsedIncludes: e.ctx.parsers.outputIncludes(output.path, ParsedIncludeSet{parsedIncludesLocal: local})}
 
@@ -94,6 +94,7 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 		}
 
 		e.register(spec)
+		e.codegen.setInducedIncludes(output.path, inducedDeps)
 
 		if output.addToOuts {
 			e.extraOuts = append(e.extraOuts, output.path)

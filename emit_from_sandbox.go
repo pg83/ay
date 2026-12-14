@@ -93,8 +93,6 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 	induced := preparedInducedIncludes(stmt.InducedDeps)
 
 	for _, out := range outVFSs {
-		e.scanner.inheritInducedIncludes(out, induced, nil)
-
 		e.register(GeneratedFileSpec{
 			OutputPath:     out,
 			Sandbox:        recipe,
@@ -104,6 +102,7 @@ func (e *EmitContext) emitFromSandbox(stmt *FromSandboxStmt) {
 			ProducerMainOut: outVFSs[0],
 			OnUse:           pending,
 		})
+		e.codegen.setInducedIncludes(out, induced)
 	}
 
 	for i, out := range outVFSs {

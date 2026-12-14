@@ -188,9 +188,7 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 
 		pending := e.pendingEmit(func() { e.emitReservedNode(binding.node, cyRef) })
 
-		for _, output := range outputs {
-			e.scanner.inheritInducedIncludes(output, nil, sources)
-		}
+		inducedDeps := e.commandInducedIncludes(nil, sources)
 
 		info := e.register(GeneratedFileSpec{
 			OutputPath:     main,
@@ -200,6 +198,10 @@ func (e *EmitContext) emitCythonCppPlanned(plans []CythonStmtPlan) {
 			ParsedIncludes: ParsedIncludeSet{parsedIncludesLocal: parsed},
 			OnUse:          pending,
 		})
+
+		for _, output := range outputs {
+			e.codegen.setInducedIncludes(output, inducedDeps)
+		}
 
 		binding.infos = append([]*GeneratedFileInfo{info}, p.infos...)
 

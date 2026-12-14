@@ -243,8 +243,8 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 		}
 	}
 
-	for _, include := range s.codegen.inducedIncludes[file] {
-		if s.usesInducedType(file, include.Type) {
+	for _, include := range info.inducedIncludes() {
+		if s.parsers.usesInducedType(file, include.Type) {
 			appendDirective(include.Include)
 		}
 	}
@@ -272,7 +272,7 @@ func (s *IncludeScanner) bindGeneratedIncludes(file VFS) ScannedChildren {
 		}
 
 		for _, include := range tool.InducedTyped {
-			if s.usesInducedType(file, include.Type) {
+			if s.parsers.usesInducedType(file, include.Type) {
 				appendDirective(include.Include)
 			}
 		}
@@ -718,8 +718,8 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 
 	out = append(out, info.closureLeaves()...)
 
-	for _, include := range s.codegen.inducedIncludes[vfsPath] {
-		if !sc.noResolve && s.usesInducedType(vfsPath, include.Type) {
+	for _, include := range info.inducedIncludes() {
+		if !sc.noResolve && s.parsers.usesInducedType(vfsPath, include.Type) {
 			out = sc.resolve(out, vfsPath, incDir, include.Include)
 		}
 	}
@@ -740,7 +740,7 @@ func (sc *ScanCtx) appendResolvedInducedDeps(out []VFS, vfsPath VFS, incDir VFS,
 		}
 
 		for _, include := range tool.InducedTyped {
-			if !sc.noResolve && s.usesInducedType(vfsPath, include.Type) {
+			if !sc.noResolve && s.parsers.usesInducedType(vfsPath, include.Type) {
 				out = sc.resolve(out, vfsPath, incDir, include.Include)
 			}
 		}

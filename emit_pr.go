@@ -247,7 +247,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) {
 	}
 
 	pending := e.pendingEmit(pe)
-	induced := preparedInducedIncludes(stmt.InducedDeps)
+	induced := e.commandInducedIncludes(preparedInducedIncludes(stmt.InducedDeps), snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 	registerOutput := func(out VFS, parsed ParsedIncludeSet) {
 		if registeredPROut[out] {
@@ -255,7 +255,6 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) {
 		}
 
 		registeredPROut[out] = true
-		e.scanner.inheritInducedIncludes(out, induced, snap.inVFSs[:len(snap.inVFSs)-stmt.INNoParse])
 
 		e.register(GeneratedFileSpec{
 			OutputPath:      out,
@@ -266,6 +265,7 @@ func (e *EmitContext) emitRunProgram(stmt *RunProgramStmt) {
 			ParsedIncludes:  ctx.parsers.outputIncludes(out, parsed),
 			OnUse:           pending,
 		})
+		e.codegen.setInducedIncludes(out, induced)
 	}
 
 	for _, f := range stmt.OUTFiles {

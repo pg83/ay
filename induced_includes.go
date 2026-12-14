@@ -90,13 +90,13 @@ func protoInducedType(name string) bool {
 	return name == "proto"
 }
 
-func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
+func (m *IncludeParserManager) usesInducedType(file VFS, kind STR) bool {
 	// Every output uses the output includes, the type "*" (TUpdIter::RestoreOutputNodeInducedDeps).
 	if kind == str5 {
 		return true
 	}
 
-	parser, _ := s.parsers.registry.registeredParserFor(file.relString())
+	parser, _ := m.registry.registeredParserFor(file.relString())
 	name := kind.string()
 
 	switch parser.(type) {
@@ -117,30 +117,33 @@ func (s *IncludeScanner) usesInducedType(file VFS, kind STR) bool {
 	return false
 }
 
-func (s *IncludeScanner) inheritInducedIncludes(output VFS, own []TypedInclude, inputs []VFS) {
+// The induced dependencies of a command: the ones each of its parsed inputs got from its own
+// command and does not use itself, then the command's own INDUCED_DEPS. They belong to the
+// command, not to one of its outputs, so they are taken once and every output gets the list.
+func (e *EmitContext) commandInducedIncludes(own []TypedInclude, inputs []VFS) []TypedInclude {
 	var inherited []TypedInclude
 
 	for _, input := range inputs {
-		for _, include := range s.codegen.inducedIncludes[input] {
-			if !s.usesInducedType(input, include.Type) {
+		if !input.isBuild() {
+			continue
+		}
+
+		info, ok := e.codegen.byRel.get(input.rel())
+
+		if !ok {
+			continue
+		}
+
+		for _, include := range info.inducedIncludes() {
+			if !e.ctx.parsers.usesInducedType(input, include.Type) {
 				inherited = append(inherited, include)
 			}
 		}
 	}
 
-	includes := own
-
 	if len(inherited) > 0 {
-		includes = append(inherited, own...)
+		return append(inherited, own...)
 	}
 
-	if len(includes) == 0 {
-		return
-	}
-
-	if s.codegen.inducedIncludes == nil {
-		s.codegen.inducedIncludes = make(map[VFS][]TypedInclude)
-	}
-
-	s.codegen.inducedIncludes[output] = includes
+	return own
 }

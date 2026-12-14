@@ -250,7 +250,6 @@ func (f *ModuleFrame) release() {
 type CodegenRegistry struct {
 	attributes      GeneratedFileAttributes
 	infoCount       uint32
-	inducedIncludes map[VFS][]TypedInclude
 	files           ScannedFileCache
 	moduleBuildDeps DenseMap[NodeRef, []NodeRef]
 	byRel           DenseMap[STR, *GeneratedFileInfo]
@@ -289,6 +288,7 @@ func newCodegenRegistry(na *NodeArenas) *CodegenRegistry {
 			sandbox:         newSparseMap[uint32, *SandboxRecipe](256),
 			fbsFlatc:        newSparseMap[uint32, *FbsFlatcRecipe](16),
 			fbsNative:       newSparseMap[uint32, *FbsNativeRecipe](16),
+			inducedIncludes: newSparseMap[uint32, []TypedInclude](1024),
 		},
 	}
 }
