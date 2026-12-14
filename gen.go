@@ -2754,6 +2754,9 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	var ownIncludedDeps *ModuleIncludedDeps
 
+	// The owners of generated includes the check of missing peers found among the peers.
+	var reachedOwners []VFS
+
 	newResult := func() *ModuleEmitResult {
 		r := ctx.results.one()
 
@@ -2761,7 +2764,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			// TModuleState (devtools/ymake/module_state.cpp): IsStartTarget is
 			// $START_TARGET != "no".
 			noStartTarget:                   env.string(envStartTarget) == "no",
-			peerReach:                       e.peerReach(resolved),
+			peerReach:                       e.peerReach(resolved, reachedOwners),
 			TestSuites:                      e.styleSuites(resourceGlobalsClosure),
 			ModuleVariants:                  d.moduleVariants,
 			IncludedDeps:                    ownIncludedDeps,
@@ -2962,7 +2965,7 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 
 	e.emitMlaunch(resolved, peerArchivePaths, effectiveMlaunchDeps)
 	e.emit()
-	e.checkMissingPeerdirs(resolved)
+	reachedOwners = e.checkMissingPeerdirs(resolved)
 	ownIncludedDeps = e.publishOwnModuleIncludedDeps()
 	e.emitLDPlugins()
 	e.collectPeerModuleGlobals()

@@ -22,7 +22,10 @@ import (
 type PeerReach struct {
 	pass  bool
 	peers []peerReachEdge
-	walk  uint32
+	// The owners of the generated files the module includes that its own check found among
+	// its UniqPeers: a module it passes its peers to reaches them too.
+	owners []VFS
+	walk   uint32
 	// The directory the last check queued the module under.
 	walkDir VFS
 }
@@ -35,7 +38,7 @@ type peerReachEdge struct {
 // TModule::PassPeers: $PASS_PEERS when the module sets it, else a Bundle or a static library
 // (a Library node that does not build from its peers) passes them.
 // Kept only when ChkPeers is reported, the one check that reads it.
-func (e *EmitContext) peerReach(resolved []ResolvedPeer) *PeerReach {
+func (e *EmitContext) peerReach(resolved []ResolvedPeer, owners []VFS) *PeerReach {
 	if !chkPeersReported {
 		return nil
 	}
@@ -51,6 +54,7 @@ func (e *EmitContext) peerReach(resolved []ResolvedPeer) *PeerReach {
 	}
 
 	if reach.pass {
+		reach.owners = owners
 		reach.peers = make([]peerReachEdge, 0, len(resolved))
 
 		for _, peer := range resolved {
@@ -63,7 +67,7 @@ func (e *EmitContext) peerReach(resolved []ResolvedPeer) *PeerReach {
 
 // The owners among the given ones whose directory is not that of a UniqPeer of the module: the
 // direct peers, and the peers of those that pass them (TTransitivePeersCollector::Collect),
-// level by level until every owner is found.
+// level by level until every owner is found. The owners found are moved behind the ones left.
 func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []VFS {
 	ctx := e.ctx
 
@@ -77,11 +81,27 @@ func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []V
 
 	reach := func(dir VFS) bool {
 		if i := slices.Index(left, dir); i >= 0 {
-			left[i] = left[len(left)-1]
+			left[i], left[len(left)-1] = left[len(left)-1], left[i]
 			left = left[:len(left)-1]
 		}
 
 		return len(left) == 0
+	}
+
+	// The UniqPeers of a peer that passes them are UniqPeers of the module, so the owners its
+	// own check found among them are reached without walking them again.
+	known := func(result *ModuleEmitResult) bool {
+		if result == nil || result.peerReach == nil || !result.peerReach.pass {
+			return false
+		}
+
+		for _, dir := range result.peerReach.owners {
+			if reach(dir) {
+				return true
+			}
+		}
+
+		return false
 	}
 
 	// A peer is looked at once, however many of the peers reach it: it is marked when queued.
@@ -106,7 +126,7 @@ func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []V
 			continue
 		}
 
-		if reach(dir) {
+		if reach(dir) || known(peer.result) {
 			return nil
 		}
 
@@ -125,7 +145,7 @@ func (e *EmitContext) unreachedOwners(resolved []ResolvedPeer, owners []VFS) []V
 				continue
 			}
 
-			if reach(edge.dir) {
+			if reach(edge.dir) || known(edge.result) {
 				return nil
 			}
 
@@ -250,10 +270,10 @@ func (e *EmitContext) foreignOwner(v VFS) VFS {
 }
 
 // TMissedPeerDetectProc::Leave at the module node, for the include closures of the sources the
-// module compiles.
-func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
+// module compiles. The owners found among the UniqPeers of the module are returned.
+func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) []VFS {
 	if !chkPeersReported || e.d.dontResolveIncludes || len(e.includeClosures) == 0 {
-		return
+		return nil
 	}
 
 	var owners []VFS
@@ -265,9 +285,10 @@ func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
 	})
 
 	unreached := e.unreachedOwners(resolved, owners)
+	reached := owners[len(unreached):]
 
 	if len(unreached) == 0 {
-		return
+		return reached
 	}
 
 	var used []VFS
@@ -312,6 +333,8 @@ func (e *EmitContext) checkMissingPeerdirs(resolved []ResolvedPeer) {
 				"[[rst]]) which are not reachable by [[alt1]]PEERDIR[[rst]]",
 		})
 	}
+
+	return reached
 }
 
 // The main output of the module of a directory, as ToTargetStringBuf names a module node, or the
