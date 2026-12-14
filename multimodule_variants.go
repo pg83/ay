@@ -324,8 +324,6 @@ func (ctx *GenCtx) genMultimoduleTargets(target DiscoveredModule, variants uint1
 		results = append(results, result)
 	}
 
-	ctx.noteMultimodule(ctx.rootInstanceForDeclarationVFS(target.Path, demand, target.Declaration), target.Declaration)
-
 	return results
 }
 
@@ -477,39 +475,6 @@ func (ctx *GenCtx) firstPassTagRules(instance ModuleInstance, owner, first STR, 
 	ctx.firstPassTags[sibling] = rules
 
 	return rules, true
-}
-
-// Whether the tags of a multimodule leave a submodule out before its makefile is read for it:
-// TDirParser::ProcessStatement (devtools/ymake/makefile_loader.cpp) erases the submodules
-// missing from the tags the first pass leaves -- the configuration's .INCLUDE_TAG ones, refined
-// by ONLY_TAGS, INCLUDE_TAGS and EXCLUDE_TAGS of the makefile, less EXCLUDE_SUBMODULES -- and
-// reads the makefile again only for the rest. Only the makefile names tag statements, so a
-// makefile that names none, and includes no file that may, leaves out the submodules
-// .INCLUDE_TAG=no marks. False when the submodule must be read to tell: the first one, which
-// the first pass reads whatever its tags, and the Java ones and those of a sandbox task, which
-// choose their variants by rules of their own.
-func (ctx *GenCtx) tagsLeaveOut(instance ModuleInstance, name TOK, owner STR) bool {
-	conf := instance.Platform.conf
-	tag := conf.submoduleSub(owner, instance.Kind, instance.Language, instance.Alt)
-	first := conf.firstSubmodule(owner)
-
-	if tag == 0 || first == 0 || first == tag || instance.Language == LangJava || isSandboxPythonTask(name) {
-		return false
-	}
-
-	if conf.excludesSubmodule(tag) {
-		return true
-	}
-
-	stmts := moduleStmts(ctx, instance.Path.relString())
-
-	if !stmtsMayRefineTags(stmts) {
-		return slices.Contains(conf.defaultOffTags(owner), tag)
-	}
-
-	rules, ok := ctx.firstPassTagRules(instance, owner, first, stmts)
-
-	return ok && rules.excludes(tag)
 }
 
 // Whether a makefile may refine the submodules of its multimodule: it names a tag statement

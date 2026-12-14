@@ -264,8 +264,6 @@ type GenCtx struct {
 	chkPeersWalk        uint32
 	chkPeersQueue       []*ModuleEmitResult
 	sharedEntries       map[sharedEntryKey]*sharedEntry
-	otherSubmodules     []otherSubmodules
-	multimoduleDirs     map[multimoduleDir]bool
 	moduleByRef         DenseMap[NodeRef, *ModuleEmitResult]
 	tools               DenseMap[ARG, *ModuleEmitResult]
 	toolsBuilding       []ARG
@@ -473,7 +471,6 @@ func runGenIntoWithResources(fs *Tree, parsers *IncludeParserManager, targets Ma
 
 	suites := ctx.prepareDiscoveredModuleTests(discovered)
 
-	ctx.configureOtherSubmodules()
 	ctx.flushFbsFlatcRecipes()
 	ctx.bindCommandScopes()
 	ctx.bindForeignTools()
@@ -1751,7 +1748,6 @@ func genModuleImpl(ctx *GenCtx, instance ModuleInstance) (result *ModuleEmitResu
 			result.testPeers = ctx.appendPeerList(result.testPeers, frame.testPeers)
 			result.variantOrder = variantOrder
 			result.recordTransitive(ctx, &frame.d, frame.tools, instance.Platform, len(frame.testPeers) != 0)
-			ctx.noteMultimodule(instance, frame.entry.declaration)
 		}
 	}()
 
