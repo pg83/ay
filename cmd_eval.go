@@ -906,10 +906,46 @@ func (ev *CmdEval) renderXfm(x *CmdXfm, out []ANY) []ANY {
 	}
 
 	for i := len(x.mods) - 1; i >= 0; i-- {
+		if i > 0 && x.mods[i].fn == cmdFnPre && x.mods[i-1].fn == cmdFnExtFilter {
+			if kept, ok := ev.applyPreExt(&x.mods[i], &x.mods[i-1], out, mark); ok {
+				out = kept
+				i--
+
+				continue
+			}
+		}
+
 		out = ev.applyMod(&x.mods[i], out, mark)
 	}
 
 	return out
+}
+
+// ${ext=<ext>;pre=<prefix>:X} (LINKER_SCRIPT_VALUE of build/conf/linkers/ld.conf filters the
+// global sources of a program): a prefix without a space keeps every word one word and only
+// leads it, so the filter, which looks at the end of a word, keeps the same words when it is
+// applied first, and only they are prefixed.
+func (ev *CmdEval) applyPreExt(pre, ext *CmdMod, out []ANY, mark int) ([]ANY, bool) {
+	if len(pre.args) != 1 || len(ext.args) != 1 {
+		return out, false
+	}
+
+	prefix := ev.modText(pre.args[0])
+
+	if strings.ContainsAny(prefix, " \t") {
+		return ev.applyMod(ext, ev.applyModPrefix(prefix, out, mark), mark), true
+	}
+
+	suffix := ev.modText(ext.args[0])
+	kept := out[mark:mark]
+
+	for _, w := range out[mark:] {
+		if prefixedHasSuffix(prefix, w, suffix) {
+			kept = append(kept, internV(prefix, w.string()).any())
+		}
+	}
+
+	return out[:mark+len(kept)], true
 }
 
 func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
@@ -1182,29 +1218,7 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 			throwFmt("%s: modifier pre expects a prefix", ev.name.string())
 		}
 
-		prefix := ev.modText(mod.args[0])
-
-		// The modifier joins the prefix to the value (TString::Join in
-		// TCommandInfo::ApplyMods, devtools/ymake/macro_processor.cpp) and the arguments of
-		// the command are separated afterwards, so a prefix that ends with a space makes an
-		// argument of its own.
-		if strings.ContainsAny(prefix, " \t") {
-			prefixed := slices.Clone(words)
-
-			out = out[:mark]
-
-			for _, w := range prefixed {
-				for field := range strings.FieldsSeq(prefix + w.string()) {
-					out = append(out, internStr(field).any())
-				}
-			}
-
-			break
-		}
-
-		for j, w := range words {
-			words[j] = internV(prefix, w.string()).any()
-		}
+		out = ev.applyModPrefix(ev.modText(mod.args[0]), out, mark)
 	case cmdFnRootRel:
 		for j, w := range words {
 			path := w.vfs()
@@ -1217,6 +1231,33 @@ func (ev *CmdEval) applyMod(mod *CmdMod, out []ANY, mark int) []ANY {
 		}
 	default:
 		ev.unsupported("modifier " + mod.fn.name())
+	}
+
+	return out
+}
+
+// The modifier joins the prefix to the value (TString::Join in TCommandInfo::ApplyMods,
+// devtools/ymake/macro_processor.cpp) and the arguments of the command are separated
+// afterwards, so a prefix that ends with a space makes an argument of its own.
+func (ev *CmdEval) applyModPrefix(prefix string, out []ANY, mark int) []ANY {
+	words := out[mark:]
+
+	if strings.ContainsAny(prefix, " \t") {
+		prefixed := slices.Clone(words)
+
+		out = out[:mark]
+
+		for _, w := range prefixed {
+			for field := range strings.FieldsSeq(prefix + w.string()) {
+				out = append(out, internStr(field).any())
+			}
+		}
+
+		return out
+	}
+
+	for j, w := range words {
+		words[j] = internV(prefix, w.string()).any()
 	}
 
 	return out

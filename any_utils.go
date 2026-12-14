@@ -45,6 +45,20 @@ func anyHasSuffix(a ANY, suffix string) bool {
 	return strings.HasSuffix(v.string(), suffix)
 }
 
+// Whether the text of a word with the prefix before it ends with the suffix; the text is
+// built only when the word is shorter than the suffix.
+func prefixedHasSuffix(prefix string, a ANY, suffix string) bool {
+	if v := a.vfs(); v != 0 {
+		if rel := v.relString(); rel != "" && len(suffix) <= len(rel) {
+			return strings.HasSuffix(rel, suffix)
+		}
+	} else if text := a.str().string(); len(suffix) <= len(text) {
+		return strings.HasSuffix(text, suffix)
+	}
+
+	return strings.HasSuffix(prefix+a.string(), suffix)
+}
+
 func strStrings(ids []STR) []string {
 	out := make([]string, 0, len(ids))
 
