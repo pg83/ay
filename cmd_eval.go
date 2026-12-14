@@ -155,6 +155,76 @@ func (ctx *GenCtx) cmdFragment(text STR) *CmdTemplate {
 	return tpl
 }
 
+// Whether the syntax of each value ends where the value does.
+func (ctx *GenCtx) cmdValuesSelfContained(values []ANY) bool {
+	for _, value := range values {
+		if ctx.cmdValueFragment(value) == nil {
+			return false
+		}
+	}
+
+	return true
+}
+
+// The parse of a value alone, kept; nil when its syntax may go on past it.
+func (ctx *GenCtx) cmdValueFragment(value ANY) *CmdTemplate {
+	tpl, ok := ctx.cmdValueFragments[value]
+
+	if !ok {
+		if ctx.cmdValueFragments == nil {
+			ctx.cmdValueFragments = map[ANY]*CmdTemplate{}
+		}
+
+		if text := string(appendANYText(nil, value)); cmdSelfContained(text) {
+			tpl = parseCmdTemplate(text)
+		}
+
+		ctx.cmdValueFragments[value] = tpl
+	}
+
+	return tpl
+}
+
+// Whether the command syntax of a value ends where the value does, whatever follows it
+// after a blank (the command mode of CmdLexer): it holds plain words, $(...) placeholders,
+// $NAME and ${NAME} references and blanks, and nothing that opens a quote, a call, an
+// evaluation or a command separator, or an escape that would take the blank.
+func cmdSelfContained(s string) bool {
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\'', '"', '\\', '(', ')', '&':
+			return false
+		case '$':
+			rest := s[i+1:]
+
+			switch {
+			case strings.HasPrefix(rest, "("):
+				end := strings.IndexAny(rest[1:], "()")
+
+				if end < 0 || rest[1+end] != ')' {
+					return false
+				}
+
+				i += 1 + 1 + end + 1
+			case strings.HasPrefix(rest, "{"):
+				n := cmdIdentLen(rest[1:])
+
+				if n == 0 || 1+n >= len(rest) || rest[1+n] != '}' {
+					return false
+				}
+
+				i += 1 + 1 + n + 1
+			default:
+				i += 1 + cmdIdentLen(rest)
+			}
+		default:
+			i++
+		}
+	}
+
+	return true
+}
+
 func (e *EmitContext) emitConfCommand(name STR, args []ANY) {
 	program := e.instance.Platform.conf.program
 	command := program.commands[name.string()]
@@ -682,7 +752,22 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 		}
 
 		// TCommands::TInliner (devtools/ymake/command_store.cpp) parses the values of a
-		// macro argument joined (GetAll) as command syntax.
+		// macro argument joined (GetAll) as command syntax. A value whose syntax ends where
+		// it does parses alone the same way, and the blank that joins it to the next one
+		// separates their words: the values are parsed one by one then, each once, as the
+		// files of a long input list come in many modules.
+		if ev.ctx.cmdValuesSelfContained(values) {
+			for _, value := range values {
+				for _, command := range ev.ctx.cmdValueFragment(value).script {
+					for _, arg := range command {
+						out = ev.renderArg(arg, out)
+					}
+				}
+			}
+
+			return out
+		}
+
 		var buf []byte
 
 		for i, value := range values {

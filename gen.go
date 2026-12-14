@@ -210,6 +210,7 @@ type GenCtx struct {
 	cowSibling          ModuleInstance
 	cmdEvals            []*CmdEval
 	cmdFragments        map[STR]*CmdTemplate
+	cmdValueFragments   map[ANY]*CmdTemplate
 	cmdKVs              map[KV]*KV
 	peerTagSets         map[STR][]STR
 	varWordCache        map[STR][]ANY
