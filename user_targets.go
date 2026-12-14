@@ -89,12 +89,16 @@ func resolveMakeTargets(fs *Tree, srcRoot, base string, args []string) MakeTarge
 // is "not a buildable target" and skipped; an output adds its producer to the results.
 func (ctx *GenCtx) initUserTargets(targets []string) {
 	// The paths the targets that are no directory ask about: the graph is walked once for
-	// them, not indexed whole.
+	// them, not indexed whole. ymake looks a target up in its names table first
+	// (TYMake::GetUserTarget, Graph.GetFileNode): a name nothing in the configuration ever
+	// named, such as a target gone from the tree, is no node, and asks nothing.
 	var asked []VFS
 
 	for _, target := range targets {
 		if _, isDir := ctx.fs.existsRel(target); !isDir {
-			asked = append(asked, source(target), build(target))
+			if name := interned(target); name != 0 {
+				asked = append(asked, name.source(), name.build())
+			}
 		}
 	}
 
@@ -122,17 +126,23 @@ func (ctx *GenCtx) initUserTargets(targets []string) {
 	}
 
 	for _, target := range targets {
-		dir := source(target)
-
 		if _, isDir := ctx.fs.existsRel(target); isDir {
-			if !ctx.fs.isFileID(dir.rel(), strYaMake) {
+			if !ctx.fs.isFileID(internStr(target), strYaMake) {
 				ctx.onWarn(Warn{Kind: WarnUserTarget, Message: target + " is not a buildable target. Skip it."})
 			}
 
 			continue
 		}
 
-		if sourceNode(dir) {
+		name := interned(target)
+
+		if name == 0 {
+			ctx.onWarn(Warn{Kind: WarnMisconfiguration, Error: "Target '" + target + "' not found"})
+
+			continue
+		}
+
+		if sourceNode(name.source()) {
 			ctx.onWarn(Warn{Kind: WarnUserTarget, Message: target + " is not a buildable target. Skip it."})
 
 			continue
@@ -140,14 +150,14 @@ func (ctx *GenCtx) initUserTargets(targets []string) {
 
 		reg := ctx.scannerTarget.codegen
 
-		if info := reg.lookup(build(target)); info != nil {
+		if info := reg.lookup(name.build()); info != nil {
 			reg.use(info.OutputPath)
 			ctx.emit.result(info.ProducerRef)
 
 			continue
 		}
 
-		if ref, ok := outputNode(build(target)); ok {
+		if ref, ok := outputNode(name.build()); ok {
 			ctx.emit.result(ref)
 
 			continue
