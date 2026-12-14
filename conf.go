@@ -1941,7 +1941,13 @@ func (t *confTables) peerVariants(owner string, variants []string) []confPeerVar
 	return out
 }
 
+// The submodules of a multimodule that are configured only when the makefile asks for them
+// (.INCLUDE_TAG=no), kept for the owner: every submodule of every multimodule asks.
 func (c *Conf) defaultOffTags(owner STR) []STR {
+	if out, ok := c.offTags[owner]; ok {
+		return out
+	}
+
 	var out []STR
 
 	for _, variant := range c.peerVariants(owner) {
@@ -1949,6 +1955,12 @@ func (c *Conf) defaultOffTags(owner STR) []STR {
 			out = append(out, variant.sub)
 		}
 	}
+
+	if c.offTags == nil {
+		c.offTags = map[STR][]STR{}
+	}
+
+	c.offTags[owner] = out
 
 	return out
 }
@@ -2488,6 +2500,7 @@ func (t *confTables) plan(module *confModule) *confModule {
 type Conf struct {
 	defined       map[ENV]bool
 	shapes        map[STR]map[STR]variantShape
+	offTags       map[STR][]STR
 	multimodules  map[STR]TOK
 	guardStmts    map[STR]*MacroGuardStmt
 	state         *ConfState
