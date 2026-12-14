@@ -195,7 +195,10 @@ type ModuleEmitResult struct {
 	inIsolated             bool
 	finishSeq              uint32
 	testWalkEpoch          uint32
-	discoverEpoch          uint32
+	// The walk of the output directories of the dependencies of a test suite that reached the
+	// module last (runtimeTestOutputDirs).
+	testDirsEpoch uint32
+	discoverEpoch uint32
 }
 
 func protoResultWholeArchiveCmdPaths(res *ProtoSrcsResult) []VFS {
@@ -291,6 +294,7 @@ type GenCtx struct {
 	goEnvMemo           map[[2]STR]EnvVars
 	goImportDirs        map[goImportKey]STR
 	testWalkEpoch       uint32
+	testDirsEpoch       uint32
 	canonicalResources  map[STR][]string
 	javaSetVars         SetVars
 	frameSerial         uint32

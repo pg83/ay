@@ -576,6 +576,10 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 
 	var rewritten []STR
 
+	// The directories of a module are the same whichever dependency of the suite leads to it,
+	// and the list is made unique: a module is looked at once for the suite.
+	ctx.testDirsEpoch++
+
 	for _, dep := range s.depends {
 		if ctx.dependsDirError(dep) != "" {
 			continue
@@ -606,7 +610,6 @@ func (ctx *GenCtx) prepareTestDependencies(s *TestSuite) {
 			}
 
 			if python {
-				ctx.testWalkEpoch++
 				s.pytestOutputDirs = ctx.runtimeTestOutputDirs(dependency, s.pytestOutputDirs)
 			}
 		}

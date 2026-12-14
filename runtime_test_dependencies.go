@@ -181,11 +181,11 @@ func (ctx *GenCtx) runtimeTestDependencies(dir STR) []TestBuildDependency {
 func (ctx *GenCtx) runtimeTestOutputDirs(dependency TestBuildDependency, dirs []string) []string {
 	result := dependency.result
 
-	if result.testWalkEpoch == ctx.testWalkEpoch {
+	if result.testDirsEpoch == ctx.testDirsEpoch {
 		return dirs
 	}
 
-	result.testWalkEpoch = ctx.testWalkEpoch
+	result.testDirsEpoch = ctx.testDirsEpoch
 
 	module := &result.testDependencyModule
 	sharedObject, unrollBundle := module.sharedObject, module.unrollBundle
