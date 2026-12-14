@@ -60,7 +60,8 @@ func (e *EmitContext) emitRunConf(macro STR, args []ANY, declSeq int) {
 	ref := e.ctx.emit.reserve()
 	main := node.Outputs[0]
 	pending := e.pendingEmit(func() {
-		if user := e.ctx.currentEmit(); user != nil && user.instance.Path != e.instance.Path {
+		// The command renders the same in any directories when it reads neither of them.
+		if user := e.ctx.currentEmit(); user != nil && user.instance.Path != e.instance.Path && produced.readDirs {
 			node = e.renderInDirsOf(user, func() *ConfProduced {
 				e.foreignCmdTools = true
 

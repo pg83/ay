@@ -27,6 +27,8 @@ type ConfProduced struct {
 	// are parsed (not input=TEXT), whose induced dependencies its outputs inherit.
 	induced []TypedInclude
 	parsed  []VFS
+	// The command read CURDIR or BINDIR: rendered for another module it may differ.
+	readDirs bool
 }
 
 func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) *ConfProduced {
@@ -126,7 +128,7 @@ func (e *EmitContext) renderConfCall(call *ConfCall, extra ...confMacroBinding) 
 	}
 
 	node, toolRefs := ev.node(e, 0)
-	produced := &ConfProduced{node: node, toolRefs: toolRefs, outputs: append([]CmdOutput(nil), ev.outputs...), includes: append([]ANY(nil), ev.includes...), induced: append([]TypedInclude(nil), ev.induced...)}
+	produced := &ConfProduced{node: node, toolRefs: toolRefs, outputs: append([]CmdOutput(nil), ev.outputs...), includes: append([]ANY(nil), ev.includes...), induced: append([]TypedInclude(nil), ev.induced...), readDirs: ev.readDirs}
 
 	for _, input := range ev.inputs {
 		if !input.text {

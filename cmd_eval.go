@@ -106,6 +106,8 @@ type CmdEval struct {
 	// glob of DECLARE_IN_DIRS): ymake does not parse such an input (an IsGlob input of
 	// TActionInputResolver::Resolve).
 	textWords map[ANY]bool
+	// The command read CURDIR or BINDIR of the scope it renders in.
+	readDirs bool
 	// The paths the outputs the arguments name read as, set while the command is rendered
 	// again because its main output is not the first it collects (mainFirstRenames).
 	renames [][2]VFS
@@ -382,8 +384,19 @@ func (ev *CmdEval) start(ctx *GenCtx, host CmdHost, name STR) {
 	ev.induced, ev.lateOuts = ev.induced[:0], ev.lateOuts[:0]
 	ev.kv = KV{}
 	ev.preeval = 0
+	ev.readDirs = false
 	ev.inputDir = ev.instance.Path.relString()
 	ev.buildDir = ev.inputDir
+}
+
+// lookupVar reads a variable of the scope the command renders in and notes a read of the
+// directories of its module.
+func (ev *CmdEval) lookupVar(id ENV) (EnvKind, STR) {
+	if commandOnlyVar(id) {
+		ev.readDirs = true
+	}
+
+	return ev.vars.s.lookup(id)
 }
 
 func (ev *CmdEval) setMainInput(path VFS) {
@@ -447,7 +460,7 @@ func (ev *CmdEval) baseValue(id ENV, name STR) STR {
 		}
 	}
 
-	kind, value := ev.vars.s.lookup(id)
+	kind, value := ev.lookupVar(id)
 
 	if depth == 1 && ev.instance.Platform != nil {
 		base := ev.instance.Platform.ifEnv
@@ -687,7 +700,7 @@ func (ev *CmdEval) varWords(t CmdTerm, out []ANY) []ANY {
 	}
 
 	id := t.env
-	kind, value := ev.vars.s.lookup(id)
+	kind, value := ev.lookupVar(id)
 
 	switch kind {
 	case envAbsent:
@@ -1313,7 +1326,7 @@ func (ev *CmdEval) defined(t CmdTerm) bool {
 		return true
 	}
 
-	kind, _ := ev.vars.s.lookup(t.env)
+	kind, _ := ev.lookupVar(t.env)
 
 	return kind != envAbsent
 }
@@ -1805,7 +1818,7 @@ func (ev *CmdEval) inlineScript(t CmdTerm) bool {
 		}
 
 		id := t.env
-		kind, value := ev.vars.s.lookup(id)
+		kind, value := ev.lookupVar(id)
 
 		if kind == envAbsent || kind == envVFS {
 			return false
