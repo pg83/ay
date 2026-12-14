@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -173,8 +174,20 @@ func expandSourceInputTokens(args []ANY, env Environment, phase TokenExpansion) 
 }
 
 type sourceTextAppend struct {
-	id     ENV
-	ranges []SourceTextRange
+	id ENV
+	// The ranges of the value before the statement, and the ones of the files it appends.
+	kept, added []SourceTextRange
+}
+
+// The ranges the variable holds after the statement. The ranges a store holds are shared
+// with the stores cloned from it and never change in place, so the ones kept are copied
+// only when the statement appends files of its own.
+func (a *sourceTextAppend) ranges() []SourceTextRange {
+	if len(a.added) == 0 {
+		return a.kept
+	}
+
+	return slices.Concat(a.kept, a.added)
 }
 
 func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend {
@@ -188,7 +201,12 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 		id = internEnv(expandStmtToken(v.Args[0].string(), env))
 	}
 
-	out := &sourceTextAppend{id: id, ranges: append([]SourceTextRange(nil), env.s.textInputs[id]...)}
+	out := &sourceTextAppend{id: id, kept: env.s.textInputs[id]}
+
+	if !appendTakesSourceText(v.Args[1:], env) {
+		return out
+	}
+
 	offset := 0
 
 	if n := env.stringLen(id); n != 0 {
@@ -224,7 +242,7 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 				size := span.End - span.Start
 
 				if track.contains(span.Start, span.End) {
-					out.ranges = append(out.ranges, SourceTextRange{offset, offset + size})
+					out.added = append(out.added, SourceTextRange{offset, offset + size})
 				}
 
 				offset += size + 1
@@ -233,6 +251,52 @@ func captureSourceTextAppend(v *UnknownStmt, env Environment) *sourceTextAppend 
 	})
 
 	return out
+}
+
+// Whether the arguments of a SET_APPEND take the text of a declared file: their expansion
+// substitutes a variable that holds some (substMacroAppend takes the ranges of the
+// variables it substitutes only). The statement expands its arguments with expandTokens
+// right after (the SET_APPEND branch of collectStmts), memoized with the variables each
+// expansion reads, so the check reads those variables instead of expanding again.
+func appendTakesSourceText(args []ANY, env Environment) bool {
+	const tag = expansionTokens | uint32(tokenExpandLazy)<<4
+
+	takes := false
+
+	withRootsDeferred(env, func() {
+		for _, arg := range args {
+			if !strHasDollar(arg.str().any()) || strings.HasPrefix(arg.string(), `\$`) || strExpandsToSelf[tokenExpandLazy].has(uint32(arg.str())) {
+				continue
+			}
+
+			key := expansionKey(uint32(arg.str()), tag)
+			reads, ok := expansionMemo.readsOf(key, env)
+
+			if !ok {
+				// An expansion that reads no variable is not memoized but marked as one
+				// that keeps the text as it is.
+				if expandTokens([]ANY{arg}, env, false, tokenExpandLazy); strExpandsToSelf[tokenExpandLazy].has(uint32(arg.str())) {
+					continue
+				}
+
+				if reads, ok = expansionMemo.readsOf(key, env); !ok {
+					takes = true
+
+					return
+				}
+			}
+
+			for _, read := range reads {
+				if len(env.s.textInputs[read.id]) > 0 {
+					takes = true
+
+					return
+				}
+			}
+		}
+	})
+
+	return takes
 }
 
 // A tracked range is one declared file: each match of the late glob of DECLARE_IN_DIRS is an

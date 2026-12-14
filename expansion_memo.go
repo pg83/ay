@@ -73,6 +73,24 @@ func (m *ExpansionMemo) find(key uint64, env Environment) ([]ANY, bool) {
 	return nil, false
 }
 
+// The variables the memoized expansion of key that holds in env read, the one find returns,
+// without the effects of find; false when none is memoized.
+func (m *ExpansionMemo) readsOf(key uint64, env Environment) ([]ExpansionStep, bool) {
+	head := m.heads.get(key)
+
+	if head == nil {
+		return nil, false
+	}
+
+	for i := *head; i != 0; i = m.entries[i-1].next {
+		if e := &m.entries[i-1]; m.valid(e, env) {
+			return m.steps[e.steps : e.steps+e.nsteps], true
+		}
+	}
+
+	return nil, false
+}
+
 func (m *ExpansionMemo) valid(e *ExpansionEntry, env Environment) bool {
 	for _, st := range m.steps[e.steps : e.steps+e.nsteps] {
 		k, v := env.s.lookup(st.id)

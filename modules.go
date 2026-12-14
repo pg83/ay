@@ -3785,7 +3785,7 @@ func collectStmts(ctx *GenCtx, modulePath string, kind ModuleKind, language Lang
 					}
 
 					if textAppend != nil {
-						env.setTextInputs(textAppend.id, textAppend.ranges)
+						env.setTextInputs(textAppend.id, textAppend.ranges())
 					}
 				}
 
